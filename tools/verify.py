@@ -64,39 +64,48 @@ def check_layout(root, upstream=None):
     return len(packages), sum(len(package["dependencies"]) for package in packages)
 
 
+def host_target():
+    return {
+        ("Darwin", "arm64"): "macos_arm64",
+        ("Darwin", "x86_64"): "macos_x86_64",
+        ("Linux", "aarch64"): "linux_arm64",
+        ("Linux", "x86_64"): "linux_x86_64",
+        ("Windows", "amd64"): "windows_x86_64",
+        ("Windows", "arm64"): "windows_arm64",
+    }.get((platform.system(), platform.machine().lower()))
+
+
+def native_executable_path(report):
+    name = "omega-program.exe" if platform.system() == "Windows" else "omega-program"
+    return report / "native" / name
+
+
 def compiler_command(mode, executable, application, target, report):
     if mode == "audit":
-        command = [executable, "audit", "packages", "--project", str(application), "--details"]
+        command = [executable, "packages", "audit", "--project", str(application), "--details"]
     elif mode == "check":
-        command = [executable, "--check", "--build-dir", str(report / "compiler"), str(application / "main.omg")]
+        command = [executable, "--check", "--build-dir", str(report / "compiler"), str(application / "build.omg")]
     else:
-        # Omega's explicit-target run publishes an image without executing it.
-        # Here --target asserts the execution host; it must not turn this native
-        # acceptance gate into a compile-only invocation.
+        # `omega run` interprets Psi; native acceptance compiles the host
+        # executable via `omega build --build-dir` and launches it directly.
         if target:
-            host = {
-                ("Darwin", "arm64"): "macos_arm64",
-                ("Darwin", "x86_64"): "macos_x86_64",
-                ("Linux", "aarch64"): "linux_arm64",
-                ("Linux", "x86_64"): "linux_x86_64",
-                ("Windows", "amd64"): "windows_x86_64",
-            }.get((platform.system(), platform.machine().lower()))
+            host = host_target()
             if target != host:
                 raise ValueError(
                     f"native target {target} does not match host {host or platform.platform()}; "
                     "run on a matching host, or use check for target compilation"
                 )
-        command = [executable, "run", "--keep", str(application / "main.omg")]
+        command = [executable, "build", "--build-dir", str(report / "native"), str(application / "build.omg")]
     if target and mode != "native":
         command += ["--target", target]
     return command
 
 
-def run_compiler(command, report, mode, timeout, application):
+def run_compiler(command, report, mode, timeout, application, launch_executable=None):
     report.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     try:
-        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
+        result = subprocess.run(command, cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                 encoding="utf-8", errors="replace", timeout=timeout)
         status, stdout, stderr = result.returncode, result.stdout, result.stderr
     except subprocess.TimeoutExpired as error:
@@ -110,13 +119,40 @@ def run_compiler(command, report, mode, timeout, application):
         stderr += "\nCompiler invocation timed out; no source verdict established.\n"
     except OSError as error:
         status, stdout, stderr = 127, "", str(error) + "\n"
+    launched = None
+    if mode == "native" and status == 0 and launch_executable is not None:
+        launched = [str(launch_executable)]
+        remaining = max(1.0, timeout - (time.monotonic() - started))
+        if not Path(launch_executable).is_file():
+            status = 1
+            stderr += f"\nNative build did not publish an executable at {launch_executable}.\n"
+        else:
+            try:
+                run_result = subprocess.run(launched, cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True,
+                                            text=True, encoding="utf-8", errors="replace", timeout=remaining)
+                status = run_result.returncode
+                stdout += run_result.stdout
+                stderr += run_result.stderr
+            except subprocess.TimeoutExpired as error:
+                status = 124
+                run_out = error.stdout or b""
+                run_err = error.stderr or b""
+                if isinstance(run_out, bytes):
+                    run_out = run_out.decode("utf-8", errors="replace")
+                if isinstance(run_err, bytes):
+                    run_err = run_err.decode("utf-8", errors="replace")
+                stdout += run_out
+                stderr += run_err + "\nNative executable timed out.\n"
+            except OSError as error:
+                status = 127
+                stderr += "\n" + str(error) + "\n"
     if mode == "native" and application == "squalr-tests" and status == 0:
         if "Squalr geometry: PASS" not in stdout:
             status = 1
             stderr += "\nNative execution did not produce the headless success marker.\n"
     (report / "stdout.txt").write_text(stdout, encoding="utf-8")
     (report / "stderr.txt").write_text(stderr, encoding="utf-8")
-    record = {"command": command, "mode": mode, "exit_code": status,
+    record = {"command": command, "launched": launched, "mode": mode, "exit_code": status,
               "seconds": time.monotonic() - started, "host": platform.platform()}
     (report / "result.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     print(stdout, end="")
@@ -151,8 +187,8 @@ def main():
     selected = next(package for package in packages if package["path"] == arguments.project)
     if arguments.mode == "native" and selected["role"] != "application":
         parser.error("native execution requires an application, not a library package")
-    if arguments.mode != "audit" and not (application / "main.omg").is_file():
-        print(f"Unported application entry: {application / 'main.omg'}", file=sys.stderr)
+    if arguments.mode != "audit" and not (application / "build.omg").is_file():
+        print(f"Missing package build: {application / 'build.omg'}", file=sys.stderr)
         return 2
     executable = arguments.omega
     if Path(executable).is_file():
@@ -162,7 +198,8 @@ def main():
         command = compiler_command(arguments.mode, executable, application, arguments.target, report)
     except ValueError as error:
         parser.error(str(error))
-    return run_compiler(command, report, arguments.mode, arguments.timeout, arguments.project)
+    launch = native_executable_path(report) if arguments.mode == "native" else None
+    return run_compiler(command, report, arguments.mode, arguments.timeout, arguments.project, launch_executable=launch)
 
 
 if __name__ == "__main__":
