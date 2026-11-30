@@ -4,13 +4,10 @@ import argparse
 import json
 import platform
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
-try:
-    import tomllib
-except ModuleNotFoundError:
-    import tomli as tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -38,6 +35,10 @@ def check_layout(root, upstream=None):
             if relative not in paths:
                 raise ValueError(f"missing internal dependency: {relative}")
     if upstream:
+        try:
+            import tomllib
+        except ModuleNotFoundError:
+            import tomli as tomllib
         revision = subprocess.check_output(
             ["git", "-C", str(upstream), "rev-parse", "HEAD"], text=True
         ).strip()
@@ -80,28 +81,45 @@ def native_executable_path(report):
     return report / "native" / name
 
 
+def root_build_inputs(application):
+    if Path(application).name == "squalr-tests":
+        return ["--build-input", "build.omg", "--build-input", "main.omg"]
+    return []
+
+
 def compiler_command(mode, executable, application, target, report):
+    inputs = root_build_inputs(application)
     if mode == "audit":
         command = [executable, "packages", "audit", "--project", str(application), "--details"]
     elif mode == "check":
-        command = [executable, "--check", "--build-dir", str(report / "compiler"), str(application / "build.omg")]
+        command = [executable, "--check", "--build-dir", str(report / "compiler"), *inputs, str(application / "build.omg")]
+    elif mode == "psi":
+        command = [executable, "run", *inputs, str(application / "build.omg")]
     else:
         # `omega run` interprets Psi; native acceptance compiles the host
-        # executable via `omega build --build-dir` and launches it directly.
-        if target:
-            host = host_target()
-            if target != host:
-                raise ValueError(
-                    f"native target {target} does not match host {host or platform.platform()}; "
-                    "run on a matching host, or use check for target compilation"
-                )
-        command = [executable, "build", "--build-dir", str(report / "native"), str(application / "build.omg")]
+        # executable via `omega --build-dir --target <host>` and launches it directly.
+        host = host_target()
+        if not host:
+            raise ValueError(f"unsupported native host {platform.platform()}")
+        if target and target != host:
+            raise ValueError(
+                f"native target {target} does not match host {host}; "
+                "run on a matching host, or use check for target compilation"
+            )
+        command = [
+            executable, "--build-dir", str(report / "native"),
+            "--target", target or host, *inputs, str(application / "build.omg"),
+        ]
     if target and mode != "native":
         command += ["--target", target]
     return command
 
 
 def run_compiler(command, report, mode, timeout, application, launch_executable=None):
+    for subdir in ("compiler", "native"):
+        stale = report / subdir
+        if stale.exists():
+            shutil.rmtree(stale)
     report.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     try:
@@ -146,10 +164,10 @@ def run_compiler(command, report, mode, timeout, application, launch_executable=
             except OSError as error:
                 status = 127
                 stderr += "\n" + str(error) + "\n"
-    if mode == "native" and application == "squalr-tests" and status == 0:
+    if mode in ("native", "psi") and application == "squalr-tests" and status == 0:
         if "Squalr geometry: PASS" not in stdout:
             status = 1
-            stderr += "\nNative execution did not produce the headless success marker.\n"
+            stderr += f"\n{mode} execution did not produce the headless success marker.\n"
     (report / "stdout.txt").write_text(stdout, encoding="utf-8")
     (report / "stderr.txt").write_text(stderr, encoding="utf-8")
     record = {"command": command, "launched": launched, "mode": mode, "exit_code": status,
@@ -163,7 +181,7 @@ def run_compiler(command, report, mode, timeout, application, launch_executable=
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["layout", "audit", "check", "native"])
+    parser.add_argument("mode", choices=["layout", "audit", "check", "native", "psi"])
     parser.add_argument("--omega", help="Path to the real Omega executable, or its PATH name")
     parser.add_argument("--upstream", type=Path, help="Optional clean, pinned Rust checkout for layout comparison")
     packages = json.loads((ROOT / "upstream.json").read_text(encoding="utf-8"))["packages"]

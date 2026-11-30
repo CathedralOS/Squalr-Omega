@@ -23,7 +23,7 @@ class HarnessTests(unittest.TestCase):
     def test_native_uses_real_build_not_interpretation(self):
         host = verify.host_target()
         command = verify.compiler_command("native", "omega", Path("application"), host, Path("report"))
-        self.assertEqual(command[:3], ["omega", "build", "--build-dir"])
+        self.assertEqual(command[:4], ["omega", "--build-dir", str(Path("report") / "native"), "--target"])
         self.assertEqual(command[-1], str(Path("application") / "build.omg"))
         self.assertNotIn("run", command)
         self.assertNotIn("--accept-admissions", command)
