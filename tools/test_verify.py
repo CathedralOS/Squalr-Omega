@@ -20,10 +20,20 @@ class HarnessTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing root"):
                 verify.check_layout(root)
 
-    def test_native_uses_real_run_not_interpretation(self):
-        command = verify.compiler_command("native", "omega", Path("application"), "macos_arm64", Path("report"))
-        self.assertEqual(command[:3], ["omega", "run", "--keep"])
+    def test_native_uses_real_build_not_interpretation(self):
+        host = verify.host_target()
+        command = verify.compiler_command("native", "omega", Path("application"), host, Path("report"))
+        self.assertEqual(command[:3], ["omega", "build", "--build-dir"])
+        self.assertEqual(command[-1], str(Path("application") / "build.omg"))
+        self.assertNotIn("run", command)
         self.assertNotIn("--accept-admissions", command)
+
+    def test_audit_and_check_use_current_cli(self):
+        audit = verify.compiler_command("audit", "omega", Path("application"), None, Path("report"))
+        self.assertEqual(audit[:4], ["omega", "packages", "audit", "--project"])
+        check = verify.compiler_command("check", "omega", Path("application"), None, Path("report"))
+        self.assertEqual(check[:3], ["omega", "--check", "--build-dir"])
+        self.assertEqual(check[-1], str(Path("application") / "build.omg"))
 
     def execute(self, program, mode="check", timeout=5):
         with tempfile.TemporaryDirectory() as directory:
