@@ -1,0 +1,447 @@
+use {squalr_engine_api}/src/commands/pointer_scan/start/pointer_scan_start_request.omg;
+use {squalr_engine_api}/src/commands/pointer_scan/start/pointer_scan_start_response.omg;
+use {squalr_engine_api}/src/structures/data_values/pointer_scan_pointer_size.omg;
+use {squalr_engine_api}/src/structures/pointer_scans/pointer_scan_address_space.omg;
+use {squalr_engine_api}/src/structures/pointer_scans/pointer_scan_candidate.omg;
+use {squalr_engine_api}/src/structures/pointer_scans/pointer_scan_level.omg;
+use {squalr_engine_api}/src/structures/pointer_scans/pointer_scan_level_candidates.omg;
+use {squalr_engine_api}/src/structures/pointer_scans/pointer_scan_level_summary.omg;
+use {squalr_engine_api}/src/structures/pointer_scans/pointer_scan_node_type.omg;
+use {squalr_engine_api}/src/structures/pointer_scans/pointer_scan_results.omg;
+use {squalr_engine_api}/src/structures/pointer_scans/pointer_scan_summary.omg;
+use {squalr_engine_api}/src/structures/pointer_scans/pointer_scan_target_descriptor.omg;
+use {squalr_engine_api}/src/structures/processes/opened_process_info.omg;
+use {squalr_engine_api}/src/structures/scanning/plans/pointer_scan/pointer_scan_parameters.omg;
+use {squalr_engine_api}/src/structures/snapshots/snapshot.omg;
+use {squalr_engine_scanning}/src/pointer_scans/pointer_scan_executor_task.omg;
+use {squalr_engine_scanning}/src/pointer_scans/pointer_scan_results_builder.omg;
+use {squalr_engine_scanning}/src/pointer_scans/structures/pointer_scan_collected_level.omg;
+use {squalr_engine_session}/src/engine_privileged_state.omg;
+use {squalr_engine_api}/src/structures/memory/memory_alignment.omg;
+use {squalr_engine_api}/src/structures/memory/normalized_module.omg;
+use src/command_executors/pointer_scan/pointer_scan_scratch.omg;
+use src/services/pointer_scans/pointer_scan_target_resolution.omg;
+use src/command_executors/snapshot_region_builder.omg;
+use src/command_executors/scan/snapshot_value_collector.omg;
+use {squalr_engine_session}/src/pointer_scan_results_store.omg;
+
+// Port of command_executors/pointer_scan/start/pointer_scan_start_request_executor.rs
+// — the orchestrator entry: open-process gate → resolve address space +
+// pointer size → build the scan snapshot from the memory-query regions →
+// collect snapshot values → resolve the target request into concrete
+// target addresses → run PointerScanExecutor::collect_scan_levels (dispatcher
+// → collectors → level pull into the arenas) and seal the arenas with
+// PointerScanResultsBuilder::seal_results → store the results on state.
+// `upstream's Sync wrapper + `track_performance_entry` folds to straight
+// calls; the memory-query provider reads come from `supplied_memory_source`
+// (the port's sanctioned target adapter) and `supplied_modules`.
+//
+// Value-target requests resolve to upstream's `Err` surface (see
+// pointer_scan_target_resolution).
+public data PointerScanStartRequestExecutor {}
+
+public machine pointer_scan_start_request_executor_execute(
+    engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+    pointer_scan_start_request: @|pointer_scan_start_request|::PointerScanStartRequest
+) -> |pointer_scan_start_response|::PointerScanStartResponse
+crashes Abort
+{
+    // Upstream `let Some(process_info) = get_opened_process() else return default`.
+    transition engine_privileged_state.has_opened_process {
+        true -> opened(engine_privileged_state, pointer_scan_start_request),
+        _ -> (|pointer_scan_start_response|::pointer_scan_start_response_default())
+    }
+
+    machine opened(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        pointer_scan_start_request: @|pointer_scan_start_request|::PointerScanStartRequest
+    ) -> |pointer_scan_start_response|::PointerScanStartResponse {
+        let process_info: |opened_process_info|::OpenedProcessInfo = |engine_privileged_state|::engine_privileged_state_get_opened_process(engine_privileged_state);
+        let effective_address_space: |pointer_scan_address_space|::PointerScanAddressSpace = |pointer_scan_target_resolution|::resolve_pointer_scan_address_space(
+            pointer_scan_start_request.address_space,
+            @pointer_scan_start_request.target);
+        let effective_pointer_size: |pointer_scan_pointer_size|::PointerScanPointerSize = |pointer_scan_target_resolution|::resolve_pointer_size_for_process_bitness(
+            pointer_scan_start_request.pointer_size,
+            effective_address_space,
+            @process_info);
+        transition {
+            _ -> regions(engine_privileged_state, pointer_scan_start_request, effective_address_space, effective_pointer_size)
+        }
+    }
+
+    // Upstream `get_memory_page_bounds(process)` merged into snapshot
+    // regions; an empty region list returns the default response.
+    machine regions(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        pointer_scan_start_request: @|pointer_scan_start_request|::PointerScanStartRequest,
+        effective_address_space: |pointer_scan_address_space|::PointerScanAddressSpace,
+        effective_pointer_size: |pointer_scan_pointer_size|::PointerScanPointerSize
+    ) -> |pointer_scan_start_response|::PointerScanStartResponse {
+        let mutable builder: |snapshot_region_builder|::SnapshotRegionBuilder = |snapshot_region_builder|::snapshot_region_builder_new();
+        |snapshot_region_builder|::snapshot_region_builder_fill_from_supplied_source(
+            @mutable builder,
+            |engine_privileged_state|::engine_privileged_state_get_supplied_memory_source(engine_privileged_state));
+        let hoist1: u64 = |snapshot_region_builder|::snapshot_region_builder_get_region_count(@builder);
+        transition hoist1 == 0 {
+            true -> arm_result_90_0(builder),
+            false -> snapshot(engine_privileged_state, pointer_scan_start_request, effective_address_space, effective_pointer_size, builder),
+            _ -> snapshot(engine_privileged_state, pointer_scan_start_request, effective_address_space, effective_pointer_size, builder)
+        }
+    }
+
+    machine snapshot(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        pointer_scan_start_request: @|pointer_scan_start_request|::PointerScanStartRequest,
+        effective_address_space: |pointer_scan_address_space|::PointerScanAddressSpace,
+        effective_pointer_size: |pointer_scan_pointer_size|::PointerScanPointerSize,
+        builder: |snapshot_region_builder|::SnapshotRegionBuilder
+    ) -> |pointer_scan_start_response|::PointerScanStartResponse {
+        let mutable snapshot: |snapshot|::Snapshot = |snapshot|::snapshot_new();
+        |snapshot_region_builder|::snapshot_region_builder_fill_snapshot(@builder, @mutable snapshot);
+        |engine_privileged_state|::engine_privileged_state_set_snapshot(engine_privileged_state, snapshot);
+        // Upstream SnapshotValueCollector::collect_values(process, snapshot,
+        // memory_reader, true) — the fixture adapter collects the same
+        // snapshot over the supplied source.
+        |snapshot_value_collector|::snapshot_value_collector_collect_all_regions(engine_privileged_state);
+        transition {
+            _ -> targets(engine_privileged_state, pointer_scan_start_request, effective_address_space, effective_pointer_size)
+        }
+    }
+
+    // Upstream `resolve_targets` writing into the results' own target
+    // arena (the store's); a Failed resolution leaves any stored results
+    // untouched, as upstream leaves the guard entry.
+    machine targets(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        pointer_scan_start_request: @|pointer_scan_start_request|::PointerScanStartRequest,
+        effective_address_space: |pointer_scan_address_space|::PointerScanAddressSpace,
+        effective_pointer_size: |pointer_scan_pointer_size|::PointerScanPointerSize
+    ) -> |pointer_scan_start_response|::PointerScanStartResponse {
+        let memory_alignment: |memory_alignment|::MemoryAlignment = engine_privileged_state.scan_settings.memory_alignment;
+        let is_single_threaded_scan: bool = engine_privileged_state.scan_settings.is_single_threaded_scan;
+        let debug_perform_validation_scan: bool = engine_privileged_state.scan_settings.debug_perform_validation_scan;
+        let resolution: |pointer_scan_target_resolution|::PointerScanTargetResolution = |pointer_scan_target_resolution|::pointer_scan_target_resolver_resolve_targets(@pointer_scan_start_request.target,
+            effective_pointer_size,
+            @engine_privileged_state.snapshot,
+            memory_alignment,
+            is_single_threaded_scan,
+            debug_perform_validation_scan,
+            @mutable engine_privileged_state.pointer_scan_results_store.target_addresses[..]);
+        transition resolution {
+            |pointer_scan_target_resolution|::PointerScanTargetResolution::Resolved { target_descriptor, target_address_count } -> scan(
+                engine_privileged_state,
+                pointer_scan_start_request,
+                effective_address_space,
+                effective_pointer_size,
+                target_descriptor,
+                target_address_count),
+            _ -> (|pointer_scan_start_response|::pointer_scan_start_response_default())
+        }
+    }
+
+    machine scan(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        pointer_scan_start_request: @|pointer_scan_start_request|::PointerScanStartRequest,
+        effective_address_space: |pointer_scan_address_space|::PointerScanAddressSpace,
+        effective_pointer_size: |pointer_scan_pointer_size|::PointerScanPointerSize,
+        target_descriptor: |pointer_scan_target_descriptor|::PointerScanTargetDescriptor,
+        target_address_count: u64
+    ) -> |pointer_scan_start_response|::PointerScanStartResponse {
+        let pointer_scan_results_id: u64 = |engine_privileged_state|::engine_privileged_state_allocate_pointer_scan_results_id(engine_privileged_state);
+        let pointer_scan_parameters: |pointer_scan_parameters|::PointerScanParameters = |pointer_scan_parameters|::pointer_scan_parameters_new(
+            effective_pointer_size,
+            pointer_scan_start_request.offset_radius,
+            pointer_scan_start_request.max_depth,
+            engine_privileged_state.scan_settings.is_single_threaded_scan,
+            false);
+        let mutable scratch: |pointer_scan_scratch|::PointerScanScratch = |pointer_scan_scratch|::pointer_scan_scratch_new();
+        let empty_module_name: [u8; 1] = [0];
+        let mutable supplied_modules: [|normalized_module|::NormalizedModule; 8] = [
+            |normalized_module|::normalized_module_new(@empty_module_name[0..0], 0, 0),
+            |normalized_module|::normalized_module_new(@empty_module_name[0..0], 0, 0),
+            |normalized_module|::normalized_module_new(@empty_module_name[0..0], 0, 0),
+            |normalized_module|::normalized_module_new(@empty_module_name[0..0], 0, 0),
+            |normalized_module|::normalized_module_new(@empty_module_name[0..0], 0, 0),
+            |normalized_module|::normalized_module_new(@empty_module_name[0..0], 0, 0),
+            |normalized_module|::normalized_module_new(@empty_module_name[0..0], 0, 0),
+            |normalized_module|::normalized_module_new(@empty_module_name[0..0], 0, 0)
+        ];
+        let supplied_module_count: u64 = |engine_privileged_state|::engine_privileged_state_copy_supplied_modules(engine_privileged_state, @mutable supplied_modules);
+        let level_out: |pointer_scan_collected_level|::PointerScanCollectedLevel = |pointer_scan_collected_level|::pointer_scan_collected_level_new(
+            @mutable scratch.collected_static_candidates[..],
+            @mutable scratch.collected_heap_candidates[..]);
+        let executor: |pointer_scan_executor_task|::PointerScanExecutor = |pointer_scan_executor_task|::PointerScanExecutor {};
+        let exec_descriptor: |pointer_scan_target_descriptor|::PointerScanTargetDescriptor = |pointer_scan_target_descriptor|::pointer_scan_target_descriptor_clone(@target_descriptor);
+        let build: |pointer_scan_results_builder|::PointerScanResultsBuild = |pointer_scan_executor_task|::pointer_scan_executor_collect_scan_levels(@executor, @engine_privileged_state.snapshot,
+            @pointer_scan_parameters,
+            @engine_privileged_state.pointer_scan_results_store.target_addresses[..],
+            @supplied_modules[0..supplied_module_count],
+            false,
+            @mutable scratch.sorted_scratch[..],
+            @mutable scratch.target_ranges[..],
+            @mutable scratch.lower_bounds[..],
+            @mutable scratch.upper_bounds[..],
+            @mutable scratch.target_range_buckets[..],
+            @mutable scratch.tasks_scratch[..],
+            @mutable scratch.byte_arena[..],
+            @mutable scratch.module_order_scratch[..],
+            level_out,
+            @mutable scratch.heap_address_scratch[..],
+            @mutable engine_privileged_state.pointer_scan_results_store.module_names[..],
+            @mutable engine_privileged_state.pointer_scan_results_store.levels[..],
+            @mutable scratch.level_spans_out[..],
+            @mutable engine_privileged_state.pointer_scan_results_store.static_candidate_arena[..],
+            @mutable engine_privileged_state.pointer_scan_results_store.heap_candidate_arena[..]);
+        let sealed_level_count: u64 = |pointer_scan_results_builder|::pointer_scan_results_builder_sealed_level_count(
+            build,
+            @scratch.level_spans_out[..],
+            8,
+            4096,
+            4096);
+        let mutable level_candidates: [|pointer_scan_level_candidates|::PointerScanLevelCandidates; 8] = [
+            |pointer_scan_results_builder|::pointer_scan_results_builder_seal_level_candidates_at(
+                sealed_level_count,
+                @scratch.level_spans_out[..],
+                @engine_privileged_state.pointer_scan_results_store.static_candidate_arena[..],
+                @engine_privileged_state.pointer_scan_results_store.heap_candidate_arena[..],
+                0),
+            |pointer_scan_results_builder|::pointer_scan_results_builder_seal_level_candidates_at(
+                sealed_level_count,
+                @scratch.level_spans_out[..],
+                @engine_privileged_state.pointer_scan_results_store.static_candidate_arena[..],
+                @engine_privileged_state.pointer_scan_results_store.heap_candidate_arena[..],
+                1),
+            |pointer_scan_results_builder|::pointer_scan_results_builder_seal_level_candidates_at(
+                sealed_level_count,
+                @scratch.level_spans_out[..],
+                @engine_privileged_state.pointer_scan_results_store.static_candidate_arena[..],
+                @engine_privileged_state.pointer_scan_results_store.heap_candidate_arena[..],
+                2),
+            |pointer_scan_results_builder|::pointer_scan_results_builder_seal_level_candidates_at(
+                sealed_level_count,
+                @scratch.level_spans_out[..],
+                @engine_privileged_state.pointer_scan_results_store.static_candidate_arena[..],
+                @engine_privileged_state.pointer_scan_results_store.heap_candidate_arena[..],
+                3),
+            |pointer_scan_results_builder|::pointer_scan_results_builder_seal_level_candidates_at(
+                sealed_level_count,
+                @scratch.level_spans_out[..],
+                @engine_privileged_state.pointer_scan_results_store.static_candidate_arena[..],
+                @engine_privileged_state.pointer_scan_results_store.heap_candidate_arena[..],
+                4),
+            |pointer_scan_results_builder|::pointer_scan_results_builder_seal_level_candidates_at(
+                sealed_level_count,
+                @scratch.level_spans_out[..],
+                @engine_privileged_state.pointer_scan_results_store.static_candidate_arena[..],
+                @engine_privileged_state.pointer_scan_results_store.heap_candidate_arena[..],
+                5),
+            |pointer_scan_results_builder|::pointer_scan_results_builder_seal_level_candidates_at(
+                sealed_level_count,
+                @scratch.level_spans_out[..],
+                @engine_privileged_state.pointer_scan_results_store.static_candidate_arena[..],
+                @engine_privileged_state.pointer_scan_results_store.heap_candidate_arena[..],
+                6),
+            |pointer_scan_results_builder|::pointer_scan_results_builder_seal_level_candidates_at(
+                sealed_level_count,
+                @scratch.level_spans_out[..],
+                @engine_privileged_state.pointer_scan_results_store.static_candidate_arena[..],
+                @engine_privileged_state.pointer_scan_results_store.heap_candidate_arena[..],
+                7)
+        ];
+        let mutable results: |pointer_scan_results|::PointerScanResults = |pointer_scan_results_builder|::pointer_scan_results_builder_seal_results(build,
+            pointer_scan_results_id,
+            @pointer_scan_parameters,
+            exec_descriptor,
+            @mutable engine_privileged_state.pointer_scan_results_store.target_addresses[..],
+            target_address_count,
+            effective_address_space,
+            @mutable engine_privileged_state.pointer_scan_results_store.module_names[..],
+            @mutable engine_privileged_state.pointer_scan_results_store.levels[..],
+            @mutable level_candidates[..],
+            sealed_level_count,
+            @mutable engine_privileged_state.pointer_scan_results_store.materialized_nodes[..],
+            @mutable engine_privileged_state.pointer_scan_results_store.materialized_node_id_slab[..],
+            @mutable engine_privileged_state.pointer_scan_results_store.page_key_cache[..]);
+        // Capture the view scalars + per-level arena windows before the
+        // view dies with this state.
+        let root_node_count: u64 = |pointer_scan_results|::pointer_scan_results_get_root_node_count(@results);
+        let total_node_count: u64 = |pointer_scan_results|::pointer_scan_results_get_total_node_count(@results);
+        let total_static_node_count: u64 = |pointer_scan_results|::pointer_scan_results_get_total_static_node_count(@results);
+        let total_heap_node_count: u64 = |pointer_scan_results|::pointer_scan_results_get_total_heap_node_count(@results);
+        let module_name_count: u64 = |pointer_scan_results|::pointer_scan_results_get_module_name_count(@results);
+        let level_count: u64 = |pointer_scan_results|::pointer_scan_results_get_pointer_scan_level_count(@results);
+        let materialized_node_count: u64 = |pointer_scan_results|::pointer_scan_results_get_materialized_node_count(@results);
+        let materialized_node_id_slab_count: u64 = |pointer_scan_results|::pointer_scan_results_get_materialized_node_id_slab_count(@results);
+        let page_key_cache_count: u64 = |pointer_scan_results|::pointer_scan_results_get_page_key_cache_count(@results);
+        let next_materialized_node_id: u64 = |pointer_scan_results|::pointer_scan_results_get_next_materialized_node_id(@results);
+        let materialized_nodes_overflowed: bool = |pointer_scan_results|::pointer_scan_results_get_materialized_nodes_overflowed(@results);
+        let mutable level_static_counts: [u64; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
+        let mutable level_heap_counts: [u64; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
+        let mutable level_summaries: [|pointer_scan_level_summary|::PointerScanLevelSummary; 8] = [
+            |pointer_scan_level_summary|::pointer_scan_level_summary_new(0, 0, 0, 0),
+            |pointer_scan_level_summary|::pointer_scan_level_summary_new(0, 0, 0, 0),
+            |pointer_scan_level_summary|::pointer_scan_level_summary_new(0, 0, 0, 0),
+            |pointer_scan_level_summary|::pointer_scan_level_summary_new(0, 0, 0, 0),
+            |pointer_scan_level_summary|::pointer_scan_level_summary_new(0, 0, 0, 0),
+            |pointer_scan_level_summary|::pointer_scan_level_summary_new(0, 0, 0, 0),
+            |pointer_scan_level_summary|::pointer_scan_level_summary_new(0, 0, 0, 0),
+            |pointer_scan_level_summary|::pointer_scan_level_summary_new(0, 0, 0, 0)
+        ];
+        pointer_scan_harvest_level_data(
+            @results,
+            @mutable level_static_counts,
+            @mutable level_heap_counts,
+            @mutable level_summaries);
+        transition {
+            _ -> commit(
+                engine_privileged_state,
+                pointer_scan_results_id,
+                target_descriptor,
+                effective_address_space,
+                effective_pointer_size,
+                pointer_scan_start_request.max_depth,
+                pointer_scan_start_request.offset_radius,
+                root_node_count,
+                total_node_count,
+                total_static_node_count,
+                total_heap_node_count,
+                target_address_count,
+                module_name_count,
+                level_count,
+                materialized_node_count,
+                materialized_node_id_slab_count,
+                page_key_cache_count,
+                next_materialized_node_id,
+                materialized_nodes_overflowed,
+                level_static_counts,
+                level_heap_counts,
+                level_summaries)
+        }
+    }
+
+    // Upstream `*pointer_scan_results_guard = Some(pointer_scan_results)` +
+    // the stored-summary response.
+    machine commit(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        session_id: u64,
+        target_descriptor: |pointer_scan_target_descriptor|::PointerScanTargetDescriptor,
+        address_space: |pointer_scan_address_space|::PointerScanAddressSpace,
+        pointer_size: |pointer_scan_pointer_size|::PointerScanPointerSize,
+        max_depth: u64,
+        offset_radius: u64,
+        root_node_count: u64,
+        total_node_count: u64,
+        total_static_node_count: u64,
+        total_heap_node_count: u64,
+        target_address_count: u64,
+        module_name_count: u64,
+        level_count: u64,
+        materialized_node_count: u64,
+        materialized_node_id_slab_count: u64,
+        page_key_cache_count: u64,
+        next_materialized_node_id: u64,
+        materialized_nodes_overflowed: bool,
+        level_static_counts: [u64; 8],
+        level_heap_counts: [u64; 8],
+        level_summaries: [|pointer_scan_level_summary|::PointerScanLevelSummary; 8]
+    ) -> |pointer_scan_start_response|::PointerScanStartResponse {
+        let header_descriptor: |pointer_scan_target_descriptor|::PointerScanTargetDescriptor = |pointer_scan_target_descriptor|::pointer_scan_target_descriptor_clone(@target_descriptor);
+        |pointer_scan_results_store|::pointer_scan_results_store_clear(@mutable engine_privileged_state.pointer_scan_results_store);
+        |pointer_scan_results_store|::pointer_scan_results_store_commit_header(@mutable engine_privileged_state.pointer_scan_results_store, session_id,
+            header_descriptor,
+            address_space,
+            pointer_size,
+            max_depth,
+            offset_radius,
+            root_node_count,
+            total_node_count,
+            total_static_node_count,
+            total_heap_node_count,
+            target_address_count,
+            module_name_count,
+            level_count,
+            materialized_node_count,
+            materialized_node_id_slab_count,
+            page_key_cache_count,
+            next_materialized_node_id,
+            materialized_nodes_overflowed);
+        |pointer_scan_results_store|::pointer_scan_results_store_commit_level_windows(@mutable engine_privileged_state.pointer_scan_results_store, @level_static_counts,
+            @level_heap_counts,
+            level_count);
+        let stored_summary: |pointer_scan_summary|::StoredPointerScanSummary = |pointer_scan_summary|::stored_pointer_scan_summary_of_scalars(
+            session_id,
+            target_descriptor,
+            address_space,
+            pointer_size,
+            max_depth,
+            offset_radius,
+            root_node_count,
+            total_node_count,
+            total_static_node_count,
+            total_heap_node_count,
+            @level_summaries, level_count);
+        transition {
+            _ -> (|pointer_scan_start_response|::pointer_scan_start_response_of_summary(stored_summary))
+        }
+    }
+    machine arm_result_90_0(builder: |snapshot_region_builder|::SnapshotRegionBuilder) -> |pointer_scan_start_response|::PointerScanStartResponse
+    {
+        (|pointer_scan_start_response|::pointer_scan_start_response_default())
+    }
+}
+
+// Captures the per-level node counts (for the store's arena windows) and
+// summaries (for the stored summary) off the returned view — upstream's
+// `summarize` reads the same fields; the port emits the data while the
+// borrowed view is still live.
+machine pointer_scan_harvest_level_data<'ext, 'sh, 'lc, 's, 'h>(
+    pointer_scan_results: @|pointer_scan_results|::PointerScanResults<'ext, 'sh, 'lc, 's, 'h>,
+    level_static_counts: @mutable [u64; 8],
+    level_heap_counts: @mutable [u64; 8],
+    level_summaries: @mutable [|pointer_scan_level_summary|::PointerScanLevelSummary; 8]
+) {
+    transition { _ -> walk(pointer_scan_results, level_static_counts, level_heap_counts, level_summaries, 0) }
+
+    machine walk(
+        pointer_scan_results: @|pointer_scan_results|::PointerScanResults<'ext, 'sh, 'lc, 's, 'h>,
+        level_static_counts: @mutable [u64; 8],
+        level_heap_counts: @mutable [u64; 8],
+        level_summaries: @mutable [|pointer_scan_level_summary|::PointerScanLevelSummary; 8],
+        level_index: u64
+    ) {
+        let hoist2: u64 = |pointer_scan_results|::pointer_scan_results_get_pointer_scan_level_count(pointer_scan_results);
+        transition level_index < hoist2
+            && level_index < 8 {
+            true -> harvest(pointer_scan_results, level_static_counts, level_heap_counts, level_summaries, level_index),
+            false -> done(),
+            _ -> done()
+        }
+    }
+    machine harvest(
+        pointer_scan_results: @|pointer_scan_results|::PointerScanResults<'ext, 'sh, 'lc, 's, 'h>,
+        level_static_counts: @mutable [u64; 8],
+        level_heap_counts: @mutable [u64; 8],
+        level_summaries: @mutable [|pointer_scan_level_summary|::PointerScanLevelSummary; 8],
+        level_index: u64
+    )
+    requires 0 <= level_index && level_index < 8
+    {
+        let level: |pointer_scan_level|::PointerScanLevel = |pointer_scan_results|::pointer_scan_results_get_pointer_scan_level_copy(pointer_scan_results, level_index);
+        level_static_counts[level_index] = |pointer_scan_level|::pointer_scan_level_get_static_node_count(level);
+        level_heap_counts[level_index] = |pointer_scan_level|::pointer_scan_level_get_heap_node_count(level);
+        let depth: u64 = |pointer_scan_level|::pointer_scan_level_get_depth(level);
+        let node_count: u64 = |pointer_scan_level|::pointer_scan_level_get_node_count(level);
+        let static_node_count: u64 = |pointer_scan_level|::pointer_scan_level_get_static_node_count(level);
+        let heap_node_count: u64 = |pointer_scan_level|::pointer_scan_level_get_heap_node_count(level);
+        level_summaries[level_index] = |pointer_scan_level_summary|::pointer_scan_level_summary_new(
+            depth,
+            node_count,
+            static_node_count,
+            heap_node_count);
+        transition {
+            _ -> walk(pointer_scan_results, level_static_counts, level_heap_counts, level_summaries, level_index + 1)
+        }
+    }
+    machine done() {
+    }
+}
