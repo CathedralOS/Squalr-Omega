@@ -1,0 +1,1406 @@
+use {omega}/language/core/math/nat.omg;
+use src/commands/command_line/args_utils.omg;
+use src/commands/command_line/shlex.omg;
+use src/commands/debugger/attach/debugger_attach_request.omg;
+use src/commands/debugger/breakpoint_list/debugger_breakpoint_list_request.omg;
+use src/commands/debugger/breakpoint_remove/debugger_breakpoint_remove_request.omg;
+use src/commands/debugger/breakpoint_set/debugger_breakpoint_set_request.omg;
+use src/commands/debugger/debugger_command.omg;
+use src/commands/debugger/detach/debugger_detach_request.omg;
+use src/commands/debugger/pause/debugger_pause_request.omg;
+use src/commands/debugger/register_write/debugger_register_write_request.omg;
+use src/commands/debugger/registers_read/debugger_registers_read_request.omg;
+use src/commands/debugger/resume/debugger_resume_request.omg;
+use src/commands/debugger/trace_list/debugger_trace_list_request.omg;
+use src/commands/debugger/trace_pause/debugger_trace_pause_request.omg;
+use src/commands/debugger/trace_resume/debugger_trace_resume_request.omg;
+use src/commands/debugger/trace_start/debugger_trace_start_request.omg;
+use src/commands/debugger/trace_stop/debugger_trace_stop_request.omg;
+use src/structures/debugger/debugger_breakpoint_kind.omg;
+use src/structures/debugger/debugger_data_breakpoint_access.omg;
+use src/structures/debugger/debugger_trace_target_kind.omg;
+
+// Port of commands/command_line/debugger.rs — parses all 15 upstream debugger
+// subcommands plus trace-pause / trace-resume:
+//   debugger attach [--plugin-id <id>]
+//   debugger detach | pause | resume | breakpoint-list | registers-read | trace-list
+//   debugger breakpoint-set -a|--address <addr> [-s|--size-in-bytes <n>] [--access <read|write|read-write|r|w|rw|access>] [--label <label>]
+//   debugger breakpoint-remove --breakpoint-id <id>
+//   debugger register-write --register <name> -v|--value <val>
+//   debugger trace-start -a|--address <addr> [-s|--size-in-bytes <n>] [--access <access>] [--label <label>]
+//   debugger trace-stop|trace-pause|trace-resume --trace-session-id <id>
+//   debugger find-what-reads|what-reads|find-what-writes|what-writes|find-what-accesses|what-accesses -a|--address <addr> [-s|--size-in-bytes <n>] [--label <label>]
+
+public data DebuggerCommandParse {
+    case Refused;
+    case Parsed(command: |debugger_command|::DebuggerCommand);
+}
+
+data ParsedAccess [copy] {
+    ok: bool;
+    value: |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess;
+}
+
+machine to_lower_ascii(byte: u8) -> u8 {
+    transition byte >= 65 && byte <= 90 {
+        true -> (byte + 32),
+        false -> (byte)
+    }
+}
+
+machine arg_bytes_equal_ignore_case(a: @[u8], b: @[u8]) -> bool {
+    transition a.length == b.length {
+        true -> walk(a, b, 0),
+        false -> (false)
+    }
+
+    machine walk(a: @[u8], b: @[u8], index: u64) -> bool
+        requires a.length == b.length
+        terminates by (index, a.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < a.length {
+            true -> check(a, b, index),
+            false -> (true)
+        }
+    }
+
+    machine check(a: @[u8], b: @[u8], index: u64) -> bool
+        requires a.length == b.length && index < a.length
+        terminates by (index, a.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition to_lower_ascii(a[index]) == to_lower_ascii(b[index]) {
+            true -> walk(a, b, index + 1),
+            false -> (false)
+        }
+    }
+}
+
+public machine parse_debugger_access(word: @[u8]) -> ParsedAccess {
+    transition arg_bytes_equal_ignore_case(word, "read") || arg_bytes_equal_ignore_case(word, "r") {
+        true -> (ParsedAccess { ok: true, value: |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess::Read }),
+        false -> check_write(word)
+    }
+
+    machine check_write(word: @[u8]) -> ParsedAccess {
+        transition arg_bytes_equal_ignore_case(word, "write") || arg_bytes_equal_ignore_case(word, "w") {
+            true -> (ParsedAccess { ok: true, value: |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess::Write }),
+            false -> check_rw(word)
+        }
+    }
+
+    machine check_rw(word: @[u8]) -> ParsedAccess {
+        transition arg_bytes_equal_ignore_case(word, "read-write")
+            || arg_bytes_equal_ignore_case(word, "readwrite")
+            || arg_bytes_equal_ignore_case(word, "rw")
+            || arg_bytes_equal_ignore_case(word, "access") {
+            true -> (ParsedAccess { ok: true, value: |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess::ReadWrite }),
+            false -> (ParsedAccess { ok: false, value: |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess::Write })
+        }
+    }
+}
+
+machine expect_no_more_words(line: @[u8], cursor: @mutable u64) -> bool {
+    mutable buf: [u8; 16];
+    let tok: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable buf[..]);
+    transition tok.status {
+        |shlex|::ShlexStatus::End -> (true),
+        _ -> (false)
+    }
+}
+
+machine parse_attach_flags(line: @[u8], cursor: @mutable u64, request: @mutable |debugger_attach_request|::DebuggerAttachRequest) -> bool {
+    transition { _ -> walk(line, cursor, request, 0) }
+
+    machine walk(line: @[u8], cursor: @mutable u64, request: @mutable |debugger_attach_request|::DebuggerAttachRequest, step: u64) -> bool
+        terminates by (step, 4u64) -> |nat|::Nat::BoundedDistance
+    {
+        mutable wbuf: [u8; 64];
+        let tok: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable wbuf[..]);
+        transition tok.status {
+            |shlex|::ShlexStatus::End -> (true),
+            |shlex|::ShlexStatus::Word -> check(line, cursor, request, step, @wbuf, tok.length),
+            _ -> (false)
+        }
+    }
+
+    machine check(line: @[u8], cursor: @mutable u64, request: @mutable |debugger_attach_request|::DebuggerAttachRequest, step: u64, wbuf: @[u8; 64], wlen: u64) -> bool
+        terminates by (step, 4u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition step < 4 && wlen <= 64 {
+            true -> handle_flag(line, cursor, request, step, wbuf, wlen),
+            false -> (false)
+        }
+    }
+
+    machine handle_flag(line: @[u8], cursor: @mutable u64, request: @mutable |debugger_attach_request|::DebuggerAttachRequest, step: u64, wbuf: @[u8; 64], wlen: u64) -> bool
+        requires step < 4 && wlen <= 64
+        terminates by (step, 4u64) -> |nat|::Nat::BoundedDistance
+    {
+        let word: @[u8] = @wbuf[0..wlen];
+        transition |args_utils|::arg_bytes_equal(word, "--plugin-id") {
+            true -> read_val(line, cursor, request, step),
+            false -> check_eq(line, cursor, request, step, word)
+        }
+    }
+
+    machine read_val(line: @[u8], cursor: @mutable u64, request: @mutable |debugger_attach_request|::DebuggerAttachRequest, step: u64) -> bool
+        requires step < 4
+        terminates by (step, 4u64) -> |nat|::Nat::BoundedDistance
+    {
+        mutable vbuf: [u8; 64];
+        let tok: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable vbuf[..]);
+        transition tok.status {
+            |shlex|::ShlexStatus::Word -> apply_val(line, cursor, request, step, @vbuf, tok.length),
+            _ -> (false)
+        }
+    }
+
+    machine apply_val(line: @[u8], cursor: @mutable u64, request: @mutable |debugger_attach_request|::DebuggerAttachRequest, step: u64, vbuf: @[u8; 64], vlen: u64) -> bool
+        requires step < 4
+        terminates by (step, 4u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition vlen <= 64 {
+            true -> store_val(line, cursor, request, step, vbuf, vlen),
+            false -> (false)
+        }
+    }
+
+    machine store_val(line: @[u8], cursor: @mutable u64, request: @mutable |debugger_attach_request|::DebuggerAttachRequest, step: u64, vbuf: @[u8; 64], vlen: u64) -> bool
+        requires step < 4 && vlen <= 64
+        terminates by (step, 4u64) -> |nat|::Nat::BoundedDistance
+    {
+        |debugger_attach_request|::debugger_attach_request_set_plugin_id(request, @vbuf[0..vlen]);
+        transition { _ -> walk(line, cursor, request, step + 1) }
+    }
+
+    machine check_eq(line: @[u8], cursor: @mutable u64, request: @mutable |debugger_attach_request|::DebuggerAttachRequest, step: u64, word: @[u8]) -> bool
+        requires step < 4
+        terminates by (step, 4u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition |args_utils|::arg_starts_with(word, "--plugin-id=") && word.length >= 12 {
+            true -> store_eq(line, cursor, request, step, word),
+            false -> (false)
+        }
+    }
+
+    machine store_eq(line: @[u8], cursor: @mutable u64, request: @mutable |debugger_attach_request|::DebuggerAttachRequest, step: u64, word: @[u8]) -> bool
+        requires step < 4 && word.length >= 12
+        terminates by (step, 4u64) -> |nat|::Nat::BoundedDistance
+    {
+        |debugger_attach_request|::debugger_attach_request_set_plugin_id(request, @word[12..word.length]);
+        transition { _ -> walk(line, cursor, request, step + 1) }
+    }
+}
+
+machine parse_attach(line: @[u8], cursor: @mutable u64) -> DebuggerCommandParse {
+    mutable request: |debugger_attach_request|::DebuggerAttachRequest = |debugger_attach_request|::debugger_attach_request_new();
+    let ok: bool = parse_attach_flags(line, cursor, @mutable request);
+    transition ok {
+        true -> (DebuggerCommandParse::Parsed { command: |debugger_command|::DebuggerCommand::Attach { request: request } }),
+        false -> (DebuggerCommandParse::Refused)
+    }
+}
+
+machine parse_watch_flags(
+    line: @[u8],
+    cursor: @mutable u64,
+    allow_access: bool,
+    has_address: @mutable bool,
+    address: @mutable u64,
+    size_in_bytes: @mutable u64,
+    access: @mutable |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+    has_label: @mutable bool,
+    label_buf: @mutable [u8; 256],
+    label_len: @mutable u64
+) -> bool {
+    transition { _ -> walk(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, 0) }
+
+    machine walk(
+        line: @[u8],
+        cursor: @mutable u64,
+        allow_access: bool,
+        has_address: @mutable bool,
+        address: @mutable u64,
+        size_in_bytes: @mutable u64,
+        access: @mutable |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+        has_label: @mutable bool,
+        label_buf: @mutable [u8; 256],
+        label_len: @mutable u64,
+        step: u64
+    ) -> bool
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        mutable wbuf: [u8; 280];
+        let tok: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable wbuf[..]);
+        transition tok.status {
+            |shlex|::ShlexStatus::End -> (has_address),
+            |shlex|::ShlexStatus::Word -> check(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step, @wbuf, tok.length),
+            _ -> (false)
+        }
+    }
+
+    machine check(
+        line: @[u8],
+        cursor: @mutable u64,
+        allow_access: bool,
+        has_address: @mutable bool,
+        address: @mutable u64,
+        size_in_bytes: @mutable u64,
+        access: @mutable |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+        has_label: @mutable bool,
+        label_buf: @mutable [u8; 256],
+        label_len: @mutable u64,
+        step: u64,
+        wbuf: @[u8; 280],
+        wlen: u64
+    ) -> bool
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition step < 16 && wlen <= 280 {
+            true -> dispatch_addr(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step, wbuf, wlen),
+            false -> (false)
+        }
+    }
+
+    machine dispatch_addr(
+        line: @[u8],
+        cursor: @mutable u64,
+        allow_access: bool,
+        has_address: @mutable bool,
+        address: @mutable u64,
+        size_in_bytes: @mutable u64,
+        access: @mutable |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+        has_label: @mutable bool,
+        label_buf: @mutable [u8; 256],
+        label_len: @mutable u64,
+        step: u64,
+        wbuf: @[u8; 280],
+        wlen: u64
+    ) -> bool
+        requires step < 16 && wlen <= 280
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        let word: @[u8] = @wbuf[0..wlen];
+        transition |args_utils|::arg_bytes_equal(word, "-a") || |args_utils|::arg_bytes_equal(word, "--address") {
+            true -> read_addr(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step),
+            false -> dispatch_size(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step, word)
+        }
+    }
+
+    machine read_addr(
+        line: @[u8],
+        cursor: @mutable u64,
+        allow_access: bool,
+        has_address: @mutable bool,
+        address: @mutable u64,
+        size_in_bytes: @mutable u64,
+        access: @mutable |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+        has_label: @mutable bool,
+        label_buf: @mutable [u8; 256],
+        label_len: @mutable u64,
+        step: u64
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        mutable vbuf: [u8; 64];
+        let tok: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable vbuf[..]);
+        transition tok.status {
+            |shlex|::ShlexStatus::Word -> parse_addr_word(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step, @vbuf, tok.length),
+            _ -> (false)
+        }
+    }
+
+    machine parse_addr_word(
+        line: @[u8],
+        cursor: @mutable u64,
+        allow_access: bool,
+        has_address: @mutable bool,
+        address: @mutable u64,
+        size_in_bytes: @mutable u64,
+        access: @mutable |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+        has_label: @mutable bool,
+        label_buf: @mutable [u8; 256],
+        label_len: @mutable u64,
+        step: u64,
+        vbuf: @[u8; 64],
+        vlen: u64
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition vlen <= 64 {
+            true -> apply_addr(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step, |args_utils|::arg_parse_hex_or_int_u64(@vbuf[0..vlen])),
+            false -> (false)
+        }
+    }
+
+    machine apply_addr(
+        line: @[u8],
+        cursor: @mutable u64,
+        allow_access: bool,
+        has_address: @mutable bool,
+        address: @mutable u64,
+        size_in_bytes: @mutable u64,
+        access: @mutable |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+        has_label: @mutable bool,
+        label_buf: @mutable [u8; 256],
+        label_len: @mutable u64,
+        step: u64,
+        parsed: |args_utils|::ParsedU64
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition parsed.ok {
+            true -> store_addr(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step, parsed.value),
+            false -> (false)
+        }
+    }
+
+    machine store_addr(
+        line: @[u8],
+        cursor: @mutable u64,
+        allow_access: bool,
+        has_address: @mutable bool,
+        address: @mutable u64,
+        size_in_bytes: @mutable u64,
+        access: @mutable |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+        has_label: @mutable bool,
+        label_buf: @mutable [u8; 256],
+        label_len: @mutable u64,
+        step: u64,
+        value: u64
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        has_address = true;
+        address = value;
+        transition { _ -> walk(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step + 1) }
+    }
+
+    machine dispatch_size(
+        line: @[u8],
+        cursor: @mutable u64,
+        allow_access: bool,
+        has_address: @mutable bool,
+        address: @mutable u64,
+        size_in_bytes: @mutable u64,
+        access: @mutable |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+        has_label: @mutable bool,
+        label_buf: @mutable [u8; 256],
+        label_len: @mutable u64,
+        step: u64,
+        word: @[u8]
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition |args_utils|::arg_bytes_equal(word, "-s") || |args_utils|::arg_bytes_equal(word, "--size-in-bytes") {
+            true -> read_size(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step),
+            false -> dispatch_access(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step, word)
+        }
+    }
+
+    machine read_size(
+        line: @[u8],
+        cursor: @mutable u64,
+        allow_access: bool,
+        has_address: @mutable bool,
+        address: @mutable u64,
+        size_in_bytes: @mutable u64,
+        access: @mutable |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+        has_label: @mutable bool,
+        label_buf: @mutable [u8; 256],
+        label_len: @mutable u64,
+        step: u64
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        mutable vbuf: [u8; 32];
+        let tok: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable vbuf[..]);
+        transition tok.status {
+            |shlex|::ShlexStatus::Word -> parse_size_word(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step, @vbuf, tok.length),
+            _ -> (false)
+        }
+    }
+
+    machine parse_size_word(
+        line: @[u8],
+        cursor: @mutable u64,
+        allow_access: bool,
+        has_address: @mutable bool,
+        address: @mutable u64,
+        size_in_bytes: @mutable u64,
+        access: @mutable |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+        has_label: @mutable bool,
+        label_buf: @mutable [u8; 256],
+        label_len: @mutable u64,
+        step: u64,
+        vbuf: @[u8; 32],
+        vlen: u64
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition vlen <= 32 {
+            true -> apply_size(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step, |args_utils|::arg_parse_decimal_u64(@vbuf[0..vlen])),
+            false -> (false)
+        }
+    }
+
+    machine apply_size(
+        line: @[u8],
+        cursor: @mutable u64,
+        allow_access: bool,
+        has_address: @mutable bool,
+        address: @mutable u64,
+        size_in_bytes: @mutable u64,
+        access: @mutable |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+        has_label: @mutable bool,
+        label_buf: @mutable [u8; 256],
+        label_len: @mutable u64,
+        step: u64,
+        parsed: |args_utils|::ParsedU64
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition parsed.ok && parsed.value <= 255 {
+            true -> store_size(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step, parsed.value),
+            false -> (false)
+        }
+    }
+
+    machine store_size(
+        line: @[u8],
+        cursor: @mutable u64,
+        allow_access: bool,
+        has_address: @mutable bool,
+        address: @mutable u64,
+        size_in_bytes: @mutable u64,
+        access: @mutable |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+        has_label: @mutable bool,
+        label_buf: @mutable [u8; 256],
+        label_len: @mutable u64,
+        step: u64,
+        value: u64
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        size_in_bytes = value;
+        transition { _ -> walk(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step + 1) }
+    }
+
+    machine dispatch_access(
+        line: @[u8],
+        cursor: @mutable u64,
+        allow_access: bool,
+        has_address: @mutable bool,
+        address: @mutable u64,
+        size_in_bytes: @mutable u64,
+        access: @mutable |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+        has_label: @mutable bool,
+        label_buf: @mutable [u8; 256],
+        label_len: @mutable u64,
+        step: u64,
+        word: @[u8]
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition allow_access && |args_utils|::arg_bytes_equal(word, "--access") {
+            true -> read_access(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step),
+            false -> dispatch_label(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step, word)
+        }
+    }
+
+    machine read_access(
+        line: @[u8],
+        cursor: @mutable u64,
+        allow_access: bool,
+        has_address: @mutable bool,
+        address: @mutable u64,
+        size_in_bytes: @mutable u64,
+        access: @mutable |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+        has_label: @mutable bool,
+        label_buf: @mutable [u8; 256],
+        label_len: @mutable u64,
+        step: u64
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        mutable vbuf: [u8; 32];
+        let tok: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable vbuf[..]);
+        transition tok.status {
+            |shlex|::ShlexStatus::Word -> parse_access_word(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step, @vbuf, tok.length),
+            _ -> (false)
+        }
+    }
+
+    machine parse_access_word(
+        line: @[u8],
+        cursor: @mutable u64,
+        allow_access: bool,
+        has_address: @mutable bool,
+        address: @mutable u64,
+        size_in_bytes: @mutable u64,
+        access: @mutable |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+        has_label: @mutable bool,
+        label_buf: @mutable [u8; 256],
+        label_len: @mutable u64,
+        step: u64,
+        vbuf: @[u8; 32],
+        vlen: u64
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition vlen <= 32 {
+            true -> apply_access(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step, parse_debugger_access(@vbuf[0..vlen])),
+            false -> (false)
+        }
+    }
+
+    machine apply_access(
+        line: @[u8],
+        cursor: @mutable u64,
+        allow_access: bool,
+        has_address: @mutable bool,
+        address: @mutable u64,
+        size_in_bytes: @mutable u64,
+        access: @mutable |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+        has_label: @mutable bool,
+        label_buf: @mutable [u8; 256],
+        label_len: @mutable u64,
+        step: u64,
+        parsed: ParsedAccess
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition parsed.ok {
+            true -> store_access(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step, parsed.value),
+            false -> (false)
+        }
+    }
+
+    machine store_access(
+        line: @[u8],
+        cursor: @mutable u64,
+        allow_access: bool,
+        has_address: @mutable bool,
+        address: @mutable u64,
+        size_in_bytes: @mutable u64,
+        access: @mutable |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+        has_label: @mutable bool,
+        label_buf: @mutable [u8; 256],
+        label_len: @mutable u64,
+        step: u64,
+        value: |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        access = value;
+        transition { _ -> walk(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step + 1) }
+    }
+
+    machine dispatch_label(
+        line: @[u8],
+        cursor: @mutable u64,
+        allow_access: bool,
+        has_address: @mutable bool,
+        address: @mutable u64,
+        size_in_bytes: @mutable u64,
+        access: @mutable |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+        has_label: @mutable bool,
+        label_buf: @mutable [u8; 256],
+        label_len: @mutable u64,
+        step: u64,
+        word: @[u8]
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition |args_utils|::arg_bytes_equal(word, "--label") {
+            true -> read_label(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step),
+            false -> dispatch_eq_forms(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step, word)
+        }
+    }
+
+    machine read_label(
+        line: @[u8],
+        cursor: @mutable u64,
+        allow_access: bool,
+        has_address: @mutable bool,
+        address: @mutable u64,
+        size_in_bytes: @mutable u64,
+        access: @mutable |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+        has_label: @mutable bool,
+        label_buf: @mutable [u8; 256],
+        label_len: @mutable u64,
+        step: u64
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        let tok: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable label_buf[..]);
+        transition tok.status {
+            |shlex|::ShlexStatus::Word -> finish_label(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step, tok.length),
+            _ -> (false)
+        }
+    }
+
+    machine finish_label(
+        line: @[u8],
+        cursor: @mutable u64,
+        allow_access: bool,
+        has_address: @mutable bool,
+        address: @mutable u64,
+        size_in_bytes: @mutable u64,
+        access: @mutable |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+        has_label: @mutable bool,
+        label_buf: @mutable [u8; 256],
+        label_len: @mutable u64,
+        step: u64,
+        len: u64
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        has_label = true;
+        label_len = len;
+        transition { _ -> walk(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step + 1) }
+    }
+
+    machine dispatch_eq_forms(
+        line: @[u8],
+        cursor: @mutable u64,
+        allow_access: bool,
+        has_address: @mutable bool,
+        address: @mutable u64,
+        size_in_bytes: @mutable u64,
+        access: @mutable |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+        has_label: @mutable bool,
+        label_buf: @mutable [u8; 256],
+        label_len: @mutable u64,
+        step: u64,
+        word: @[u8]
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition |args_utils|::arg_starts_with(word, "--address=") && word.length >= 10 {
+            true -> apply_addr(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step, |args_utils|::arg_parse_hex_or_int_u64(@word[10..word.length])),
+            false -> dispatch_eq_size(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step, word)
+        }
+    }
+
+    machine dispatch_eq_size(
+        line: @[u8],
+        cursor: @mutable u64,
+        allow_access: bool,
+        has_address: @mutable bool,
+        address: @mutable u64,
+        size_in_bytes: @mutable u64,
+        access: @mutable |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+        has_label: @mutable bool,
+        label_buf: @mutable [u8; 256],
+        label_len: @mutable u64,
+        step: u64,
+        word: @[u8]
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition |args_utils|::arg_starts_with(word, "--size-in-bytes=") && word.length >= 16 {
+            true -> apply_size(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step, |args_utils|::arg_parse_decimal_u64(@word[16..word.length])),
+            false -> dispatch_eq_access(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step, word)
+        }
+    }
+
+    machine dispatch_eq_access(
+        line: @[u8],
+        cursor: @mutable u64,
+        allow_access: bool,
+        has_address: @mutable bool,
+        address: @mutable u64,
+        size_in_bytes: @mutable u64,
+        access: @mutable |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+        has_label: @mutable bool,
+        label_buf: @mutable [u8; 256],
+        label_len: @mutable u64,
+        step: u64,
+        word: @[u8]
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition allow_access && |args_utils|::arg_starts_with(word, "--access=") && word.length >= 9 {
+            true -> apply_access(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step, parse_debugger_access(@word[9..word.length])),
+            false -> dispatch_eq_label(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step, word)
+        }
+    }
+
+    machine dispatch_eq_label(
+        line: @[u8],
+        cursor: @mutable u64,
+        allow_access: bool,
+        has_address: @mutable bool,
+        address: @mutable u64,
+        size_in_bytes: @mutable u64,
+        access: @mutable |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+        has_label: @mutable bool,
+        label_buf: @mutable [u8; 256],
+        label_len: @mutable u64,
+        step: u64,
+        word: @[u8]
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition |args_utils|::arg_starts_with(word, "--label=") && word.length >= 8 {
+            true -> copy_eq_label(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step, @word[8..word.length]),
+            false -> (false)
+        }
+    }
+
+    machine copy_eq_label(
+        line: @[u8],
+        cursor: @mutable u64,
+        allow_access: bool,
+        has_address: @mutable bool,
+        address: @mutable u64,
+        size_in_bytes: @mutable u64,
+        access: @mutable |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+        has_label: @mutable bool,
+        label_buf: @mutable [u8; 256],
+        label_len: @mutable u64,
+        step: u64,
+        src: @[u8]
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        let copied: u64 = copy_slice_into_256(label_buf, src);
+        has_label = true;
+        label_len = copied;
+        transition { _ -> walk(line, cursor, allow_access, has_address, address, size_in_bytes, access, has_label, label_buf, label_len, step + 1) }
+    }
+}
+
+machine copy_slice_into_256(dst: @mutable [u8; 256], src: @[u8]) -> u64 {
+    transition { _ -> walk(dst, src, 0) }
+
+    machine walk(dst: @mutable [u8; 256], src: @[u8], index: u64) -> u64
+        terminates by (index, 256u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < src.length && index < 256 {
+            true -> store(dst, src, index),
+            false -> (index)
+        }
+    }
+
+    machine store(dst: @mutable [u8; 256], src: @[u8], index: u64) -> u64
+        requires index < src.length && index < 256
+        terminates by (index, 256u64) -> |nat|::Nat::BoundedDistance
+    {
+        dst[index] = src[index];
+        transition { _ -> walk(dst, src, index + 1) }
+    }
+}
+
+machine parse_breakpoint_set(line: @[u8], cursor: @mutable u64) -> DebuggerCommandParse {
+    mutable has_address: bool = false;
+    mutable address: u64 = 0;
+    mutable size_in_bytes: u64 = 1;
+    mutable access: |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess = |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess::Write;
+    mutable has_label: bool = false;
+    mutable label_buf: [u8; 256];
+    mutable label_len: u64 = 0;
+    let ok: bool = parse_watch_flags(line, cursor, true, @mutable has_address, @mutable address, @mutable size_in_bytes, @mutable access, @mutable has_label, @mutable label_buf, @mutable label_len);
+    transition ok {
+        true -> build(address, size_in_bytes, access, has_label, @label_buf, label_len),
+        false -> (DebuggerCommandParse::Refused)
+    }
+
+    machine build(address: u64, size_in_bytes: u64, access: |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess, has_label: bool, label_buf: @[u8; 256], label_len: u64) -> DebuggerCommandParse {
+        let kind: |debugger_breakpoint_kind|::DebuggerBreakpointKind = |debugger_breakpoint_kind|::debugger_breakpoint_kind_hardware_data(access, size_in_bytes);
+        mutable req: |debugger_breakpoint_set_request|::DebuggerBreakpointSetRequest = |debugger_breakpoint_set_request|::debugger_breakpoint_set_request_new(address, kind);
+        transition has_label && label_len <= 256 {
+            true -> finish_labeled(req, label_buf, label_len),
+            false -> (DebuggerCommandParse::Parsed { command: |debugger_command|::DebuggerCommand::BreakpointSet { request: req } })
+        }
+    }
+
+    machine finish_labeled(req: |debugger_breakpoint_set_request|::DebuggerBreakpointSetRequest, label_buf: @[u8; 256], label_len: u64) -> DebuggerCommandParse
+        requires label_len <= 256
+    {
+        mutable out: |debugger_breakpoint_set_request|::DebuggerBreakpointSetRequest = req;
+        |debugger_breakpoint_set_request|::debugger_breakpoint_set_request_set_label(@mutable out, @label_buf[0..label_len]);
+        (DebuggerCommandParse::Parsed { command: |debugger_command|::DebuggerCommand::BreakpointSet { request: out } })
+    }
+}
+
+machine parse_trace_start_with(line: @[u8], cursor: @mutable u64, allow_access: bool, default_access: |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess) -> DebuggerCommandParse {
+    mutable has_address: bool = false;
+    mutable address: u64 = 0;
+    mutable size_in_bytes: u64 = 1;
+    mutable access: |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess = default_access;
+    mutable has_label: bool = false;
+    mutable label_buf: [u8; 256];
+    mutable label_len: u64 = 0;
+    let ok: bool = parse_watch_flags(line, cursor, allow_access, @mutable has_address, @mutable address, @mutable size_in_bytes, @mutable access, @mutable has_label, @mutable label_buf, @mutable label_len);
+    transition ok {
+        true -> build(address, size_in_bytes, access, has_label, @label_buf, label_len),
+        false -> (DebuggerCommandParse::Refused)
+    }
+
+    machine build(address: u64, size_in_bytes: u64, access: |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess, has_label: bool, label_buf: @[u8; 256], label_len: u64) -> DebuggerCommandParse {
+        mutable req: |debugger_trace_start_request|::DebuggerTraceStartRequest = |debugger_trace_start_request|::debugger_trace_start_request_new(
+            address,
+            size_in_bytes,
+            access,
+            |debugger_trace_target_kind|::DebuggerTraceTargetKind::Address
+        );
+        transition has_label && label_len <= 256 {
+            true -> finish_labeled(req, label_buf, label_len),
+            false -> (DebuggerCommandParse::Parsed { command: |debugger_command|::DebuggerCommand::TraceStart { request: req } })
+        }
+    }
+
+    machine finish_labeled(req: |debugger_trace_start_request|::DebuggerTraceStartRequest, label_buf: @[u8; 256], label_len: u64) -> DebuggerCommandParse
+        requires label_len <= 256
+    {
+        mutable out: |debugger_trace_start_request|::DebuggerTraceStartRequest = req;
+        |debugger_trace_start_request|::debugger_trace_start_request_set_label(@mutable out, @label_buf[0..label_len]);
+        (DebuggerCommandParse::Parsed { command: |debugger_command|::DebuggerCommand::TraceStart { request: out } })
+    }
+}
+
+machine parse_single_string_flag(line: @[u8], cursor: @mutable u64, flag_name: @[u8], flag_eq: @[u8], dst: @mutable [u8; 256], out_len: @mutable u64) -> bool {
+    mutable wbuf: [u8; 280];
+    let tok: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable wbuf[..]);
+    transition tok.status {
+        |shlex|::ShlexStatus::Word -> check(line, cursor, flag_name, flag_eq, dst, out_len, @wbuf, tok.length),
+        _ -> (false)
+    }
+
+    machine check(line: @[u8], cursor: @mutable u64, flag_name: @[u8], flag_eq: @[u8], dst: @mutable [u8; 256], out_len: @mutable u64, wbuf: @[u8; 280], wlen: u64) -> bool {
+        transition wlen <= 280 {
+            true -> match_flag(line, cursor, flag_name, flag_eq, dst, out_len, @wbuf[0..wlen]),
+            false -> (false)
+        }
+    }
+
+    machine match_flag(line: @[u8], cursor: @mutable u64, flag_name: @[u8], flag_eq: @[u8], dst: @mutable [u8; 256], out_len: @mutable u64, word: @[u8]) -> bool {
+        transition |args_utils|::arg_bytes_equal(word, flag_name) {
+            true -> read_val(line, cursor, dst, out_len),
+            false -> match_eq(line, cursor, flag_eq, dst, out_len, word)
+        }
+    }
+
+    machine read_val(line: @[u8], cursor: @mutable u64, dst: @mutable [u8; 256], out_len: @mutable u64) -> bool {
+        let tok: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable dst[..]);
+        transition tok.status {
+            |shlex|::ShlexStatus::Word -> finish(line, cursor, out_len, tok.length),
+            _ -> (false)
+        }
+    }
+
+    machine match_eq(line: @[u8], cursor: @mutable u64, flag_eq: @[u8], dst: @mutable [u8; 256], out_len: @mutable u64, word: @[u8]) -> bool {
+        transition |args_utils|::arg_starts_with(word, flag_eq) && word.length >= flag_eq.length {
+            true -> finish(line, cursor, out_len, copy_slice_into_256(dst, @word[flag_eq.length..word.length])),
+            false -> (false)
+        }
+    }
+
+    machine finish(line: @[u8], cursor: @mutable u64, out_len: @mutable u64, len: u64) -> bool {
+        out_len = len;
+        expect_no_more_words(line, cursor)
+    }
+}
+
+machine parse_breakpoint_remove(line: @[u8], cursor: @mutable u64) -> DebuggerCommandParse {
+    mutable id_buf: [u8; 256];
+    mutable id_len: u64 = 0;
+    let ok: bool = parse_single_string_flag(line, cursor, "--breakpoint-id", "--breakpoint-id=", @mutable id_buf, @mutable id_len);
+    transition ok && id_len <= 256 {
+        true -> build(@id_buf, id_len),
+        false -> (DebuggerCommandParse::Refused)
+    }
+
+    machine build(id_buf: @[u8; 256], id_len: u64) -> DebuggerCommandParse
+        requires id_len <= 256
+    {
+        mutable req: |debugger_breakpoint_remove_request|::DebuggerBreakpointRemoveRequest = |debugger_breakpoint_remove_request|::debugger_breakpoint_remove_request_new();
+        |debugger_breakpoint_remove_request|::debugger_breakpoint_remove_request_set_breakpoint_id(@mutable req, @id_buf[0..id_len]);
+        (DebuggerCommandParse::Parsed { command: |debugger_command|::DebuggerCommand::BreakpointRemove { request: req } })
+    }
+}
+
+machine parse_trace_stop(line: @[u8], cursor: @mutable u64) -> DebuggerCommandParse {
+    mutable id_buf: [u8; 256];
+    mutable id_len: u64 = 0;
+    let ok: bool = parse_single_string_flag(line, cursor, "--trace-session-id", "--trace-session-id=", @mutable id_buf, @mutable id_len);
+    transition ok && id_len <= 256 {
+        true -> build(@id_buf, id_len),
+        false -> (DebuggerCommandParse::Refused)
+    }
+
+    machine build(id_buf: @[u8; 256], id_len: u64) -> DebuggerCommandParse
+        requires id_len <= 256
+    {
+        mutable req: |debugger_trace_stop_request|::DebuggerTraceStopRequest = |debugger_trace_stop_request|::debugger_trace_stop_request_new();
+        |debugger_trace_stop_request|::debugger_trace_stop_request_set_trace_session_id(@mutable req, @id_buf[0..id_len]);
+        (DebuggerCommandParse::Parsed { command: |debugger_command|::DebuggerCommand::TraceStop { request: req } })
+    }
+}
+
+machine parse_trace_pause(line: @[u8], cursor: @mutable u64) -> DebuggerCommandParse {
+    mutable id_buf: [u8; 256];
+    mutable id_len: u64 = 0;
+    let ok: bool = parse_single_string_flag(line, cursor, "--trace-session-id", "--trace-session-id=", @mutable id_buf, @mutable id_len);
+    transition ok && id_len <= 256 {
+        true -> build(@id_buf, id_len),
+        false -> (DebuggerCommandParse::Refused)
+    }
+
+    machine build(id_buf: @[u8; 256], id_len: u64) -> DebuggerCommandParse
+        requires id_len <= 256
+    {
+        mutable req: |debugger_trace_pause_request|::DebuggerTracePauseRequest = |debugger_trace_pause_request|::debugger_trace_pause_request_new();
+        |debugger_trace_pause_request|::debugger_trace_pause_request_set_trace_session_id(@mutable req, @id_buf[0..id_len]);
+        (DebuggerCommandParse::Parsed { command: |debugger_command|::DebuggerCommand::TracePause { request: req } })
+    }
+}
+
+machine parse_trace_resume(line: @[u8], cursor: @mutable u64) -> DebuggerCommandParse {
+    mutable id_buf: [u8; 256];
+    mutable id_len: u64 = 0;
+    let ok: bool = parse_single_string_flag(line, cursor, "--trace-session-id", "--trace-session-id=", @mutable id_buf, @mutable id_len);
+    transition ok && id_len <= 256 {
+        true -> build(@id_buf, id_len),
+        false -> (DebuggerCommandParse::Refused)
+    }
+
+    machine build(id_buf: @[u8; 256], id_len: u64) -> DebuggerCommandParse
+        requires id_len <= 256
+    {
+        mutable req: |debugger_trace_resume_request|::DebuggerTraceResumeRequest = |debugger_trace_resume_request|::debugger_trace_resume_request_new();
+        |debugger_trace_resume_request|::debugger_trace_resume_request_set_trace_session_id(@mutable req, @id_buf[0..id_len]);
+        (DebuggerCommandParse::Parsed { command: |debugger_command|::DebuggerCommand::TraceResume { request: req } })
+    }
+}
+
+machine parse_register_write(line: @[u8], cursor: @mutable u64) -> DebuggerCommandParse {
+    mutable has_reg: bool = false;
+    mutable reg_buf: [u8; 256];
+    mutable reg_len: u64 = 0;
+    mutable has_val: bool = false;
+    mutable val: u64 = 0;
+    transition { _ -> walk(line, cursor, @mutable has_reg, @mutable reg_buf, @mutable reg_len, @mutable has_val, @mutable val, 0) }
+
+    machine walk(
+        line: @[u8],
+        cursor: @mutable u64,
+        has_reg: @mutable bool,
+        reg_buf: @mutable [u8; 256],
+        reg_len: @mutable u64,
+        has_val: @mutable bool,
+        val: @mutable u64,
+        step: u64
+    ) -> DebuggerCommandParse
+        terminates by (step, 8u64) -> |nat|::Nat::BoundedDistance
+    {
+        mutable wbuf: [u8; 280];
+        let tok: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable wbuf[..]);
+        transition tok.status {
+            |shlex|::ShlexStatus::End -> finish(has_reg, @reg_buf, reg_len, has_val, val),
+            |shlex|::ShlexStatus::Word -> check(line, cursor, has_reg, reg_buf, reg_len, has_val, val, step, @wbuf, tok.length),
+            _ -> (DebuggerCommandParse::Refused)
+        }
+    }
+
+    machine finish(has_reg: bool, reg_buf: @[u8; 256], reg_len: u64, has_val: bool, val: u64) -> DebuggerCommandParse {
+        transition has_reg && has_val && reg_len <= 256 {
+            true -> build(reg_buf, reg_len, val),
+            false -> (DebuggerCommandParse::Refused)
+        }
+    }
+
+    machine build(reg_buf: @[u8; 256], reg_len: u64, val: u64) -> DebuggerCommandParse
+        requires reg_len <= 256
+    {
+        mutable req: |debugger_register_write_request|::DebuggerRegisterWriteRequest = |debugger_register_write_request|::debugger_register_write_request_new(val);
+        |debugger_register_write_request|::debugger_register_write_request_set_register_name(@mutable req, @reg_buf[0..reg_len]);
+        (DebuggerCommandParse::Parsed { command: |debugger_command|::DebuggerCommand::RegisterWrite { request: req } })
+    }
+
+    machine check(
+        line: @[u8],
+        cursor: @mutable u64,
+        has_reg: @mutable bool,
+        reg_buf: @mutable [u8; 256],
+        reg_len: @mutable u64,
+        has_val: @mutable bool,
+        val: @mutable u64,
+        step: u64,
+        wbuf: @[u8; 280],
+        wlen: u64
+    ) -> DebuggerCommandParse
+        terminates by (step, 8u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition step < 8 && wlen <= 280 {
+            true -> dispatch(line, cursor, has_reg, reg_buf, reg_len, has_val, val, step, @wbuf[0..wlen]),
+            false -> (DebuggerCommandParse::Refused)
+        }
+    }
+
+    machine dispatch(
+        line: @[u8],
+        cursor: @mutable u64,
+        has_reg: @mutable bool,
+        reg_buf: @mutable [u8; 256],
+        reg_len: @mutable u64,
+        has_val: @mutable bool,
+        val: @mutable u64,
+        step: u64,
+        word: @[u8]
+    ) -> DebuggerCommandParse
+        requires step < 8
+        terminates by (step, 8u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition |args_utils|::arg_bytes_equal(word, "--register") {
+            true -> read_reg(line, cursor, has_reg, reg_buf, reg_len, has_val, val, step),
+            false -> dispatch_val(line, cursor, has_reg, reg_buf, reg_len, has_val, val, step, word)
+        }
+    }
+
+    machine read_reg(
+        line: @[u8],
+        cursor: @mutable u64,
+        has_reg: @mutable bool,
+        reg_buf: @mutable [u8; 256],
+        reg_len: @mutable u64,
+        has_val: @mutable bool,
+        val: @mutable u64,
+        step: u64
+    ) -> DebuggerCommandParse
+        requires step < 8
+        terminates by (step, 8u64) -> |nat|::Nat::BoundedDistance
+    {
+        let tok: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable reg_buf[..]);
+        transition tok.status {
+            |shlex|::ShlexStatus::Word -> store_reg(line, cursor, has_reg, reg_buf, reg_len, has_val, val, step, tok.length),
+            _ -> (DebuggerCommandParse::Refused)
+        }
+    }
+
+    machine store_reg(
+        line: @[u8],
+        cursor: @mutable u64,
+        has_reg: @mutable bool,
+        reg_buf: @mutable [u8; 256],
+        reg_len: @mutable u64,
+        has_val: @mutable bool,
+        val: @mutable u64,
+        step: u64,
+        len: u64
+    ) -> DebuggerCommandParse
+        requires step < 8
+        terminates by (step, 8u64) -> |nat|::Nat::BoundedDistance
+    {
+        has_reg = true;
+        reg_len = len;
+        transition { _ -> walk(line, cursor, has_reg, reg_buf, reg_len, has_val, val, step + 1) }
+    }
+
+    machine dispatch_val(
+        line: @[u8],
+        cursor: @mutable u64,
+        has_reg: @mutable bool,
+        reg_buf: @mutable [u8; 256],
+        reg_len: @mutable u64,
+        has_val: @mutable bool,
+        val: @mutable u64,
+        step: u64,
+        word: @[u8]
+    ) -> DebuggerCommandParse
+        requires step < 8
+        terminates by (step, 8u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition |args_utils|::arg_bytes_equal(word, "-v") || |args_utils|::arg_bytes_equal(word, "--value") {
+            true -> read_val(line, cursor, has_reg, reg_buf, reg_len, has_val, val, step),
+            false -> dispatch_eq(line, cursor, has_reg, reg_buf, reg_len, has_val, val, step, word)
+        }
+    }
+
+    machine read_val(
+        line: @[u8],
+        cursor: @mutable u64,
+        has_reg: @mutable bool,
+        reg_buf: @mutable [u8; 256],
+        reg_len: @mutable u64,
+        has_val: @mutable bool,
+        val: @mutable u64,
+        step: u64
+    ) -> DebuggerCommandParse
+        requires step < 8
+        terminates by (step, 8u64) -> |nat|::Nat::BoundedDistance
+    {
+        mutable vbuf: [u8; 64];
+        let tok: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable vbuf[..]);
+        transition tok.status {
+            |shlex|::ShlexStatus::Word -> parse_val(line, cursor, has_reg, reg_buf, reg_len, has_val, val, step, @vbuf, tok.length),
+            _ -> (DebuggerCommandParse::Refused)
+        }
+    }
+
+    machine parse_val(
+        line: @[u8],
+        cursor: @mutable u64,
+        has_reg: @mutable bool,
+        reg_buf: @mutable [u8; 256],
+        reg_len: @mutable u64,
+        has_val: @mutable bool,
+        val: @mutable u64,
+        step: u64,
+        vbuf: @[u8; 64],
+        vlen: u64
+    ) -> DebuggerCommandParse
+        requires step < 8
+        terminates by (step, 8u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition vlen <= 64 {
+            true -> apply_val(line, cursor, has_reg, reg_buf, reg_len, has_val, val, step, |args_utils|::arg_parse_hex_or_int_u64(@vbuf[0..vlen])),
+            false -> (DebuggerCommandParse::Refused)
+        }
+    }
+
+    machine apply_val(
+        line: @[u8],
+        cursor: @mutable u64,
+        has_reg: @mutable bool,
+        reg_buf: @mutable [u8; 256],
+        reg_len: @mutable u64,
+        has_val: @mutable bool,
+        val: @mutable u64,
+        step: u64,
+        parsed: |args_utils|::ParsedU64
+    ) -> DebuggerCommandParse
+        requires step < 8
+        terminates by (step, 8u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition parsed.ok {
+            true -> store_val(line, cursor, has_reg, reg_buf, reg_len, has_val, val, step, parsed.value),
+            false -> (DebuggerCommandParse::Refused)
+        }
+    }
+
+    machine store_val(
+        line: @[u8],
+        cursor: @mutable u64,
+        has_reg: @mutable bool,
+        reg_buf: @mutable [u8; 256],
+        reg_len: @mutable u64,
+        has_val: @mutable bool,
+        val: @mutable u64,
+        step: u64,
+        value: u64
+    ) -> DebuggerCommandParse
+        requires step < 8
+        terminates by (step, 8u64) -> |nat|::Nat::BoundedDistance
+    {
+        has_val = true;
+        val = value;
+        transition { _ -> walk(line, cursor, has_reg, reg_buf, reg_len, has_val, val, step + 1) }
+    }
+
+    machine dispatch_eq(
+        line: @[u8],
+        cursor: @mutable u64,
+        has_reg: @mutable bool,
+        reg_buf: @mutable [u8; 256],
+        reg_len: @mutable u64,
+        has_val: @mutable bool,
+        val: @mutable u64,
+        step: u64,
+        word: @[u8]
+    ) -> DebuggerCommandParse
+        requires step < 8
+        terminates by (step, 8u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition |args_utils|::arg_starts_with(word, "--register=") && word.length >= 11 {
+            true -> store_reg(line, cursor, has_reg, reg_buf, reg_len, has_val, val, step, copy_slice_into_256(reg_buf, @word[11..word.length])),
+            false -> dispatch_eq_val(line, cursor, has_reg, reg_buf, reg_len, has_val, val, step, word)
+        }
+    }
+
+    machine dispatch_eq_val(
+        line: @[u8],
+        cursor: @mutable u64,
+        has_reg: @mutable bool,
+        reg_buf: @mutable [u8; 256],
+        reg_len: @mutable u64,
+        has_val: @mutable bool,
+        val: @mutable u64,
+        step: u64,
+        word: @[u8]
+    ) -> DebuggerCommandParse
+        requires step < 8
+        terminates by (step, 8u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition |args_utils|::arg_starts_with(word, "--value=") && word.length >= 8 {
+            true -> apply_val(line, cursor, has_reg, reg_buf, reg_len, has_val, val, step, |args_utils|::arg_parse_hex_or_int_u64(@word[8..word.length])),
+            false -> (DebuggerCommandParse::Refused)
+        }
+    }
+}
+
+public machine parse_debugger_command(line: @[u8], cursor: @mutable u64) -> DebuggerCommandParse {
+    mutable sub_buf: [u8; 64];
+    let tok: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable sub_buf[..]);
+    transition tok.status {
+        |shlex|::ShlexStatus::Word -> dispatch(line, cursor, @sub_buf, tok.length),
+        _ -> (DebuggerCommandParse::Refused)
+    }
+
+    machine dispatch(line: @[u8], cursor: @mutable u64, sub_buf: @[u8; 64], sub_len: u64) -> DebuggerCommandParse {
+        transition sub_len <= 64 {
+            true -> dispatch_a(line, cursor, @sub_buf[0..sub_len]),
+            false -> (DebuggerCommandParse::Refused)
+        }
+    }
+
+    machine dispatch_a(line: @[u8], cursor: @mutable u64, sub: @[u8]) -> DebuggerCommandParse {
+        transition |args_utils|::arg_bytes_equal(sub, "attach") {
+            true -> (parse_attach(line, cursor)),
+            false -> dispatch_b(line, cursor, sub)
+        }
+    }
+
+    machine dispatch_b(line: @[u8], cursor: @mutable u64, sub: @[u8]) -> DebuggerCommandParse {
+        transition |args_utils|::arg_bytes_equal(sub, "detach") {
+            true -> finish_empty(line, cursor, |debugger_command|::DebuggerCommand::Detach { request: |debugger_detach_request|::debugger_detach_request_new() }),
+            false -> dispatch_c(line, cursor, sub)
+        }
+    }
+
+    machine dispatch_c(line: @[u8], cursor: @mutable u64, sub: @[u8]) -> DebuggerCommandParse {
+        transition |args_utils|::arg_bytes_equal(sub, "pause") {
+            true -> finish_empty(line, cursor, |debugger_command|::DebuggerCommand::Pause { request: |debugger_pause_request|::debugger_pause_request_new() }),
+            false -> dispatch_d(line, cursor, sub)
+        }
+    }
+
+    machine dispatch_d(line: @[u8], cursor: @mutable u64, sub: @[u8]) -> DebuggerCommandParse {
+        transition |args_utils|::arg_bytes_equal(sub, "resume") {
+            true -> finish_empty(line, cursor, |debugger_command|::DebuggerCommand::Resume { request: |debugger_resume_request|::debugger_resume_request_new() }),
+            false -> dispatch_e(line, cursor, sub)
+        }
+    }
+
+    machine dispatch_e(line: @[u8], cursor: @mutable u64, sub: @[u8]) -> DebuggerCommandParse {
+        transition |args_utils|::arg_bytes_equal(sub, "breakpoint-set") {
+            true -> (parse_breakpoint_set(line, cursor)),
+            false -> dispatch_f(line, cursor, sub)
+        }
+    }
+
+    machine dispatch_f(line: @[u8], cursor: @mutable u64, sub: @[u8]) -> DebuggerCommandParse {
+        transition |args_utils|::arg_bytes_equal(sub, "breakpoint-remove") {
+            true -> (parse_breakpoint_remove(line, cursor)),
+            false -> dispatch_g(line, cursor, sub)
+        }
+    }
+
+    machine dispatch_g(line: @[u8], cursor: @mutable u64, sub: @[u8]) -> DebuggerCommandParse {
+        transition |args_utils|::arg_bytes_equal(sub, "breakpoint-list") {
+            true -> finish_empty(line, cursor, |debugger_command|::DebuggerCommand::BreakpointList { request: |debugger_breakpoint_list_request|::debugger_breakpoint_list_request_new() }),
+            false -> dispatch_h(line, cursor, sub)
+        }
+    }
+
+    machine dispatch_h(line: @[u8], cursor: @mutable u64, sub: @[u8]) -> DebuggerCommandParse {
+        transition |args_utils|::arg_bytes_equal(sub, "registers-read") {
+            true -> finish_empty(line, cursor, |debugger_command|::DebuggerCommand::RegistersRead { request: |debugger_registers_read_request|::debugger_registers_read_request_new() }),
+            false -> dispatch_i(line, cursor, sub)
+        }
+    }
+
+    machine dispatch_i(line: @[u8], cursor: @mutable u64, sub: @[u8]) -> DebuggerCommandParse {
+        transition |args_utils|::arg_bytes_equal(sub, "register-write") {
+            true -> (parse_register_write(line, cursor)),
+            false -> dispatch_j(line, cursor, sub)
+        }
+    }
+
+    machine dispatch_j(line: @[u8], cursor: @mutable u64, sub: @[u8]) -> DebuggerCommandParse {
+        transition |args_utils|::arg_bytes_equal(sub, "trace-start") {
+            true -> (parse_trace_start_with(line, cursor, true, |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess::Write)),
+            false -> dispatch_k(line, cursor, sub)
+        }
+    }
+
+    machine dispatch_k(line: @[u8], cursor: @mutable u64, sub: @[u8]) -> DebuggerCommandParse {
+        transition |args_utils|::arg_bytes_equal(sub, "trace-stop") {
+            true -> (parse_trace_stop(line, cursor)),
+            false -> dispatch_l(line, cursor, sub)
+        }
+    }
+
+    machine dispatch_l(line: @[u8], cursor: @mutable u64, sub: @[u8]) -> DebuggerCommandParse {
+        transition |args_utils|::arg_bytes_equal(sub, "trace-pause") {
+            true -> (parse_trace_pause(line, cursor)),
+            false -> dispatch_m(line, cursor, sub)
+        }
+    }
+
+    machine dispatch_m(line: @[u8], cursor: @mutable u64, sub: @[u8]) -> DebuggerCommandParse {
+        transition |args_utils|::arg_bytes_equal(sub, "trace-resume") {
+            true -> (parse_trace_resume(line, cursor)),
+            false -> dispatch_n(line, cursor, sub)
+        }
+    }
+
+    machine dispatch_n(line: @[u8], cursor: @mutable u64, sub: @[u8]) -> DebuggerCommandParse {
+        transition |args_utils|::arg_bytes_equal(sub, "trace-list") {
+            true -> finish_empty(line, cursor, |debugger_command|::DebuggerCommand::TraceList { request: |debugger_trace_list_request|::debugger_trace_list_request_new() }),
+            false -> dispatch_o(line, cursor, sub)
+        }
+    }
+
+    machine dispatch_o(line: @[u8], cursor: @mutable u64, sub: @[u8]) -> DebuggerCommandParse {
+        transition |args_utils|::arg_bytes_equal(sub, "find-what-reads") || |args_utils|::arg_bytes_equal(sub, "what-reads") {
+            true -> (parse_trace_start_with(line, cursor, false, |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess::Read)),
+            false -> dispatch_p(line, cursor, sub)
+        }
+    }
+
+    machine dispatch_p(line: @[u8], cursor: @mutable u64, sub: @[u8]) -> DebuggerCommandParse {
+        transition |args_utils|::arg_bytes_equal(sub, "find-what-writes") || |args_utils|::arg_bytes_equal(sub, "what-writes") {
+            true -> (parse_trace_start_with(line, cursor, false, |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess::Write)),
+            false -> dispatch_q(line, cursor, sub)
+        }
+    }
+
+    machine dispatch_q(line: @[u8], cursor: @mutable u64, sub: @[u8]) -> DebuggerCommandParse {
+        transition |args_utils|::arg_bytes_equal(sub, "find-what-accesses") || |args_utils|::arg_bytes_equal(sub, "what-accesses") {
+            true -> (parse_trace_start_with(line, cursor, false, |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess::ReadWrite)),
+            false -> (DebuggerCommandParse::Refused)
+        }
+    }
+
+    machine finish_empty(line: @[u8], cursor: @mutable u64, cmd: |debugger_command|::DebuggerCommand) -> DebuggerCommandParse {
+        transition expect_no_more_words(line, cursor) {
+            true -> (DebuggerCommandParse::Parsed { command: cmd }),
+            false -> (DebuggerCommandParse::Refused)
+        }
+    }
+}
