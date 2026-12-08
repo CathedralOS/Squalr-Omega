@@ -26,5 +26,6 @@ relationships should remain recognizable.
   Omega, follow its AGENTS.md and landing reservation protocol for the parent pin.
 - TASKS.md contains unfinished work only, not a landed-work diary. Record genuine
   language decisions in Omega's OWNER_QUESTIONS.md, not as silent app semantics.
-- Host tooling uses Python standard library and supports Windows and macOS;
-  scripts invoke the compiler, they do not implement an alternate compiler.
+- Host tooling is written in pure Omega under `tools/` and executed via
+  `omega run` across Linux, macOS, and Windows; scripts invoke the compiler,
+  they do not implement an alternate compiler.

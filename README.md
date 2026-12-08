@@ -20,32 +20,41 @@ and [PORTING.md](PORTING.md) for the remaining work and acceptance contract.
 
 ## Build and test
 
-Python 3.11+ runs the portable harness. Supply an Omega executable built from
-the checkout you are testing; it must retain access to that checkout's bundled
-library. Prefer `cargo build -p omega --release` (or `mbx build -p omega --release`)
-for the complete package graph; an unoptimized compiler can spend several minutes
-in package checking. The commands work in PowerShell and macOS/Linux shells:
+The portable verification harness lives in `tools/verify/` and runs directly
+through `omega run`. Supply an Omega executable built from the checkout you are
+testing; it must retain access to that checkout's bundled library. Prefer
+`mbx build --release -p omega` for the complete package graph; an unoptimized
+compiler can spend several minutes in package checking. From the repository
+root:
 
-```text
-python tools/verify.py layout --upstream ../squalr_workspace
-python tools/verify.py audit --omega /path/to/omega
-python tools/verify.py check --timeout 600 --omega /path/to/omega
-python tools/verify.py native --target linux_x86_64 --timeout 600 --omega /path/to/omega
+```bash
+omega run --psi-work-budget 100000000 --run-allow ProgramLaunch tools/verify/build.omg -- layout
+omega run --psi-work-budget 100000000 --run-allow ProgramLaunch tools/verify/build.omg -- --self-test
+omega run --psi-work-budget 100000000 \
+  --run-allow ProgramLaunch \
+  --run-program /tools/omega /path/to/omega \
+  --run-program-read . \
+  --run-program-timeout 600000 \
+  tools/verify/build.omg -- check --timeout 600
 ```
 
-On Windows use the path to `omega.exe`; on macOS use `python3` if necessary.
-The default application is `squalr-tests`; `--project squalr-cli` selects the
-CLI source entry. Run the native command above on Linux x86_64, the current full
-application's authored target. The harness itself runs on Windows and macOS too;
-other application targets still need matching entry/provider support and runtime
-validation. Use `check --project squalr-engine-api` to isolate library checking
-without dropping the application's dependency edges.
+Replace `check` with `audit`, `psi`, or `native --target linux_x86_64` to run
+those modes. On Windows pass the path to `omega.exe`. The default application is
+`squalr-tests`; `--project squalr-cli` selects the CLI source entry. Use
+`check --project squalr-engine-api` to isolate library checking without dropping
+the application's dependency edges.
 
-For `check` and `audit`, `--target` selects the compiler target. For `native`, it
-asserts that the target matches the executing Python host; a mismatch is rejected
-before invoking Omega. The harness then invokes `omega run --keep` without an
-explicit target so Omega executes the host image. An explicit target on Omega's
-own `run` command emits an image without executing it.
+For the Linux native-read probe, compile `tools/native_probe_subject.c` and run
+the pure-Omega driver in `tools/native-probe/`:
+
+```bash
+cc -O0 -o build/native_probe_subject tools/native_probe_subject.c
+omega run --psi-work-budget 100000000 \
+  --run-allow ProgramLaunch \
+  --run-program /tools/subject build/native_probe_subject \
+  --run-program-timeout 180000 \
+  tools/native-probe/build.omg -- --omega /path/to/omega --entry squalr-tests/main.omg
+```
 
 `layout` checks repository setup and the pinned Rust package mapping only.
 `audit`, `check` and `native` invoke the actual Omega CLI. Failures stay failures;

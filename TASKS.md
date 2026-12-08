@@ -6,7 +6,7 @@ execution, not a substitute feature set. See PORTING.md and upstream.json.
 - **GEOMETRY-PARITY.** Validate the geometry application on Windows through its
   nested build.omg and ordinary squalr-engine-api imports, then finish the mapped
   Rust behavior still absent from the seed. Outer command:
-  `python tools/verify.py native --timeout 600 --omega <executable>`.
+  `omega run --psi-work-budget 100000000 --run-allow ProgramLaunch --run-program /tools/omega <executable> --run-program-read . --run-program-timeout 600000 tools/verify/build.omg -- native --timeout 600`.
   Omega and std `87d8b22713ff5e46e535a4b1c62a8b6710d0d1ab` pass all 12 authored
   geometry checks on macOS ARM64 using the release compiler, Python 3.13 and
   `RUST_MIN_STACK=67108864`: native exit 0, `Squalr geometry: PASS`.
