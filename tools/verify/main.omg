@@ -1,0 +1,1275 @@
+// Pure-Omega Squalr-Omega verification harness (`omega run`).
+// Invoke real Omega products; setup checks never stand in for compilation.
+//
+// Modes:
+//   layout [--root <path>]
+//   audit  [--project <path>] [--target <target>] [--timeout <sec>]
+//   check  [--project <path>] [--target <target>] [--timeout <sec>]
+//   psi    [--project <path>] [--target <target>] [--timeout <sec>]
+//   native [--project <path>] [--target <target>] [--timeout <sec>] [--run-binary]
+//   --self-test
+
+use bytes.omg as bytes;
+use manifest.omg as manifest;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {omega}/language/core/process/program_launch.omg as prog_auth;
+use {system}/arguments.omg as args_svc;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/program_launch.omg as plaunch;
+use {system}/stderr.omg as stderr;
+
+const MODE_NONE: u64 = 0;
+const MODE_LAYOUT: u64 = 1;
+const MODE_AUDIT: u64 = 2;
+const MODE_CHECK: u64 = 3;
+const MODE_PSI: u64 = 4;
+const MODE_NATIVE: u64 = 5;
+const MODE_SELF_TEST: u64 = 6;
+const MODE_ERROR: u64 = 7;
+
+const MAX_TOKENS: u64 = 24;
+const TOK_CAP: u64 = 128;
+const MANIFEST_CAP: u64 = 32768;
+const STDOUT_CAP: u64 = 65536;
+const STDERR_CAP: u64 = 65536;
+
+data Token [copy] {
+    bytes: [u8; 128];
+    len: u64;
+}
+
+data ArgList {
+    items: [Token; 24];
+    count: u64;
+}
+
+data Config {
+    mode: u64;
+    root: [u8; 128];
+    root_len: u64;
+    project: [u8; 128];
+    project_len: u64;
+    target: [u8; 64];
+    target_len: u64;
+    timeout_sec: u64;
+    run_binary: bool;
+}
+
+data VerifyState {
+    manifest_buf: [u8; 32768];
+    manifest_len: u64;
+    manifest: |manifest|::Manifest;
+    stdout_buf: [u8; 65536];
+    stderr_buf: [u8; 65536];
+    tb: |bytes|::TextBuf;
+}
+
+data LayoutRes [copy] {
+    ok: bool;
+    packages: u64;
+    edges: u64;
+}
+
+data ReadRes [copy] {
+    ok: bool;
+    len: u64;
+}
+
+machine tokenize(raw: @[u8], out: @mutable ArgList)
+reaches none
+terminates? {
+    out.count = 0;
+    skip_ws(raw, 0, out)
+
+    machine is_ws(c: u8) -> bool reaches none { c == 32 || c == 9 || c == 10 || c == 13 }
+
+    machine skip_ws(raw: @[u8], pos: u64, out: @mutable ArgList)
+    requires pos <= raw.length
+    terminates? {
+        transition pos < raw.length && out.count < MAX_TOKENS {
+            true -> check_ws(raw, pos, out),
+            _ -> {}
+        }
+    }
+
+    machine check_ws(raw: @[u8], pos: u64, out: @mutable ArgList)
+    requires pos < raw.length && out.count < MAX_TOKENS
+    terminates? {
+        let idx: u64 = out.count;
+        transition is_ws(raw[pos]) {
+            true -> skip_ws(raw, pos + 1, out),
+            _ -> start_tok(raw, pos, out, idx)
+        }
+    }
+
+    machine start_tok(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
+    requires pos < raw.length && idx < MAX_TOKENS
+    terminates? {
+        out.items[idx].len = 0;
+        transition raw[pos] == 34 {
+            true -> read_quoted(raw, pos + 1, out, idx),
+            _ -> read_plain(raw, pos, out, idx)
+        }
+    }
+
+    machine read_quoted(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
+    requires pos <= raw.length && idx < MAX_TOKENS
+    terminates? {
+        transition pos < raw.length {
+            true -> step_q(raw, pos, out, idx),
+            _ -> finish(raw, pos, out, idx)
+        }
+    }
+
+    machine step_q(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
+    requires pos < raw.length && idx < MAX_TOKENS
+    terminates? {
+        let c: u8 = raw[pos];
+        transition c == 34 {
+            true -> finish(raw, pos + 1, out, idx),
+            _ -> push_q(raw, pos, out, idx, c)
+        }
+    }
+
+    machine push_q(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64, c: u8)
+    requires pos < raw.length && idx < MAX_TOKENS
+    terminates? {
+        push_byte(out, idx, c);
+        transition { _ -> read_quoted(raw, pos + 1, out, idx) }
+    }
+
+    machine read_plain(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
+    requires pos <= raw.length && idx < MAX_TOKENS
+    terminates? {
+        transition pos < raw.length {
+            true -> step_p(raw, pos, out, idx),
+            _ -> finish(raw, pos, out, idx)
+        }
+    }
+
+    machine step_p(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
+    requires pos < raw.length && idx < MAX_TOKENS
+    terminates? {
+        let c: u8 = raw[pos];
+        transition is_ws(c) {
+            true -> finish(raw, pos, out, idx),
+            _ -> push_p(raw, pos, out, idx, c)
+        }
+    }
+
+    machine push_p(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64, c: u8)
+    requires pos < raw.length && idx < MAX_TOKENS
+    terminates? {
+        push_byte(out, idx, c);
+        transition { _ -> read_plain(raw, pos + 1, out, idx) }
+    }
+
+    machine push_byte(out: @mutable ArgList, idx: u64, c: u8)
+    requires idx < MAX_TOKENS {
+        let n: u64 = out.items[idx].len;
+        match n < TOK_CAP {
+            true -> {
+                out.items[idx].bytes[n] = c;
+                out.items[idx].len = n + 1;
+            },
+            _ -> {}
+        };
+    }
+
+    machine finish(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
+    requires pos <= raw.length && idx < MAX_TOKENS
+    terminates? {
+        out.count = idx + 1;
+        transition { _ -> skip_ws(raw, pos, out) }
+    }
+}
+
+machine copy_clamped(src: @[u8], dst: @mutable [u8]) -> u64
+reaches none
+terminates? {
+    let n: u64 = match src.length <= dst.length { true -> src.length, _ -> dst.length };
+    _ = |bytes|::copy_into(dst, 0, @src[0..n]);
+    n
+}
+
+machine parse_args(args: @ArgList, cfg: @mutable Config)
+reaches none
+terminates? {
+    cfg.mode = MODE_NONE;
+    cfg.root_len = copy_clamped("/", @mutable cfg.root[..]);
+    cfg.project_len = copy_clamped("squalr-tests", @mutable cfg.project[..]);
+    cfg.target_len = 0;
+    cfg.timeout_sec = 180;
+    cfg.run_binary = false;
+
+    transition args.count > 1 {
+        true -> parse_mode(args, cfg),
+        _ -> { cfg.mode = MODE_ERROR; }
+    }
+
+    machine parse_mode(args: @ArgList, cfg: @mutable Config)
+    requires args.count > 1
+    terminates? {
+        let t: Token = args.items[1];
+        let l: u64 = t.len;
+        transition l <= TOK_CAP {
+            true -> match_mode(@t.bytes[0..l], args, cfg),
+            _ -> { cfg.mode = MODE_ERROR; }
+        }
+    }
+
+    machine match_mode(s: @[u8], args: @ArgList, cfg: @mutable Config)
+    requires args.count > 1
+    terminates? {
+        transition {
+            |bytes|::slice_eq(s, "layout") -> set_mode_and_flags(MODE_LAYOUT, args, cfg),
+            |bytes|::slice_eq(s, "audit") -> set_mode_and_flags(MODE_AUDIT, args, cfg),
+            |bytes|::slice_eq(s, "check") -> set_mode_and_flags(MODE_CHECK, args, cfg),
+            |bytes|::slice_eq(s, "psi") -> set_mode_and_flags(MODE_PSI, args, cfg),
+            |bytes|::slice_eq(s, "native") -> set_mode_and_flags(MODE_NATIVE, args, cfg),
+            |bytes|::slice_eq(s, "--self-test") -> check_self_test(args, cfg),
+            _ -> { cfg.mode = MODE_ERROR; }
+        }
+    }
+
+    machine check_self_test(args: @ArgList, cfg: @mutable Config) {
+        cfg.mode = match args.count == 2 { true -> MODE_SELF_TEST, _ -> MODE_ERROR };
+    }
+
+    machine set_mode_and_flags(m: u64, args: @ArgList, cfg: @mutable Config)
+    requires args.count > 1
+    terminates? {
+        cfg.mode = m;
+        parse_flags(args, 2, cfg)
+    }
+
+    machine parse_flags(args: @ArgList, i: u64, cfg: @mutable Config)
+    terminates? {
+        transition i < args.count && i < MAX_TOKENS {
+            true -> do_flag(args, i, cfg),
+            _ -> {}
+        }
+    }
+
+    machine do_flag(args: @ArgList, i: u64, cfg: @mutable Config)
+    requires i < args.count && i < MAX_TOKENS
+    terminates? {
+        let next_i: u64 = step_one_flag(args, i, cfg);
+        transition next_i > i && next_i <= MAX_TOKENS {
+            true -> parse_flags(args, next_i, cfg),
+            _ -> {}
+        }
+    }
+
+    machine step_one_flag(args: @ArgList, i: u64, cfg: @mutable Config) -> u64
+    requires i < args.count && i < MAX_TOKENS
+    terminates? {
+        let f: Token = args.items[i];
+        let fl: u64 = f.len;
+        match fl <= TOK_CAP {
+            true -> check_bool_flag(@f.bytes[0..fl], args, i, cfg),
+            _ -> {
+                cfg.mode = MODE_ERROR;
+                0
+            }
+        }
+    }
+
+    machine check_bool_flag(fs: @[u8], args: @ArgList, i: u64, cfg: @mutable Config) -> u64
+    requires i < args.count && i < MAX_TOKENS
+    terminates? {
+        transition |bytes|::slice_eq(fs, "--run-binary") {
+            true -> {
+                cfg.run_binary = true;
+                i + 1
+            },
+            _ -> check_kv(fs, args, i, cfg)
+        }
+    }
+
+    machine check_kv(fs: @[u8], args: @ArgList, i: u64, cfg: @mutable Config) -> u64
+    requires i < args.count && i < MAX_TOKENS
+    terminates? {
+        transition i + 1 < args.count && i + 1 < MAX_TOKENS {
+            true -> read_val(fs, args, i, cfg),
+            _ -> {
+                cfg.mode = MODE_ERROR;
+                0
+            }
+        }
+    }
+
+    machine read_val(fs: @[u8], args: @ArgList, i: u64, cfg: @mutable Config) -> u64
+    requires i < MAX_TOKENS && i + 1 < args.count && i + 1 < MAX_TOKENS
+    terminates? {
+        let v: Token = args.items[i + 1];
+        let vl: u64 = v.len;
+        match vl <= TOK_CAP {
+            true -> apply_kv(fs, @v.bytes[0..vl], i, cfg),
+            _ -> {
+                cfg.mode = MODE_ERROR;
+                0
+            }
+        }
+    }
+
+    machine apply_kv(fs: @[u8], vs: @[u8], i: u64, cfg: @mutable Config) -> u64
+    requires i < MAX_TOKENS && i + 1 < MAX_TOKENS
+    terminates? {
+        let ok: bool = match |bytes|::slice_eq(fs, "--project") {
+            true -> {
+                cfg.project_len = copy_clamped(vs, @mutable cfg.project[..]);
+                true
+            },
+            _ -> apply_kv2(fs, vs, cfg)
+        };
+        transition ok {
+            true -> (i + 2),
+            _ -> {
+                cfg.mode = MODE_ERROR;
+                0
+            }
+        }
+    }
+
+    machine apply_kv2(fs: @[u8], vs: @[u8], cfg: @mutable Config) -> bool
+    terminates? {
+        transition {
+            |bytes|::slice_eq(fs, "--target") -> {
+                cfg.target_len = copy_clamped(vs, @mutable cfg.target[..]);
+                true
+            },
+            |bytes|::slice_eq(fs, "--root") -> {
+                cfg.root_len = copy_clamped(vs, @mutable cfg.root[..]);
+                true
+            },
+            |bytes|::slice_eq(fs, "--timeout") -> parse_timeout(vs, cfg),
+            _ -> false
+        }
+    }
+
+    machine parse_timeout(vs: @[u8], cfg: @mutable Config) -> bool
+    terminates? {
+        let p: |bytes|::ParsedU64 = |bytes|::parse_u64(vs);
+        transition p.ok && p.value > 0 && p.value <= 86400 {
+            true -> {
+                cfg.timeout_sec = p.value;
+                true
+            },
+            _ -> false
+        }
+    }
+}
+
+machine path_is_file(p: @[u8]) -> bool
+blocks?
+reaches |fs_auth|::FilesystemMetadataQuery {
+    transition |byte_obs|::no_nul(p) {
+        true -> blocks? check(p),
+        _ -> false
+    }
+    machine check(p: @[u8]) -> bool
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    reaches |fs_auth|::FilesystemMetadataQuery {
+        let mr: |fs|::MetadataResult = blocks? |fs|::Filesystem::metadata_path(p as + |paths|::Path);
+        transition mr {
+            |fs|::MetadataResult::Ok { meta } -> |fs|::metadata_is_file(@meta),
+            _ -> false
+        }
+    }
+}
+
+machine read_file_all(p: @[u8], buf: @mutable [u8]) -> ReadRes
+requires buf.length <= MANIFEST_CAP
+ensures !result.ok || result.len <= buf.length
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemNamespaceMutation {
+    let r: ReadRes = match |byte_obs|::no_nul(p) {
+        true -> blocks? do_meta(p, buf),
+        _ -> ReadRes { ok: false, len: 0 }
+    };
+    transition !r.ok || r.len <= buf.length {
+        true -> r,
+        _ -> (ReadRes { ok: false, len: 0 })
+    }
+    machine do_meta(p: @[u8], buf: @mutable [u8]) -> ReadRes
+    requires |byte_obs|::no_nul(p) && buf.length <= MANIFEST_CAP
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let mr: |fs|::MetadataResult = blocks? |fs|::Filesystem::metadata_path(p as + |paths|::Path);
+        transition mr {
+            |fs|::MetadataResult::Ok { meta } -> blocks? check_sz(p, meta.length, buf),
+            _ -> (ReadRes { ok: false, len: 0 })
+        }
+    }
+    machine check_sz(p: @[u8], flen_i: i64, buf: @mutable [u8]) -> ReadRes
+    requires |byte_obs|::no_nul(p) && buf.length <= MANIFEST_CAP
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        transition flen_i >= 0 && (flen_i as u64) <= buf.length {
+            true -> blocks? do_read(p, flen_i as u64, buf),
+            _ -> (ReadRes { ok: false, len: 0 })
+        }
+    }
+    machine do_read(p: @[u8], flen: u64, buf: @mutable [u8]) -> ReadRes
+    requires |byte_obs|::no_nul(p) && flen <= buf.length && buf.length <= MANIFEST_CAP
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let rr: |fs|::IoResult = blocks? |fs|::Filesystem::read_all(p as + |paths|::Path, buf, flen);
+        transition rr {
+            |fs|::IoResult::Ok { count } -> (ReadRes { ok: true, len: count }),
+            _ -> (ReadRes { ok: false, len: 0 })
+        }
+    }
+}
+
+machine write_file(p: @[u8], data: @[u8]) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    transition |byte_obs|::no_nul(p) {
+        true -> blocks? do_write(p, data),
+        _ -> false
+    }
+    machine do_write(p: @[u8], data: @[u8]) -> bool
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let wr: |fs|::UnitResult = blocks? |fs|::Filesystem::write_all(p as + |paths|::Path, data);
+        transition wr {
+            |fs|::UnitResult::Ok -> true,
+            _ -> false
+        }
+    }
+}
+
+machine ensure_dir(p: @[u8]) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation
+      + |fs_auth|::FilesystemMetadataQuery {
+    transition |byte_obs|::no_nul(p) {
+        true -> blocks? do_mkdir(p),
+        _ -> false
+    }
+    machine do_mkdir(p: @[u8]) -> bool
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation
+          + |fs_auth|::FilesystemMetadataQuery {
+        let mr: |fs|::UnitResult = blocks? |fs|::Filesystem::create_dir_all(p as + |paths|::Path);
+        transition mr {
+            |fs|::UnitResult::Ok -> true,
+            _ -> false
+        }
+    }
+}
+
+machine load_manifest(root: @[u8], st: @mutable VerifyState) -> bool
+blocks?
+terminates?
+reaches |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemNamespaceMutation {
+    mutable mp: |bytes|::PathBuf;
+    let ok_j: bool = |bytes|::path_join2(root, "upstream.json", @mutable mp);
+    transition ok_j && mp.len <= |bytes|::MAX_PATH {
+        true -> blocks? read_m(@mp.buf[0..mp.len], st),
+        _ -> fail("path overflow for upstream.json")
+    }
+    machine read_m(p: @[u8], st: @mutable VerifyState) -> bool
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let rr: ReadRes = blocks? read_file_all(p, @mutable st.manifest_buf[..]);
+        transition rr.ok && rr.len <= MANIFEST_CAP {
+            true -> parse_m(rr.len, st),
+            _ -> fail("failed to read upstream.json")
+        }
+    }
+    machine parse_m(n: u64, st: @mutable VerifyState) -> bool
+    requires n <= MANIFEST_CAP
+    reaches |proc_auth|::StandardError
+    terminates? {
+        st.manifest_len = n;
+        |manifest|::parse_manifest(@st.manifest_buf[0..n], @mutable st.manifest);
+        transition st.manifest.ok {
+            true -> true,
+            _ -> fail("invalid upstream.json")
+        }
+    }
+    machine fail(msg: @[u8]) -> bool reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line(msg);
+        false
+    }
+}
+
+machine check_layout(root: @[u8], st: @mutable VerifyState) -> LayoutRes
+blocks?
+terminates?
+reaches |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemNamespaceMutation {
+    let loaded: bool = blocks? load_manifest(root, st);
+    transition loaded && st.manifest_len <= MANIFEST_CAP {
+        true -> blocks? validate_loaded(root, st.manifest_len, st),
+        _ -> (LayoutRes { ok: false, packages: 0, edges: 0 })
+    }
+
+    machine validate_loaded(root: @[u8], mlen: u64, st: @VerifyState) -> LayoutRes
+    requires mlen <= MANIFEST_CAP
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError + |fs_auth|::FilesystemMetadataQuery {
+        let dup: bool = |manifest|::has_duplicate_packages(@st.manifest_buf[0..mlen], @st.manifest);
+        transition dup {
+            true -> fail("duplicate package path/name in reference map"),
+            _ -> blocks? check_root_build(root, mlen, st)
+        }
+    }
+
+    machine check_root_build(root: @[u8], mlen: u64, st: @VerifyState) -> LayoutRes
+    requires mlen <= MANIFEST_CAP
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError + |fs_auth|::FilesystemMetadataQuery {
+        mutable rb: |bytes|::PathBuf;
+        let ok_j: bool = |bytes|::path_join2(root, "build.omg", @mutable rb);
+        let exists: bool = match ok_j && rb.len <= |bytes|::MAX_PATH {
+            true -> blocks? path_is_file(@rb.buf[0..rb.len]),
+            _ -> false
+        };
+        transition exists {
+            true -> blocks? walk_pkgs(root, mlen, st, 0, 0),
+            _ -> fail("missing root workspace build.omg")
+        }
+    }
+
+    machine walk_pkgs(root: @[u8], mlen: u64, st: @VerifyState, idx: u64, edges: u64) -> LayoutRes
+    requires mlen <= MANIFEST_CAP
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError + |fs_auth|::FilesystemMetadataQuery {
+        transition idx < st.manifest.pkg_count && idx < |manifest|::MAX_PACKAGES {
+            true -> blocks? step_pkg(root, mlen, st, idx, edges),
+            _ -> (LayoutRes { ok: true, packages: st.manifest.pkg_count, edges: edges })
+        }
+    }
+
+    machine step_pkg(root: @[u8], mlen: u64, st: @VerifyState, idx: u64, edges: u64) -> LayoutRes
+    requires mlen <= MANIFEST_CAP && idx < |manifest|::MAX_PACKAGES
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError + |fs_auth|::FilesystemMetadataQuery {
+        let r: LayoutRes = blocks? check_pkg(root, mlen, st, idx, edges);
+        transition r.ok {
+            true -> blocks? walk_pkgs(root, mlen, st, idx + 1, r.edges),
+            _ -> r
+        }
+    }
+
+    machine check_pkg(root: @[u8], mlen: u64, st: @VerifyState, idx: u64, edges: u64) -> LayoutRes
+    requires mlen <= MANIFEST_CAP && idx < |manifest|::MAX_PACKAGES
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError + |fs_auth|::FilesystemMetadataQuery {
+        let pkg: |manifest|::PkgEntry = st.manifest.packages[idx];
+        let ps: u64 = pkg.path.start;
+        let pl: u64 = pkg.path.len;
+        transition ps <= mlen && pl <= mlen - ps {
+            true -> blocks? verify_pkg_path(root, mlen, st, idx, @st.manifest_buf[ps..ps + pl], pkg.dep_start, pkg.dep_count, edges),
+            _ -> fail("invalid package span")
+        }
+    }
+
+    machine verify_pkg_path(
+        root: @[u8],
+        mlen: u64,
+        st: @VerifyState,
+        idx: u64,
+        pkg_path: @[u8],
+        dep_start: u64,
+        dep_count: u64,
+        edges: u64
+    ) -> LayoutRes
+    requires mlen <= MANIFEST_CAP
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError + |fs_auth|::FilesystemMetadataQuery {
+        mutable norm: |bytes|::PathBuf;
+        let ok_norm: bool = |bytes|::normalize_rel_path("", pkg_path, @mutable norm);
+        mutable bf: |bytes|::PathBuf;
+        let ok_j: bool = match ok_norm && norm.len <= |bytes|::MAX_PATH {
+            true -> |bytes|::path_join3(root, @norm.buf[0..norm.len], "build.omg", @mutable bf),
+            _ -> false
+        };
+        let has_build: bool = match ok_j && bf.len <= |bytes|::MAX_PATH {
+            true -> blocks? path_is_file(@bf.buf[0..bf.len]),
+            _ -> false
+        };
+        match ok_norm {
+            false -> fail("package escapes repository"),
+            true -> match has_build && norm.len <= |bytes|::MAX_PATH {
+                false -> fail_missing_build(pkg_path),
+                true -> blocks? check_deps(root, mlen, st, idx, @norm.buf[0..norm.len], dep_start, 0, dep_count, edges)
+            }
+        }
+    }
+
+    machine check_deps(
+        root: @[u8],
+        mlen: u64,
+        st: @VerifyState,
+        idx: u64,
+        pkg_norm: @[u8],
+        dep_start: u64,
+        d_i: u64,
+        dep_count: u64,
+        edges: u64
+    ) -> LayoutRes
+    requires mlen <= MANIFEST_CAP
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError + |fs_auth|::FilesystemMetadataQuery {
+        transition d_i < dep_count && dep_start < |manifest|::MAX_DEPS && d_i < |manifest|::MAX_DEPS && d_i < |manifest|::MAX_DEPS - dep_start {
+            true -> blocks? verify_one_dep(root, mlen, st, idx, pkg_norm, dep_start, d_i, dep_count, edges),
+            _ -> (LayoutRes { ok: true, packages: 0, edges: edges })
+        }
+    }
+
+    machine verify_one_dep(
+        root: @[u8],
+        mlen: u64,
+        st: @VerifyState,
+        idx: u64,
+        pkg_norm: @[u8],
+        dep_start: u64,
+        d_i: u64,
+        dep_count: u64,
+        edges: u64
+    ) -> LayoutRes
+    requires mlen <= MANIFEST_CAP && dep_start < |manifest|::MAX_DEPS && d_i < |manifest|::MAX_DEPS && d_i < |manifest|::MAX_DEPS - dep_start
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError + |fs_auth|::FilesystemMetadataQuery {
+        let d: |manifest|::DepEntry = st.manifest.deps[dep_start + d_i];
+        let ds: u64 = d.path.start;
+        let dl: u64 = d.path.len;
+        transition ds <= mlen && dl <= mlen - ds {
+            true -> blocks? resolve_dep(root, mlen, st, idx, pkg_norm, @st.manifest_buf[ds..ds + dl], dep_start, d_i, dep_count, edges),
+            _ -> fail("invalid dependency span")
+        }
+    }
+
+    machine resolve_dep(
+        root: @[u8],
+        mlen: u64,
+        st: @VerifyState,
+        idx: u64,
+        pkg_norm: @[u8],
+        dep_rel: @[u8],
+        dep_start: u64,
+        d_i: u64,
+        dep_count: u64,
+        edges: u64
+    ) -> LayoutRes
+    requires mlen <= MANIFEST_CAP && d_i < |manifest|::MAX_DEPS
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError + |fs_auth|::FilesystemMetadataQuery {
+        mutable dest: |bytes|::PathBuf;
+        let ok_norm: bool = |bytes|::normalize_rel_path(pkg_norm, dep_rel, @mutable dest);
+        let found: u64 = match ok_norm && dest.len <= |bytes|::MAX_PATH {
+            true -> |manifest|::find_package_by_path(@st.manifest_buf[0..mlen], @st.manifest, @dest.buf[0..dest.len]),
+            _ -> |manifest|::MAX_PACKAGES
+        };
+        let next_edges: u64 = match edges < 1000000 { true -> edges + 1, _ -> edges };
+        transition {
+            !ok_norm -> fail("dependency escapes repository"),
+            found >= |manifest|::MAX_PACKAGES -> fail("missing internal dependency"),
+            _ -> blocks? check_deps(root, mlen, st, idx, pkg_norm, dep_start, d_i + 1, dep_count, next_edges)
+        }
+    }
+
+    machine fail(msg: @[u8]) -> LayoutRes reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line(msg);
+        LayoutRes { ok: false, packages: 0, edges: 0 }
+    }
+
+    machine fail_missing_build(pkg: @[u8]) -> LayoutRes reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write("missing build.omg for ");
+        |stderr|::ErrorConsole::write_line(pkg);
+        LayoutRes { ok: false, packages: 0, edges: 0 }
+    }
+}
+
+machine mode_name(mode: u64) -> @[u8] reaches none {
+    transition {
+        mode == MODE_LAYOUT -> "layout",
+        mode == MODE_AUDIT -> "audit",
+        mode == MODE_CHECK -> "check",
+        mode == MODE_PSI -> "psi",
+        mode == MODE_NATIVE -> "native",
+        _ -> "unknown"
+    }
+}
+
+machine classify_exit(outcome: |plaunch|::RunResult) -> u32 reaches none {
+    transition outcome {
+        |plaunch|::RunResult::Exited { status } -> status,
+        |plaunch|::RunResult::TimedOut -> 124,
+        |plaunch|::RunResult::StartFailed -> 127,
+        _ -> 1
+    }
+}
+
+machine invoke_compiler(
+    cfg: @Config,
+    project: @[u8],
+    target: @[u8],
+    report_rel: @[u8],
+    build_omg_rel: @[u8],
+    st: @mutable VerifyState
+) -> |plaunch|::CapturedRunResult
+blocks?
+terminates?
+reaches |prog_auth|::ProgramLaunch {
+    let timeout_ms: u64 = match cfg.timeout_sec <= 86400 { true -> cfg.timeout_sec * 1000, _ -> 180000 };
+    let is_tests: bool = |bytes|::slice_eq(project, "squalr-tests");
+    let has_target: bool = target.length > 0;
+    mutable bdir: |bytes|::PathBuf;
+    let sub: @[u8] = match cfg.mode == MODE_NATIVE { true -> "native", _ -> "compiler" };
+    _ = |bytes|::path_join2(report_rel, sub, @mutable bdir);
+    transition bdir.len <= |bytes|::MAX_PATH {
+        true -> blocks? dispatch_mode(cfg, project, target, has_target, is_tests, timeout_ms, @bdir.buf[0..bdir.len], build_omg_rel, st),
+        _ -> blocks? dispatch_mode(cfg, project, target, has_target, is_tests, timeout_ms, "build_out", build_omg_rel, st)
+    }
+
+    machine dispatch_mode<'a>(cfg: @Config, project: @'a [u8], target: @'a [u8], has_target: bool, is_tests: bool, timeout_ms: u64, bdir_s: @'a [u8], build_omg_rel: @'a [u8], st: @mutable VerifyState) -> |plaunch|::CapturedRunResult
+    blocks? reaches |prog_auth|::ProgramLaunch terminates? {
+        transition {
+            cfg.mode == MODE_AUDIT -> blocks? run_audit(project, target, has_target, timeout_ms, st),
+            cfg.mode == MODE_CHECK -> blocks? run_check(bdir_s, build_omg_rel, target, has_target, is_tests, timeout_ms, st),
+            cfg.mode == MODE_PSI -> blocks? run_psi(build_omg_rel, target, has_target, is_tests, timeout_ms, st),
+            _ -> blocks? run_native(bdir_s, build_omg_rel, target, has_target, is_tests, timeout_ms, st)
+        }
+    }
+
+    machine run_audit<'a>(project: @'a [u8], target: @'a [u8], has_t: bool, tms: u64, st: @mutable VerifyState) -> |plaunch|::CapturedRunResult
+    blocks? reaches |prog_auth|::ProgramLaunch terminates? {
+        transition has_t {
+            true -> {
+                let args: [@'a [u8]; 7] = ["packages", "audit", "--project", project, "--details", "--target", target];
+                blocks? |plaunch|::ProgramLauncher::launch_captured("/tools/omega", @args[..], tms, @mutable st.stdout_buf[..], @mutable st.stderr_buf[..])
+            },
+            _ -> {
+                let args: [@'a [u8]; 5] = ["packages", "audit", "--project", project, "--details"];
+                blocks? |plaunch|::ProgramLauncher::launch_captured("/tools/omega", @args[..], tms, @mutable st.stdout_buf[..], @mutable st.stderr_buf[..])
+            }
+        }
+    }
+
+    machine run_check<'a>(bdir: @'a [u8], entry: @'a [u8], target: @'a [u8], has_t: bool, is_tests: bool, tms: u64, st: @mutable VerifyState) -> |plaunch|::CapturedRunResult
+    blocks? reaches |prog_auth|::ProgramLaunch terminates? {
+        transition {
+            is_tests && has_t -> {
+                let args: [@'a [u8]; 10] = ["--check", "--build-dir", bdir, "--build-input", "build.omg", "--build-input", "main.omg", entry, "--target", target];
+                blocks? |plaunch|::ProgramLauncher::launch_captured("/tools/omega", @args[..], tms, @mutable st.stdout_buf[..], @mutable st.stderr_buf[..])
+            },
+            is_tests -> {
+                let args: [@'a [u8]; 8] = ["--check", "--build-dir", bdir, "--build-input", "build.omg", "--build-input", "main.omg", entry];
+                blocks? |plaunch|::ProgramLauncher::launch_captured("/tools/omega", @args[..], tms, @mutable st.stdout_buf[..], @mutable st.stderr_buf[..])
+            },
+            has_t -> {
+                let args: [@'a [u8]; 6] = ["--check", "--build-dir", bdir, entry, "--target", target];
+                blocks? |plaunch|::ProgramLauncher::launch_captured("/tools/omega", @args[..], tms, @mutable st.stdout_buf[..], @mutable st.stderr_buf[..])
+            },
+            _ -> {
+                let args: [@'a [u8]; 4] = ["--check", "--build-dir", bdir, entry];
+                blocks? |plaunch|::ProgramLauncher::launch_captured("/tools/omega", @args[..], tms, @mutable st.stdout_buf[..], @mutable st.stderr_buf[..])
+            }
+        }
+    }
+
+    machine run_psi<'a>(entry: @'a [u8], target: @'a [u8], has_t: bool, is_tests: bool, tms: u64, st: @mutable VerifyState) -> |plaunch|::CapturedRunResult
+    blocks? reaches |prog_auth|::ProgramLaunch terminates? {
+        transition {
+            is_tests && has_t -> {
+                let args: [@'a [u8]; 8] = ["run", "--build-input", "build.omg", "--build-input", "main.omg", entry, "--target", target];
+                blocks? |plaunch|::ProgramLauncher::launch_captured("/tools/omega", @args[..], tms, @mutable st.stdout_buf[..], @mutable st.stderr_buf[..])
+            },
+            is_tests -> {
+                let args: [@'a [u8]; 6] = ["run", "--build-input", "build.omg", "--build-input", "main.omg", entry];
+                blocks? |plaunch|::ProgramLauncher::launch_captured("/tools/omega", @args[..], tms, @mutable st.stdout_buf[..], @mutable st.stderr_buf[..])
+            },
+            has_t -> {
+                let args: [@'a [u8]; 4] = ["run", entry, "--target", target];
+                blocks? |plaunch|::ProgramLauncher::launch_captured("/tools/omega", @args[..], tms, @mutable st.stdout_buf[..], @mutable st.stderr_buf[..])
+            },
+            _ -> {
+                let args: [@'a [u8]; 2] = ["run", entry];
+                blocks? |plaunch|::ProgramLauncher::launch_captured("/tools/omega", @args[..], tms, @mutable st.stdout_buf[..], @mutable st.stderr_buf[..])
+            }
+        }
+    }
+
+    machine run_native<'a>(bdir: @'a [u8], entry: @'a [u8], target: @'a [u8], has_t: bool, is_tests: bool, tms: u64, st: @mutable VerifyState) -> |plaunch|::CapturedRunResult
+    blocks? reaches |prog_auth|::ProgramLaunch terminates? {
+        transition {
+            is_tests && has_t -> {
+                let args: [@'a [u8]; 9] = ["--build-dir", bdir, "--target", target, "--build-input", "build.omg", "--build-input", "main.omg", entry];
+                blocks? |plaunch|::ProgramLauncher::launch_captured("/tools/omega", @args[..], tms, @mutable st.stdout_buf[..], @mutable st.stderr_buf[..])
+            },
+            is_tests -> {
+                let args: [@'a [u8]; 7] = ["--build-dir", bdir, "--build-input", "build.omg", "--build-input", "main.omg", entry];
+                blocks? |plaunch|::ProgramLauncher::launch_captured("/tools/omega", @args[..], tms, @mutable st.stdout_buf[..], @mutable st.stderr_buf[..])
+            },
+            has_t -> {
+                let args: [@'a [u8]; 5] = ["--build-dir", bdir, "--target", target, entry];
+                blocks? |plaunch|::ProgramLauncher::launch_captured("/tools/omega", @args[..], tms, @mutable st.stdout_buf[..], @mutable st.stderr_buf[..])
+            },
+            _ -> {
+                let args: [@'a [u8]; 3] = ["--build-dir", bdir, entry];
+                blocks? |plaunch|::ProgramLauncher::launch_captured("/tools/omega", @args[..], tms, @mutable st.stdout_buf[..], @mutable st.stderr_buf[..])
+            }
+        }
+    }
+}
+
+machine run_compiler_mode(cfg: @Config, st: @mutable VerifyState) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |prog_auth|::ProgramLaunch
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemNamespaceMutation {
+    let rlen: u64 = cfg.root_len;
+    let plen: u64 = cfg.project_len;
+    let tlen: u64 = cfg.target_len;
+    transition rlen <= 128 && plen <= 128 && tlen <= 64 {
+        true -> blocks? load_and_run(@cfg.root[0..rlen], @cfg.project[0..plen], @cfg.target[0..tlen], cfg, st),
+        _ -> 2
+    }
+
+    machine load_and_run(root: @[u8], project: @[u8], target: @[u8], cfg: @Config, st: @mutable VerifyState) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |prog_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let loaded: bool = blocks? load_manifest(root, st);
+        transition loaded && st.manifest_len <= MANIFEST_CAP {
+            true -> blocks? validate_project(root, project, target, st.manifest_len, cfg, st),
+            _ -> 1
+        }
+    }
+
+    machine validate_project(root: @[u8], project: @[u8], target: @[u8], mlen: u64, cfg: @Config, st: @mutable VerifyState) -> i32
+    requires mlen <= MANIFEST_CAP
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |prog_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let idx: u64 = |manifest|::find_package_by_path(@st.manifest_buf[0..mlen], @st.manifest, project);
+        transition idx < |manifest|::MAX_PACKAGES {
+            true -> blocks? check_role(root, project, target, mlen, idx, cfg, st),
+            _ -> fail_msg("unknown --project in upstream.json", 2)
+        }
+    }
+
+    machine check_role(root: @[u8], project: @[u8], target: @[u8], mlen: u64, idx: u64, cfg: @Config, st: @mutable VerifyState) -> i32
+    requires mlen <= MANIFEST_CAP && idx < |manifest|::MAX_PACKAGES
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |prog_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let role_sp: |manifest|::Span = st.manifest.packages[idx].role;
+        let is_app: bool = role_sp.start <= mlen && role_sp.len <= mlen - role_sp.start
+            && |bytes|::slice_eq(@st.manifest_buf[role_sp.start..role_sp.start + role_sp.len], "application");
+        transition cfg.mode == MODE_NATIVE && !is_app {
+            true -> fail_msg("native execution requires an application, not a library package", 2),
+            _ -> blocks? check_entry_file(root, project, target, cfg, st)
+        }
+    }
+
+    machine check_entry_file(root: @[u8], project: @[u8], target: @[u8], cfg: @Config, st: @mutable VerifyState) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |prog_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable entry_guest: |bytes|::PathBuf;
+        let ok_g: bool = |bytes|::path_join3(root, project, "build.omg", @mutable entry_guest);
+        let has_entry: bool = match cfg.mode == MODE_AUDIT {
+            true -> true,
+            _ -> match ok_g && entry_guest.len <= |bytes|::MAX_PATH {
+                true -> blocks? path_is_file(@entry_guest.buf[0..entry_guest.len]),
+                _ -> false
+            }
+        };
+        transition has_entry {
+            true -> blocks? execute_and_record(root, project, target, cfg, st),
+            _ -> fail_msg("missing package build.omg", 2)
+        }
+    }
+
+    machine execute_and_record(root: @[u8], project: @[u8], target: @[u8], cfg: @Config, st: @mutable VerifyState) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |prog_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let mname: @[u8] = mode_name(cfg.mode);
+        mutable report_rel: |bytes|::PathBuf;
+        _ = |bytes|::path_join3("build/verification", project, mname, @mutable report_rel);
+        mutable report_guest: |bytes|::PathBuf;
+        let ok_rg: bool = match report_rel.len <= |bytes|::MAX_PATH {
+            true -> |bytes|::path_join2(root, @report_rel.buf[0..report_rel.len], @mutable report_guest),
+            _ -> false
+        };
+        match ok_rg && report_guest.len <= |bytes|::MAX_PATH {
+            true -> { _ = blocks? ensure_dir(@report_guest.buf[0..report_guest.len]); },
+            _ -> {}
+        };
+
+        mutable entry_rel: |bytes|::PathBuf;
+        _ = |bytes|::path_join2(project, "build.omg", @mutable entry_rel);
+        let res: |plaunch|::CapturedRunResult = match report_rel.len <= |bytes|::MAX_PATH && entry_rel.len <= |bytes|::MAX_PATH {
+            true -> blocks? invoke_compiler(cfg, project, target, @report_rel.buf[0..report_rel.len], @entry_rel.buf[0..entry_rel.len], st),
+            _ -> blocks? invoke_compiler(cfg, project, target, "build/verification", "squalr-tests/build.omg", st)
+        };
+        mutable status: u32 = classify_exit(res.outcome);
+        let olen: u64 = match res.stdout_len <= STDOUT_CAP { true -> res.stdout_len, _ -> STDOUT_CAP };
+        let elen: u64 = match res.stderr_len <= STDERR_CAP { true -> res.stderr_len, _ -> STDERR_CAP };
+
+        let marker_missing: bool = (cfg.mode == MODE_PSI || (cfg.mode == MODE_NATIVE && cfg.run_binary))
+            && |bytes|::slice_eq(project, "squalr-tests")
+            && status == 0
+            && !|bytes|::contains_bytes(@st.stdout_buf[0..olen], "Squalr geometry: PASS");
+        match marker_missing {
+            true -> { status = 1; },
+            _ -> {}
+        };
+
+        // Write stdout.txt, stderr.txt, and result.json into report directory.
+        match ok_rg && report_guest.len <= |bytes|::MAX_PATH {
+            true -> blocks? write_evidence(@report_guest.buf[0..report_guest.len], mname, project, status, res.elapsed_ns, olen, elen, marker_missing, st),
+            _ -> {}
+        };
+
+        match olen > 0 {
+            true -> |console|::Console::write(@st.stdout_buf[0..olen]),
+            _ -> {}
+        };
+        match elen > 0 {
+            true -> |stderr|::ErrorConsole::write(@st.stderr_buf[0..elen]),
+            _ -> {}
+        };
+        match marker_missing {
+            true -> |stderr|::ErrorConsole::write_line("execution did not produce the headless success marker (Squalr geometry: PASS)"),
+            _ -> {}
+        };
+
+        |bytes|::tb_clear(@mutable st.tb);
+        |bytes|::tb_push_bytes(@mutable st.tb, mname);
+        |bytes|::tb_push_bytes(@mutable st.tb, ": exit ");
+        |bytes|::tb_push_u64(@mutable st.tb, status as u64);
+        |bytes|::tb_push_bytes(@mutable st.tb, "; evidence: ");
+        match report_rel.len <= |bytes|::MAX_PATH {
+            true -> |bytes|::tb_push_bytes(@mutable st.tb, @report_rel.buf[0..report_rel.len]),
+            _ -> |bytes|::tb_push_bytes(@mutable st.tb, "build/verification")
+        };
+        |bytes|::tb_push_byte(@mutable st.tb, 10);
+        match st.tb.len <= |bytes|::TEXT_CAP {
+            true -> |console|::Console::write(@st.tb.buf[0..st.tb.len]),
+            _ -> {}
+        };
+        transition status <= 255 {
+            true -> (status as i32),
+            _ -> 1
+        }
+    }
+
+    machine write_evidence(
+        report_dir: @[u8],
+        mname: @[u8],
+        project: @[u8],
+        status: u32,
+        elapsed_ns: u64,
+        olen: u64,
+        elen: u64,
+        marker_missing: bool,
+        st: @mutable VerifyState
+    )
+    requires olen <= STDOUT_CAP && elen <= STDERR_CAP
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable p: |bytes|::PathBuf;
+        let ok1: bool = |bytes|::path_join2(report_dir, "stdout.txt", @mutable p);
+        match ok1 && p.len <= |bytes|::MAX_PATH {
+            true -> { _ = blocks? write_file(@p.buf[0..p.len], @st.stdout_buf[0..olen]); },
+            _ -> {}
+        };
+        let ok2: bool = |bytes|::path_join2(report_dir, "stderr.txt", @mutable p);
+        match ok2 && p.len <= |bytes|::MAX_PATH {
+            true -> { _ = blocks? write_file(@p.buf[0..p.len], @st.stderr_buf[0..elen]); },
+            _ -> {}
+        };
+
+        |bytes|::tb_clear(@mutable st.tb);
+        |bytes|::tb_push_bytes(@mutable st.tb, "{\n  \"mode\": ");
+        |bytes|::tb_push_json_escaped(@mutable st.tb, mname);
+        |bytes|::tb_push_bytes(@mutable st.tb, ",\n  \"project\": ");
+        |bytes|::tb_push_json_escaped(@mutable st.tb, project);
+        |bytes|::tb_push_bytes(@mutable st.tb, ",\n  \"exit_code\": ");
+        |bytes|::tb_push_u64(@mutable st.tb, status as u64);
+        |bytes|::tb_push_bytes(@mutable st.tb, ",\n  \"elapsed_ns\": ");
+        |bytes|::tb_push_u64(@mutable st.tb, elapsed_ns);
+        |bytes|::tb_push_bytes(@mutable st.tb, ",\n  \"marker_missing\": ");
+        match marker_missing {
+            true -> |bytes|::tb_push_bytes(@mutable st.tb, "true"),
+            _ -> |bytes|::tb_push_bytes(@mutable st.tb, "false")
+        };
+        |bytes|::tb_push_bytes(@mutable st.tb, "\n}\n");
+
+        let ok3: bool = |bytes|::path_join2(report_dir, "result.json", @mutable p);
+        match ok3 && p.len <= |bytes|::MAX_PATH && st.tb.len <= |bytes|::TEXT_CAP {
+            true -> { _ = blocks? write_file(@p.buf[0..p.len], @st.tb.buf[0..st.tb.len]); },
+            _ -> {}
+        };
+    }
+
+    machine fail_msg(msg: @[u8], code: i32) -> i32 reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line(msg);
+        code
+    }
+}
+
+// Pure-Omega self-tests replacing `tools/test_verify.py`.
+machine run_self_tests(st: @mutable VerifyState) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemNamespaceMutation {
+    // 1. Path normalization and escape rejection.
+    mutable pb: |bytes|::PathBuf;
+    let t_norm1: bool = |bytes|::normalize_rel_path("plugins/squalr-plugin-builtins", "../../squalr-engine-api", @mutable pb)
+        && pb.len <= |bytes|::MAX_PATH
+        && |bytes|::slice_eq(@pb.buf[0..pb.len], "squalr-engine-api");
+    let t_norm2: bool = !|bytes|::normalize_rel_path("squalr-tests", "../../outside", @mutable pb);
+    let t_norm3: bool = !|bytes|::normalize_rel_path("squalr-tests", "/etc/passwd", @mutable pb);
+
+    // 2. Duplicate package detection in manifest parser.
+    let dup_json: @[u8] = "{\"packages\":[{\"path\":\"a\",\"name\":\"a\",\"role\":\"package\",\"dependencies\":[]},{\"path\":\"a\",\"name\":\"b\",\"role\":\"package\",\"dependencies\":[]}]}";
+    mutable dup_m: |manifest|::Manifest;
+    |manifest|::parse_manifest(dup_json, @mutable dup_m);
+    let t_dup: bool = dup_m.ok && |manifest|::has_duplicate_packages(dup_json, @dup_m);
+
+    // 3. Pass marker substring check.
+    let t_mark: bool = |bytes|::contains_bytes("ok\nSqualr geometry: PASS\n", "Squalr geometry: PASS")
+        && !|bytes|::contains_bytes("ok\nno marker\n", "Squalr geometry: PASS");
+
+    // 4. Timeout and CLI parsing validation.
+    mutable al: ArgList;
+    tokenize("verify layout --timeout 0", @mutable al);
+    mutable bad_cfg: Config;
+    parse_args(@al, @mutable bad_cfg);
+    let t_bad_to: bool = bad_cfg.mode == MODE_ERROR;
+
+    tokenize("verify check --project squalr-engine-api --timeout 600", @mutable al);
+    mutable good_cfg: Config;
+    parse_args(@al, @mutable good_cfg);
+    let t_good_cli: bool = good_cfg.mode == MODE_CHECK
+        && good_cfg.timeout_sec == 600
+        && good_cfg.project_len <= 128
+        && |bytes|::slice_eq(@good_cfg.project[0..good_cfg.project_len], "squalr-engine-api");
+
+    // 5. Real repository layout has 17 declared package builds and 37 internal edges.
+    let lr: LayoutRes = blocks? check_layout("/", st);
+    let t_layout: bool = lr.ok && lr.packages == 17 && lr.edges == 37;
+
+    let all_ok: bool = t_norm1 && t_norm2 && t_norm3 && t_dup && t_mark && t_bad_to && t_good_cli && t_layout;
+    transition all_ok {
+        true -> {
+            |console|::Console::write_line("PASS: squalr verify self-tests (17 package builds, 37 edges)");
+            0
+        },
+        _ -> {
+            |stderr|::ErrorConsole::write_line("FAIL: squalr verify self-tests");
+            1
+        }
+    }
+}
+
+public machine main()
+blocks?
+terminates?
+reaches |proc_auth|::ProcessArguments
+      + |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |proc_exit|::ProcessExit
+      + |prog_auth|::ProgramLaunch
+      + |fs_auth|::DirectoryEnumeration
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemNamespaceMutation {
+    mutable raw: [u8; 4096];
+    let n: u64 = |args_svc|::CommandLine::read_command_line(@mutable raw);
+    mutable al: ArgList;
+    tokenize(@raw[0..n], @mutable al);
+    mutable cfg: Config;
+    parse_args(@al, @mutable cfg);
+    mutable st: VerifyState;
+    let code: i32 = blocks? dispatch(@cfg, @mutable st);
+    |proc_exit|::ProcessExit::exit_process(code);
+
+    machine dispatch(cfg: @Config, st: @mutable VerifyState) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |prog_auth|::ProgramLaunch
+          + |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        transition {
+            cfg.mode == MODE_LAYOUT -> blocks? run_layout(cfg, st),
+            cfg.mode == MODE_SELF_TEST -> blocks? run_self_tests(st),
+            cfg.mode == MODE_AUDIT -> blocks? run_compiler_mode(cfg, st),
+            cfg.mode == MODE_CHECK -> blocks? run_compiler_mode(cfg, st),
+            cfg.mode == MODE_PSI -> blocks? run_compiler_mode(cfg, st),
+            cfg.mode == MODE_NATIVE -> blocks? run_compiler_mode(cfg, st),
+            _ -> usage()
+        }
+    }
+
+    machine run_layout(cfg: @Config, st: @mutable VerifyState) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let rlen: u64 = cfg.root_len;
+        let lr: LayoutRes = match rlen <= 128 {
+            true -> blocks? check_layout(@cfg.root[0..rlen], st),
+            _ -> LayoutRes { ok: false, packages: 0, edges: 0 }
+        };
+        transition lr.ok {
+            true -> {
+                |bytes|::tb_clear(@mutable st.tb);
+                |bytes|::tb_push_bytes(@mutable st.tb, "Setup: ");
+                |bytes|::tb_push_u64(@mutable st.tb, lr.packages);
+                |bytes|::tb_push_bytes(@mutable st.tb, " package builds, ");
+                |bytes|::tb_push_u64(@mutable st.tb, lr.edges);
+                |bytes|::tb_push_bytes(@mutable st.tb, " internal reference edges. Not a compiler or parity verdict.\n");
+                match st.tb.len <= |bytes|::TEXT_CAP {
+                    true -> |console|::Console::write(@st.tb.buf[0..st.tb.len]),
+                    _ -> {}
+                };
+                0
+            },
+            _ -> 1
+        }
+    }
+
+    machine usage() -> i32 reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("usage: verify <layout|audit|check|psi|native|--self-test> [--project <path>] [--target <target>] [--timeout <sec>] [--root <path>]");
+        2
+    }
+}

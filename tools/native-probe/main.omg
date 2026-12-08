@@ -1,0 +1,391 @@
+// Pure-Omega driver for the TARGETS-AND-THROUGHPUT native-read probe.
+// Launches `/tools/subject --exec <control_path> -- <omega> run --keep <entry>`
+// and asserts exit 0 plus `"Squalr native-read: PASS"` in stdout.
+
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {omega}/language/core/process/program_launch.omg as prog_auth;
+use {system}/arguments.omg as args_svc;
+use {system}/console.omg as console;
+use {system}/program_launch.omg as plaunch;
+use {system}/stderr.omg as stderr;
+
+const TOK_CAP: u64 = 256;
+const MAX_TOKENS: u64 = 16;
+const OUT_CAP: u64 = 65536;
+const ERR_CAP: u64 = 65536;
+
+data Token [copy] {
+    bytes: [u8; 256];
+    len: u64;
+}
+
+data ArgList {
+    items: [Token; 16];
+    count: u64;
+}
+
+data ProbeConfig {
+    ok: bool;
+    self_test: bool;
+    omega_path: [u8; 256];
+    omega_len: u64;
+    entry_path: [u8; 256];
+    entry_len: u64;
+    control_path: [u8; 256];
+    control_len: u64;
+}
+
+data ProbeBuffers {
+    stdout_buf: [u8; 65536];
+    stderr_buf: [u8; 65536];
+}
+
+machine slice_eq(a: @[u8], b: @[u8]) -> bool
+reaches none
+terminates? {
+    transition a.length == b.length {
+        true -> walk(a, b, 0),
+        _ -> false
+    }
+    machine walk(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length
+    terminates? {
+        transition i < a.length {
+            true -> step(a, b, i),
+            _ -> true
+        }
+    }
+    machine step(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i < a.length
+    terminates? {
+        transition a[i] == b[i] {
+            true -> walk(a, b, i + 1),
+            _ -> false
+        }
+    }
+}
+
+machine contains_bytes(haystack: @[u8], needle: @[u8]) -> bool
+reaches none
+terminates? {
+    transition {
+        needle.length == 0 -> true,
+        needle.length <= haystack.length -> scan(haystack, needle, 0, haystack.length - needle.length),
+        _ -> false
+    }
+    machine scan(h: @[u8], n: @[u8], i: u64, limit: u64) -> bool
+    requires n.length <= h.length && limit == h.length - n.length
+    terminates? {
+        transition i <= limit {
+            true -> check_at(h, n, i, limit),
+            _ -> false
+        }
+    }
+    machine check_at(h: @[u8], n: @[u8], i: u64, limit: u64) -> bool
+    requires n.length <= h.length && limit == h.length - n.length && i <= limit
+    terminates? {
+        transition slice_eq(@h[i..i + n.length], n) {
+            true -> true,
+            _ -> next(h, n, i, limit)
+        }
+    }
+    machine next(h: @[u8], n: @[u8], i: u64, limit: u64) -> bool
+    requires n.length <= h.length && limit == h.length - n.length && i <= limit
+    terminates? {
+        transition i < limit {
+            true -> scan(h, n, i + 1, limit),
+            _ -> false
+        }
+    }
+}
+
+machine copy_clamped(src: @[u8], dst: @mutable [u8]) -> u64
+reaches none
+terminates? {
+    let n: u64 = match src.length <= dst.length { true -> src.length, _ -> dst.length };
+    walk(src, dst, n, 0);
+    n
+    machine walk(src: @[u8], dst: @mutable [u8], n: u64, i: u64)
+    requires n <= src.length && n <= dst.length && i <= n
+    terminates? {
+        transition i < n {
+            true -> step(src, dst, n, i),
+            _ -> {}
+        }
+    }
+    machine step(src: @[u8], dst: @mutable [u8], n: u64, i: u64)
+    requires n <= src.length && n <= dst.length && i < n
+    terminates? {
+        dst[i] = src[i];
+        transition { _ -> walk(src, dst, n, i + 1) }
+    }
+}
+
+machine tokenize(raw: @[u8], out: @mutable ArgList)
+reaches none
+terminates? {
+    out.count = 0;
+    skip_ws(raw, 0, out)
+    machine is_ws(c: u8) -> bool reaches none { c == 32 || c == 9 || c == 10 || c == 13 }
+    machine skip_ws(raw: @[u8], pos: u64, out: @mutable ArgList)
+    requires pos <= raw.length
+    terminates? {
+        transition pos < raw.length && out.count < MAX_TOKENS {
+            true -> check_ws(raw, pos, out),
+            _ -> {}
+        }
+    }
+    machine check_ws(raw: @[u8], pos: u64, out: @mutable ArgList)
+    requires pos < raw.length && out.count < MAX_TOKENS
+    terminates? {
+        let idx: u64 = out.count;
+        transition is_ws(raw[pos]) {
+            true -> skip_ws(raw, pos + 1, out),
+            _ -> start(raw, pos, out, idx)
+        }
+    }
+    machine start(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
+    requires pos < raw.length && idx < MAX_TOKENS
+    terminates? {
+        out.items[idx].len = 0;
+        read_tok(raw, pos, out, idx)
+    }
+    machine read_tok(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
+    requires pos <= raw.length && idx < MAX_TOKENS
+    terminates? {
+        transition pos < raw.length {
+            true -> step_tok(raw, pos, out, idx),
+            _ -> done_tok(raw, pos, out, idx)
+        }
+    }
+    machine step_tok(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
+    requires pos < raw.length && idx < MAX_TOKENS
+    terminates? {
+        let c: u8 = raw[pos];
+        transition is_ws(c) {
+            true -> done_tok(raw, pos, out, idx),
+            _ -> push_tok(raw, pos, out, idx, c)
+        }
+    }
+    machine push_tok(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64, c: u8)
+    requires pos < raw.length && idx < MAX_TOKENS
+    terminates? {
+        let n: u64 = out.items[idx].len;
+        match n < TOK_CAP {
+            true -> {
+                out.items[idx].bytes[n] = c;
+                out.items[idx].len = n + 1;
+            },
+            _ -> {}
+        };
+        transition { _ -> read_tok(raw, pos + 1, out, idx) }
+    }
+    machine done_tok(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
+    requires pos <= raw.length && idx < MAX_TOKENS
+    terminates? {
+        out.count = idx + 1;
+        transition { _ -> skip_ws(raw, pos, out) }
+    }
+}
+
+machine parse_cfg(al: @ArgList, cfg: @mutable ProbeConfig)
+reaches none
+terminates? {
+    cfg.ok = true;
+    cfg.self_test = false;
+    cfg.omega_len = 0;
+    cfg.entry_len = copy_clamped("squalr-tests/main.omg", @mutable cfg.entry_path[..]);
+    cfg.control_len = copy_clamped("/tmp/squalr-native-probe.control", @mutable cfg.control_path[..]);
+    walk(al, 1, cfg);
+    match !cfg.self_test && cfg.omega_len == 0 {
+        true -> { cfg.ok = false; },
+        _ -> {}
+    };
+
+    machine walk(al: @ArgList, i: u64, cfg: @mutable ProbeConfig)
+    terminates? {
+        transition i < al.count && i < MAX_TOKENS && cfg.ok {
+            true -> do_one(al, i, cfg),
+            _ -> {}
+        }
+    }
+    machine do_one(al: @ArgList, i: u64, cfg: @mutable ProbeConfig)
+    requires i < al.count && i < MAX_TOKENS
+    terminates? {
+        let next_i: u64 = step_one(al, i, cfg);
+        transition next_i > i && next_i <= MAX_TOKENS {
+            true -> walk(al, next_i, cfg),
+            _ -> {}
+        }
+    }
+    machine step_one(al: @ArgList, i: u64, cfg: @mutable ProbeConfig) -> u64
+    requires i < al.count && i < MAX_TOKENS
+    terminates? {
+        let t: Token = al.items[i];
+        let tl: u64 = t.len;
+        match tl <= TOK_CAP {
+            true -> check_flag(@t.bytes[0..tl], al, i, cfg),
+            _ -> {
+                cfg.ok = false;
+                0
+            }
+        }
+    }
+    machine check_flag(f: @[u8], al: @ArgList, i: u64, cfg: @mutable ProbeConfig) -> u64
+    requires i < al.count && i < MAX_TOKENS
+    terminates? {
+        transition slice_eq(f, "--self-test") {
+            true -> {
+                cfg.self_test = true;
+                i + 1
+            },
+            _ -> read_val(f, al, i, cfg)
+        }
+    }
+    machine read_val(f: @[u8], al: @ArgList, i: u64, cfg: @mutable ProbeConfig) -> u64
+    requires i < al.count && i < MAX_TOKENS
+    terminates? {
+        transition i + 1 < al.count && i + 1 < MAX_TOKENS {
+            true -> apply_val(f, al, i, cfg),
+            _ -> {
+                cfg.ok = false;
+                0
+            }
+        }
+    }
+    machine apply_val(f: @[u8], al: @ArgList, i: u64, cfg: @mutable ProbeConfig) -> u64
+    requires i < MAX_TOKENS && i + 1 < al.count && i + 1 < MAX_TOKENS
+    terminates? {
+        let v: Token = al.items[i + 1];
+        let vl: u64 = v.len;
+        match vl <= TOK_CAP {
+            true -> set_field(f, @v.bytes[0..vl], i, cfg),
+            _ -> {
+                cfg.ok = false;
+                0
+            }
+        }
+    }
+    machine set_field(f: @[u8], vs: @[u8], i: u64, cfg: @mutable ProbeConfig) -> u64
+    requires i < MAX_TOKENS && i + 1 < MAX_TOKENS
+    terminates? {
+        transition {
+            slice_eq(f, "--omega") -> {
+                cfg.omega_len = copy_clamped(vs, @mutable cfg.omega_path[..]);
+                i + 2
+            },
+            slice_eq(f, "--entry") -> {
+                cfg.entry_len = copy_clamped(vs, @mutable cfg.entry_path[..]);
+                i + 2
+            },
+            slice_eq(f, "--control") -> {
+                cfg.control_len = copy_clamped(vs, @mutable cfg.control_path[..]);
+                i + 2
+            },
+            _ -> {
+                cfg.ok = false;
+                0
+            }
+        }
+    }
+}
+
+public machine main()
+blocks?
+terminates?
+reaches |proc_auth|::ProcessArguments
+      + |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |proc_exit|::ProcessExit
+      + |prog_auth|::ProgramLaunch {
+    mutable raw: [u8; 4096];
+    let n: u64 = |args_svc|::CommandLine::read_command_line(@mutable raw);
+    mutable al: ArgList;
+    tokenize(@raw[0..n], @mutable al);
+    mutable cfg: ProbeConfig;
+    parse_cfg(@al, @mutable cfg);
+    let code: i32 = match {
+        !cfg.ok -> usage(),
+        cfg.self_test -> run_self_test(),
+        _ -> blocks? run_probe(@cfg)
+    };
+    |proc_exit|::ProcessExit::exit_process(code);
+
+    machine usage() -> i32 reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("usage: native-probe --omega <path> [--entry <path>] [--control <path>] | --self-test");
+        2
+    }
+
+    machine run_self_test() -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        let ok1: bool = contains_bytes("abc\nSqualr native-read: PASS\n", "Squalr native-read: PASS");
+        let ok2: bool = !contains_bytes("abc\nFAIL\n", "Squalr native-read: PASS");
+        mutable al: ArgList;
+        tokenize("probe --omega /bin/omega --entry squalr-tests/main.omg", @mutable al);
+        mutable c: ProbeConfig;
+        parse_cfg(@al, @mutable c);
+        let ok3: bool = c.ok && c.omega_len <= TOK_CAP && slice_eq(@c.omega_path[0..c.omega_len], "/bin/omega");
+        transition ok1 && ok2 && ok3 {
+            true -> {
+                |console|::Console::write_line("PASS: native-probe self-tests");
+                0
+            },
+            _ -> {
+                |stderr|::ErrorConsole::write_line("FAIL: native-probe self-tests");
+                1
+            }
+        }
+    }
+
+    machine run_probe(cfg: @ProbeConfig) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |prog_auth|::ProgramLaunch {
+        let ol: u64 = cfg.omega_len;
+        let el: u64 = cfg.entry_len;
+        let cl: u64 = cfg.control_len;
+        transition ol <= TOK_CAP && el <= TOK_CAP && cl <= TOK_CAP {
+            true -> blocks? launch_subject(@cfg.control_path[0..cl], @cfg.omega_path[0..ol], @cfg.entry_path[0..el]),
+            _ -> 2
+        }
+    }
+
+    machine launch_subject<'a>(control_path: @'a [u8], omega_path: @'a [u8], entry_path: @'a [u8]) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |prog_auth|::ProgramLaunch {
+        mutable bufs: ProbeBuffers;
+        let args: [@'a [u8]; 7] = ["--exec", control_path, "--", omega_path, "run", "--keep", entry_path];
+        let res: |plaunch|::CapturedRunResult = blocks? |plaunch|::ProgramLauncher::launch_captured(
+            "/tools/subject",
+            @args[..],
+            180000,
+            @mutable bufs.stdout_buf[..],
+            @mutable bufs.stderr_buf[..]
+        );
+        let olen: u64 = match res.stdout_len <= OUT_CAP { true -> res.stdout_len, _ -> OUT_CAP };
+        let elen: u64 = match res.stderr_len <= ERR_CAP { true -> res.stderr_len, _ -> ERR_CAP };
+        match olen > 0 {
+            true -> |console|::Console::write(@bufs.stdout_buf[0..olen]),
+            _ -> {}
+        };
+        match elen > 0 {
+            true -> |stderr|::ErrorConsole::write(@bufs.stderr_buf[0..elen]),
+            _ -> {}
+        };
+        let exit_ok: bool = match res.outcome {
+            |plaunch|::RunResult::Exited { status } -> status == 0,
+            _ -> false
+        };
+        let has_pass: bool = contains_bytes(@bufs.stdout_buf[0..olen], "Squalr native-read: PASS");
+        transition exit_ok && has_pass {
+            true -> {
+                |console|::Console::write_line("native probe driver: PASS");
+                0
+            },
+            _ -> 1
+        }
+    }
+}
