@@ -1,0 +1,1015 @@
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/numeric/numeric_conversion.omg;
+use src/commands/command_line/args_utils.omg;
+use src/commands/command_line/shlex.omg;
+use src/commands/memory/freeze/memory_freeze_request.omg;
+use src/commands/memory/memory_command.omg;
+use src/commands/memory/query/memory_query_request.omg;
+use src/commands/memory/read/memory_read_request.omg;
+use src/commands/memory/write/memory_write_request.omg;
+use src/plugins/memory_view/page_retrieval_mode.omg;
+use src/structures/data_types/data_type_ref.omg;
+use src/structures/structs/container_type.omg;
+use src/structures/structs/symbolic_field_definition.omg;
+use src/structures/structs/symbolic_struct_definition.omg;
+
+// Port of commands/command_line/memory.rs — parses:
+//   memory freeze [-f | --frozen]
+//   memory query [-p | --page-retrieval-mode <usermode|nonmodules|modules|virtualmodules|settings>]
+//   memory read -a|--address <hex_or_int> [-m <module>] -v <type_id> [--suppress-logging]
+//   memory write -a|--address <hex_or_int> [-m <module>] (-v <u8>)*
+public data MemoryCommandParse {
+    case Refused;
+    case Parsed(command: |memory_command|::MemoryCommand);
+}
+
+data PageModeParse [copy] {
+    ok: bool;
+    mode: |page_retrieval_mode|::PageRetrievalMode;
+}
+
+machine parse_page_retrieval_mode(word: @[u8]) -> PageModeParse {
+    transition |args_utils|::arg_bytes_equal(word, "usermode") {
+        true -> (PageModeParse { ok: true, mode: |page_retrieval_mode|::PageRetrievalMode::FromUserMode }),
+        false -> check_nonmodules(word)
+    }
+
+    machine check_nonmodules(word: @[u8]) -> PageModeParse {
+        transition |args_utils|::arg_bytes_equal(word, "nonmodules") {
+            true -> (PageModeParse { ok: true, mode: |page_retrieval_mode|::PageRetrievalMode::FromNonModules }),
+            false -> check_modules(word)
+        }
+    }
+
+    machine check_modules(word: @[u8]) -> PageModeParse {
+        transition |args_utils|::arg_bytes_equal(word, "modules") {
+            true -> (PageModeParse { ok: true, mode: |page_retrieval_mode|::PageRetrievalMode::FromModules }),
+            false -> check_virtual(word)
+        }
+    }
+
+    machine check_virtual(word: @[u8]) -> PageModeParse {
+        transition |args_utils|::arg_bytes_equal(word, "virtualmodules") {
+            true -> (PageModeParse { ok: true, mode: |page_retrieval_mode|::PageRetrievalMode::FromVirtualModules }),
+            false -> check_settings(word)
+        }
+    }
+
+    machine check_settings(word: @[u8]) -> PageModeParse {
+        transition |args_utils|::arg_bytes_equal(word, "settings") {
+            true -> (PageModeParse { ok: true, mode: |page_retrieval_mode|::PageRetrievalMode::FromSettings }),
+            false -> (PageModeParse { ok: false, mode: |page_retrieval_mode|::PageRetrievalMode::FromUserMode })
+        }
+    }
+}
+
+public machine parse_memory_command(line: @[u8], start_cursor: u64) -> MemoryCommandParse {
+    mutable cursor: u64 = start_cursor;
+    mutable sub_buf: [u8; 64];
+    let sub_tok: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, @mutable cursor, @mutable sub_buf[..]);
+    transition sub_tok.status {
+        |shlex|::ShlexStatus::Word -> check_sub(line, cursor, @sub_buf, sub_tok.length),
+        _ -> (MemoryCommandParse::Refused)
+    }
+
+    machine check_sub(line: @[u8], cursor: u64, sub_buf: @[u8; 64], sub_len: u64) -> MemoryCommandParse {
+        transition sub_len <= 64 {
+            true -> dispatch(line, cursor, sub_buf, sub_len),
+            false -> (MemoryCommandParse::Refused)
+        }
+    }
+
+    machine dispatch(line: @[u8], cursor: u64, sub_buf: @[u8; 64], sub_len: u64) -> MemoryCommandParse
+        requires sub_len <= 64
+    {
+        let sub: @[u8] = @sub_buf[0..sub_len];
+        let is_freeze: bool = |args_utils|::arg_bytes_equal(sub, "freeze");
+        let is_query: bool = |args_utils|::arg_bytes_equal(sub, "query");
+        let is_read: bool = |args_utils|::arg_bytes_equal(sub, "read");
+        let is_write: bool = |args_utils|::arg_bytes_equal(sub, "write");
+        transition is_freeze {
+            true -> parse_freeze(line, cursor),
+            false -> check_query(line, cursor, is_query, is_read, is_write)
+        }
+    }
+
+    machine check_query(line: @[u8], start: u64, is_query: bool, is_read: bool, is_write: bool) -> MemoryCommandParse {
+        transition is_query {
+            true -> parse_query(line, start),
+            false -> check_read(line, start, is_read, is_write)
+        }
+    }
+
+    machine check_read(line: @[u8], start: u64, is_read: bool, is_write: bool) -> MemoryCommandParse {
+        transition is_read {
+            true -> parse_read(line, start),
+            false -> check_write(line, start, is_write)
+        }
+    }
+
+    machine check_write(line: @[u8], start: u64, is_write: bool) -> MemoryCommandParse {
+        transition is_write {
+            true -> parse_write(line, start),
+            false -> (MemoryCommandParse::Refused)
+        }
+    }
+
+    machine parse_freeze(line: @[u8], start: u64) -> MemoryCommandParse {
+        mutable cursor: u64 = start;
+        mutable is_frozen: bool = false;
+        let ok: bool = walk_freeze(line, @mutable cursor, @mutable is_frozen, 0);
+        transition ok {
+            true -> build_freeze(is_frozen),
+            false -> (MemoryCommandParse::Refused)
+        }
+    }
+
+    machine build_freeze(is_frozen: bool) -> MemoryCommandParse {
+        let targets: |memory_freeze_request|::MemoryFreezeTargetList = |memory_freeze_request|::memory_freeze_target_list_empty();
+        let req: |memory_freeze_request|::MemoryFreezeRequest = |memory_freeze_request|::memory_freeze_request_new(targets, is_frozen);
+        (MemoryCommandParse::Parsed { command: |memory_command|::MemoryCommand::Freeze { request: req } })
+    }
+
+    machine walk_freeze(line: @[u8], cursor: @mutable u64, is_frozen: @mutable bool, step: u64) -> bool
+        terminates by (step, 8u64) -> |nat|::Nat::BoundedDistance
+    {
+        mutable wbuf: [u8; 32];
+        let tok: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable wbuf[..]);
+        transition tok.status {
+            |shlex|::ShlexStatus::End -> (true),
+            |shlex|::ShlexStatus::Word -> step_freeze(line, cursor, is_frozen, step, @wbuf, tok.length),
+            _ -> (false)
+        }
+    }
+
+    machine step_freeze(line: @[u8], cursor: @mutable u64, is_frozen: @mutable bool, step: u64, wbuf: @[u8; 32], wlen: u64) -> bool
+        terminates by (step, 8u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition step < 8 && wlen <= 32 {
+            true -> check_freeze_flag(line, cursor, is_frozen, step, wbuf, wlen),
+            false -> (false)
+        }
+    }
+
+    machine check_freeze_flag(line: @[u8], cursor: @mutable u64, is_frozen: @mutable bool, step: u64, wbuf: @[u8; 32], wlen: u64) -> bool
+        requires step < 8 && wlen <= 32
+        terminates by (step, 8u64) -> |nat|::Nat::BoundedDistance
+    {
+        let word: @[u8] = @wbuf[0..wlen];
+        let matched: bool = |args_utils|::arg_bytes_equal(word, "-f") || |args_utils|::arg_bytes_equal(word, "--frozen");
+        transition matched {
+            true -> set_frozen_and_cont(line, cursor, is_frozen, step),
+            false -> (false)
+        }
+    }
+
+    machine set_frozen_and_cont(line: @[u8], cursor: @mutable u64, is_frozen: @mutable bool, step: u64) -> bool
+        requires step < 8
+        terminates by (step, 8u64) -> |nat|::Nat::BoundedDistance
+    {
+        *is_frozen = true;
+        transition { _ -> walk_freeze(line, cursor, is_frozen, step + 1) }
+    }
+
+    machine parse_query(line: @[u8], start: u64) -> MemoryCommandParse {
+        mutable cursor: u64 = start;
+        mutable mode: |page_retrieval_mode|::PageRetrievalMode = |page_retrieval_mode|::PageRetrievalMode::FromUserMode;
+        let ok: bool = walk_query(line, @mutable cursor, @mutable mode, 0);
+        transition ok {
+            true -> (MemoryCommandParse::Parsed {
+                command: |memory_command|::MemoryCommand::Query {
+                    request: |memory_query_request|::memory_query_request_new(mode)
+                }
+            }),
+            false -> (MemoryCommandParse::Refused)
+        }
+    }
+
+    machine walk_query(line: @[u8], cursor: @mutable u64, mode: @mutable |page_retrieval_mode|::PageRetrievalMode, step: u64) -> bool
+        terminates by (step, 8u64) -> |nat|::Nat::BoundedDistance
+    {
+        mutable wbuf: [u8; 64];
+        let tok: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable wbuf[..]);
+        transition tok.status {
+            |shlex|::ShlexStatus::End -> (true),
+            |shlex|::ShlexStatus::Word -> step_query(line, cursor, mode, step, @wbuf, tok.length),
+            _ -> (false)
+        }
+    }
+
+    machine step_query(line: @[u8], cursor: @mutable u64, mode: @mutable |page_retrieval_mode|::PageRetrievalMode, step: u64, wbuf: @[u8; 64], wlen: u64) -> bool
+        terminates by (step, 8u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition step < 8 && wlen <= 64 {
+            true -> match_query_flag(line, cursor, mode, step, wbuf, wlen),
+            false -> (false)
+        }
+    }
+
+    machine match_query_flag(line: @[u8], cursor: @mutable u64, mode: @mutable |page_retrieval_mode|::PageRetrievalMode, step: u64, wbuf: @[u8; 64], wlen: u64) -> bool
+        requires step < 8 && wlen <= 64
+        terminates by (step, 8u64) -> |nat|::Nat::BoundedDistance
+    {
+        let word: @[u8] = @wbuf[0..wlen];
+        let is_flag: bool = |args_utils|::arg_bytes_equal(word, "-p") || |args_utils|::arg_bytes_equal(word, "--page-retrieval-mode");
+        let is_eq: bool = |args_utils|::arg_starts_with(word, "--page-retrieval-mode=");
+        transition is_flag {
+            true -> read_query_mode(line, cursor, mode, step),
+            false -> check_query_eq(line, cursor, mode, step, wbuf, wlen, is_eq)
+        }
+    }
+
+    machine read_query_mode(line: @[u8], cursor: @mutable u64, mode: @mutable |page_retrieval_mode|::PageRetrievalMode, step: u64) -> bool
+        requires step < 8
+        terminates by (step, 8u64) -> |nat|::Nat::BoundedDistance
+    {
+        mutable vbuf: [u8; 32];
+        let vtok: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable vbuf[..]);
+        transition vtok.status {
+            |shlex|::ShlexStatus::Word -> commit_query_mode(line, cursor, mode, step, @vbuf, vtok.length),
+            _ -> (false)
+        }
+    }
+
+    machine commit_query_mode(line: @[u8], cursor: @mutable u64, mode: @mutable |page_retrieval_mode|::PageRetrievalMode, step: u64, vbuf: @[u8; 32], vlen: u64) -> bool
+        requires step < 8
+        terminates by (step, 8u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition vlen <= 32 {
+            true -> apply_query_mode(line, cursor, mode, step, vbuf, vlen),
+            false -> (false)
+        }
+    }
+
+    machine apply_query_mode(line: @[u8], cursor: @mutable u64, mode: @mutable |page_retrieval_mode|::PageRetrievalMode, step: u64, vbuf: @[u8; 32], vlen: u64) -> bool
+        requires step < 8 && vlen <= 32
+        terminates by (step, 8u64) -> |nat|::Nat::BoundedDistance
+    {
+        let parsed: PageModeParse = parse_page_retrieval_mode(@vbuf[0..vlen]);
+        transition parsed.ok {
+            true -> set_mode_cont(line, cursor, mode, step, parsed.mode),
+            false -> (false)
+        }
+    }
+
+    machine check_query_eq(line: @[u8], cursor: @mutable u64, mode: @mutable |page_retrieval_mode|::PageRetrievalMode, step: u64, wbuf: @[u8; 64], wlen: u64, is_eq: bool) -> bool
+        requires step < 8 && wlen <= 64
+        terminates by (step, 8u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition is_eq && wlen > 22 {
+            true -> apply_query_eq(line, cursor, mode, step, wbuf, wlen),
+            false -> (false)
+        }
+    }
+
+    machine apply_query_eq(line: @[u8], cursor: @mutable u64, mode: @mutable |page_retrieval_mode|::PageRetrievalMode, step: u64, wbuf: @[u8; 64], wlen: u64) -> bool
+        requires step < 8 && wlen > 22 && wlen <= 64
+        terminates by (step, 8u64) -> |nat|::Nat::BoundedDistance
+    {
+        let parsed: PageModeParse = parse_page_retrieval_mode(@wbuf[22..wlen]);
+        transition parsed.ok {
+            true -> set_mode_cont(line, cursor, mode, step, parsed.mode),
+            false -> (false)
+        }
+    }
+
+    machine set_mode_cont(line: @[u8], cursor: @mutable u64, mode: @mutable |page_retrieval_mode|::PageRetrievalMode, step: u64, next_mode: |page_retrieval_mode|::PageRetrievalMode) -> bool
+        requires step < 8
+        terminates by (step, 8u64) -> |nat|::Nat::BoundedDistance
+    {
+        *mode = next_mode;
+        transition { _ -> walk_query(line, cursor, mode, step + 1) }
+    }
+
+    machine parse_read(line: @[u8], start: u64) -> MemoryCommandParse {
+        mutable cursor: u64 = start;
+        mutable address: u64 = 0;
+        mutable has_addr: bool = false;
+        mutable mod_buf: [u8; 256];
+        mutable mod_len: u64 = 0;
+        mutable type_buf: [u8; 64];
+        mutable type_len: u64 = 0;
+        mutable suppress: bool = false;
+        let ok: bool = walk_read(line, @mutable cursor, @mutable address, @mutable has_addr, @mutable mod_buf, @mutable mod_len, @mutable type_buf, @mutable type_len, @mutable suppress, 0);
+        transition ok && has_addr && type_len > 0 && mod_len <= 256 && type_len <= 64 {
+            true -> build_read(address, @mod_buf, mod_len, @type_buf, type_len, suppress),
+            false -> (MemoryCommandParse::Refused)
+        }
+    }
+
+    machine build_read(
+        address: u64,
+        mod_buf: @[u8; 256],
+        mod_len: u64,
+        type_buf: @[u8; 64],
+        type_len: u64,
+        suppress: bool
+    ) -> MemoryCommandParse
+        requires mod_len <= 256 && type_len <= 64
+    {
+        mutable sdef: |symbolic_struct_definition|::SymbolicStructDefinition = |symbolic_struct_definition|::symbolic_struct_definition_empty();
+        let dtr: |data_type_ref|::DataTypeRef = |data_type_ref|::data_type_ref_new(@type_buf[0..type_len]);
+        let field: |symbolic_field_definition|::SymbolicFieldDefinition =
+            |symbolic_field_definition|::symbolic_field_definition_new_defined(dtr, |container_type|::ContainerType::None);
+        let _added: bool = |symbolic_struct_definition|::symbolic_struct_definition_add_field(@mutable sdef, @field);
+        let req: |memory_read_request|::MemoryReadRequest =
+            |memory_read_request|::memory_read_request_new(address, @mod_buf[0..mod_len], sdef, suppress);
+        (MemoryCommandParse::Parsed { command: |memory_command|::MemoryCommand::Read { request: req } })
+    }
+
+    machine walk_read(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        type_buf: @mutable [u8; 64],
+        type_len: @mutable u64,
+        suppress: @mutable bool,
+        step: u64
+    ) -> bool
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        mutable wbuf: [u8; 64];
+        let tok: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable wbuf[..]);
+        transition tok.status {
+            |shlex|::ShlexStatus::End -> (true),
+            |shlex|::ShlexStatus::Word -> step_read(line, cursor, address, has_addr, mod_buf, mod_len, type_buf, type_len, suppress, step, @wbuf, tok.length),
+            _ -> (false)
+        }
+    }
+
+    machine step_read(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        type_buf: @mutable [u8; 64],
+        type_len: @mutable u64,
+        suppress: @mutable bool,
+        step: u64,
+        wbuf: @[u8; 64],
+        wlen: u64
+    ) -> bool
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition step < 16 && wlen <= 64 {
+            true -> dispatch_read(line, cursor, address, has_addr, mod_buf, mod_len, type_buf, type_len, suppress, step, wbuf, wlen),
+            false -> (false)
+        }
+    }
+
+    machine dispatch_read(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        type_buf: @mutable [u8; 64],
+        type_len: @mutable u64,
+        suppress: @mutable bool,
+        step: u64,
+        wbuf: @[u8; 64],
+        wlen: u64
+    ) -> bool
+        requires step < 16 && wlen <= 64
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        let word: @[u8] = @wbuf[0..wlen];
+        let is_a: bool = |args_utils|::arg_bytes_equal(word, "-a") || |args_utils|::arg_bytes_equal(word, "--address");
+        let is_m: bool = |args_utils|::arg_bytes_equal(word, "-m");
+        let is_v: bool = |args_utils|::arg_bytes_equal(word, "-v");
+        let is_s: bool = |args_utils|::arg_bytes_equal(word, "--suppress-logging");
+        transition is_a {
+            true -> read_addr(line, cursor, address, has_addr, mod_buf, mod_len, type_buf, type_len, suppress, step),
+            false -> check_read_m(line, cursor, address, has_addr, mod_buf, mod_len, type_buf, type_len, suppress, step, is_m, is_v, is_s)
+        }
+    }
+
+    machine read_addr(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        type_buf: @mutable [u8; 64],
+        type_len: @mutable u64,
+        suppress: @mutable bool,
+        step: u64
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        mutable vbuf: [u8; 32];
+        let vtok: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable vbuf[..]);
+        transition vtok.status {
+            |shlex|::ShlexStatus::Word -> commit_addr(line, cursor, address, has_addr, mod_buf, mod_len, type_buf, type_len, suppress, step, @vbuf, vtok.length),
+            _ -> (false)
+        }
+    }
+
+    machine commit_addr(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        type_buf: @mutable [u8; 64],
+        type_len: @mutable u64,
+        suppress: @mutable bool,
+        step: u64,
+        vbuf: @[u8; 32],
+        vlen: u64
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition vlen <= 32 {
+            true -> parse_addr(line, cursor, address, has_addr, mod_buf, mod_len, type_buf, type_len, suppress, step, vbuf, vlen),
+            false -> (false)
+        }
+    }
+
+    machine parse_addr(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        type_buf: @mutable [u8; 64],
+        type_len: @mutable u64,
+        suppress: @mutable bool,
+        step: u64,
+        vbuf: @[u8; 32],
+        vlen: u64
+    ) -> bool
+        requires step < 16 && vlen <= 32
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        let parsed: |args_utils|::ParsedU64 = |args_utils|::arg_parse_hex_or_int_u64(@vbuf[0..vlen]);
+        transition parsed.ok {
+            true -> set_addr_cont(line, cursor, address, has_addr, mod_buf, mod_len, type_buf, type_len, suppress, step, parsed.value),
+            false -> (false)
+        }
+    }
+
+    machine set_addr_cont(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        type_buf: @mutable [u8; 64],
+        type_len: @mutable u64,
+        suppress: @mutable bool,
+        step: u64,
+        val: u64
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        *address = val;
+        *has_addr = true;
+        transition { _ -> walk_read(line, cursor, address, has_addr, mod_buf, mod_len, type_buf, type_len, suppress, step + 1) }
+    }
+
+    machine check_read_m(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        type_buf: @mutable [u8; 64],
+        type_len: @mutable u64,
+        suppress: @mutable bool,
+        step: u64,
+        is_m: bool,
+        is_v: bool,
+        is_s: bool
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition is_m {
+            true -> read_m(line, cursor, address, has_addr, mod_buf, mod_len, type_buf, type_len, suppress, step),
+            false -> check_read_v(line, cursor, address, has_addr, mod_buf, mod_len, type_buf, type_len, suppress, step, is_v, is_s)
+        }
+    }
+
+    machine read_m(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        type_buf: @mutable [u8; 64],
+        type_len: @mutable u64,
+        suppress: @mutable bool,
+        step: u64
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        let vtok: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable mod_buf[..]);
+        transition vtok.status {
+            |shlex|::ShlexStatus::Word -> set_m_cont(line, cursor, address, has_addr, mod_buf, mod_len, type_buf, type_len, suppress, step, vtok.length),
+            _ -> (false)
+        }
+    }
+
+    machine set_m_cont(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        type_buf: @mutable [u8; 64],
+        type_len: @mutable u64,
+        suppress: @mutable bool,
+        step: u64,
+        len: u64
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        *mod_len = len;
+        transition { _ -> walk_read(line, cursor, address, has_addr, mod_buf, mod_len, type_buf, type_len, suppress, step + 1) }
+    }
+
+    machine check_read_v(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        type_buf: @mutable [u8; 64],
+        type_len: @mutable u64,
+        suppress: @mutable bool,
+        step: u64,
+        is_v: bool,
+        is_s: bool
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition is_v {
+            true -> read_v(line, cursor, address, has_addr, mod_buf, mod_len, type_buf, type_len, suppress, step),
+            false -> check_read_s(line, cursor, address, has_addr, mod_buf, mod_len, type_buf, type_len, suppress, step, is_s)
+        }
+    }
+
+    machine read_v(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        type_buf: @mutable [u8; 64],
+        type_len: @mutable u64,
+        suppress: @mutable bool,
+        step: u64
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        let vtok: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable type_buf[..]);
+        transition vtok.status {
+            |shlex|::ShlexStatus::Word -> set_v_cont(line, cursor, address, has_addr, mod_buf, mod_len, type_buf, type_len, suppress, step, vtok.length),
+            _ -> (false)
+        }
+    }
+
+    machine set_v_cont(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        type_buf: @mutable [u8; 64],
+        type_len: @mutable u64,
+        suppress: @mutable bool,
+        step: u64,
+        len: u64
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        *type_len = len;
+        transition { _ -> walk_read(line, cursor, address, has_addr, mod_buf, mod_len, type_buf, type_len, suppress, step + 1) }
+    }
+
+    machine check_read_s(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        type_buf: @mutable [u8; 64],
+        type_len: @mutable u64,
+        suppress: @mutable bool,
+        step: u64,
+        is_s: bool
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition is_s {
+            true -> set_s_cont(line, cursor, address, has_addr, mod_buf, mod_len, type_buf, type_len, suppress, step),
+            false -> (false)
+        }
+    }
+
+    machine set_s_cont(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        type_buf: @mutable [u8; 64],
+        type_len: @mutable u64,
+        suppress: @mutable bool,
+        step: u64
+    ) -> bool
+        requires step < 16
+        terminates by (step, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        *suppress = true;
+        transition { _ -> walk_read(line, cursor, address, has_addr, mod_buf, mod_len, type_buf, type_len, suppress, step + 1) }
+    }
+
+    machine parse_write(line: @[u8], start: u64) -> MemoryCommandParse {
+        mutable cursor: u64 = start;
+        mutable address: u64 = 0;
+        mutable has_addr: bool = false;
+        mutable mod_buf: [u8; 256];
+        mutable mod_len: u64 = 0;
+        mutable val_buf: [u8; 256];
+        mutable val_len: u64 = 0;
+        let ok: bool = walk_write(line, @mutable cursor, @mutable address, @mutable has_addr, @mutable mod_buf, @mutable mod_len, @mutable val_buf, @mutable val_len, 0);
+        transition ok && has_addr && mod_len <= 256 && val_len <= 256 {
+            true -> build_write(address, @mod_buf, mod_len, @val_buf, val_len),
+            false -> (MemoryCommandParse::Refused)
+        }
+    }
+
+    machine build_write(
+        address: u64,
+        mod_buf: @[u8; 256],
+        mod_len: u64,
+        val_buf: @[u8; 256],
+        val_len: u64
+    ) -> MemoryCommandParse
+        requires mod_len <= 256 && val_len <= 256
+    {
+        let req: |memory_write_request|::MemoryWriteRequest = |memory_write_request|::memory_write_request_new(
+            address,
+            @mod_buf[0..mod_len],
+            @val_buf[0..val_len],
+            |memory_write_request|::memory_write_mode_default()
+        );
+        (MemoryCommandParse::Parsed { command: |memory_command|::MemoryCommand::Write { request: req } })
+    }
+
+    machine walk_write(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        val_buf: @mutable [u8; 256],
+        val_len: @mutable u64,
+        step: u64
+    ) -> bool
+        terminates by (step, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        mutable wbuf: [u8; 32];
+        let tok: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable wbuf[..]);
+        transition tok.status {
+            |shlex|::ShlexStatus::End -> (true),
+            |shlex|::ShlexStatus::Word -> step_write(line, cursor, address, has_addr, mod_buf, mod_len, val_buf, val_len, step, @wbuf, tok.length),
+            _ -> (false)
+        }
+    }
+
+    machine step_write(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        val_buf: @mutable [u8; 256],
+        val_len: @mutable u64,
+        step: u64,
+        wbuf: @[u8; 32],
+        wlen: u64
+    ) -> bool
+        terminates by (step, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition step < 64 && wlen <= 32 {
+            true -> dispatch_write(line, cursor, address, has_addr, mod_buf, mod_len, val_buf, val_len, step, wbuf, wlen),
+            false -> (false)
+        }
+    }
+
+    machine dispatch_write(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        val_buf: @mutable [u8; 256],
+        val_len: @mutable u64,
+        step: u64,
+        wbuf: @[u8; 32],
+        wlen: u64
+    ) -> bool
+        requires step < 64 && wlen <= 32
+        terminates by (step, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        let word: @[u8] = @wbuf[0..wlen];
+        let is_a: bool = |args_utils|::arg_bytes_equal(word, "-a") || |args_utils|::arg_bytes_equal(word, "--address");
+        let is_m: bool = |args_utils|::arg_bytes_equal(word, "-m");
+        let is_v: bool = |args_utils|::arg_bytes_equal(word, "-v");
+        transition is_a {
+            true -> w_addr(line, cursor, address, has_addr, mod_buf, mod_len, val_buf, val_len, step),
+            false -> check_wm(line, cursor, address, has_addr, mod_buf, mod_len, val_buf, val_len, step, is_m, is_v)
+        }
+    }
+
+    machine w_addr(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        val_buf: @mutable [u8; 256],
+        val_len: @mutable u64,
+        step: u64
+    ) -> bool
+        requires step < 64
+        terminates by (step, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        mutable vbuf: [u8; 32];
+        let vtok: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable vbuf[..]);
+        transition vtok.status {
+            |shlex|::ShlexStatus::Word -> commit_w_addr(line, cursor, address, has_addr, mod_buf, mod_len, val_buf, val_len, step, @vbuf, vtok.length),
+            _ -> (false)
+        }
+    }
+
+    machine commit_w_addr(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        val_buf: @mutable [u8; 256],
+        val_len: @mutable u64,
+        step: u64,
+        vbuf: @[u8; 32],
+        vlen: u64
+    ) -> bool
+        requires step < 64
+        terminates by (step, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition vlen <= 32 {
+            true -> parse_w_addr(line, cursor, address, has_addr, mod_buf, mod_len, val_buf, val_len, step, vbuf, vlen),
+            false -> (false)
+        }
+    }
+
+    machine parse_w_addr(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        val_buf: @mutable [u8; 256],
+        val_len: @mutable u64,
+        step: u64,
+        vbuf: @[u8; 32],
+        vlen: u64
+    ) -> bool
+        requires step < 64 && vlen <= 32
+        terminates by (step, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        let parsed: |args_utils|::ParsedU64 = |args_utils|::arg_parse_hex_or_int_u64(@vbuf[0..vlen]);
+        transition parsed.ok {
+            true -> set_w_addr_cont(line, cursor, address, has_addr, mod_buf, mod_len, val_buf, val_len, step, parsed.value),
+            false -> (false)
+        }
+    }
+
+    machine set_w_addr_cont(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        val_buf: @mutable [u8; 256],
+        val_len: @mutable u64,
+        step: u64,
+        val: u64
+    ) -> bool
+        requires step < 64
+        terminates by (step, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        *address = val;
+        *has_addr = true;
+        transition { _ -> walk_write(line, cursor, address, has_addr, mod_buf, mod_len, val_buf, val_len, step + 1) }
+    }
+
+    machine check_wm(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        val_buf: @mutable [u8; 256],
+        val_len: @mutable u64,
+        step: u64,
+        is_m: bool,
+        is_v: bool
+    ) -> bool
+        requires step < 64
+        terminates by (step, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition is_m {
+            true -> w_mod(line, cursor, address, has_addr, mod_buf, mod_len, val_buf, val_len, step),
+            false -> check_wv(line, cursor, address, has_addr, mod_buf, mod_len, val_buf, val_len, step, is_v)
+        }
+    }
+
+    machine w_mod(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        val_buf: @mutable [u8; 256],
+        val_len: @mutable u64,
+        step: u64
+    ) -> bool
+        requires step < 64
+        terminates by (step, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        let vtok: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable mod_buf[..]);
+        transition vtok.status {
+            |shlex|::ShlexStatus::Word -> set_wm_cont(line, cursor, address, has_addr, mod_buf, mod_len, val_buf, val_len, step, vtok.length),
+            _ -> (false)
+        }
+    }
+
+    machine set_wm_cont(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        val_buf: @mutable [u8; 256],
+        val_len: @mutable u64,
+        step: u64,
+        len: u64
+    ) -> bool
+        requires step < 64
+        terminates by (step, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        *mod_len = len;
+        transition { _ -> walk_write(line, cursor, address, has_addr, mod_buf, mod_len, val_buf, val_len, step + 1) }
+    }
+
+    machine check_wv(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        val_buf: @mutable [u8; 256],
+        val_len: @mutable u64,
+        step: u64,
+        is_v: bool
+    ) -> bool
+        requires step < 64
+        terminates by (step, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition is_v {
+            true -> w_byte(line, cursor, address, has_addr, mod_buf, mod_len, val_buf, val_len, step),
+            false -> (false)
+        }
+    }
+
+    machine w_byte(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        val_buf: @mutable [u8; 256],
+        val_len: @mutable u64,
+        step: u64
+    ) -> bool
+        requires step < 64
+        terminates by (step, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        mutable vbuf: [u8; 16];
+        let vtok: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable vbuf[..]);
+        transition vtok.status {
+            |shlex|::ShlexStatus::Word -> commit_w_byte(line, cursor, address, has_addr, mod_buf, mod_len, val_buf, val_len, step, @vbuf, vtok.length),
+            _ -> (false)
+        }
+    }
+
+    machine commit_w_byte(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        val_buf: @mutable [u8; 256],
+        val_len: @mutable u64,
+        step: u64,
+        vbuf: @[u8; 16],
+        vlen: u64
+    ) -> bool
+        requires step < 64
+        terminates by (step, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition vlen <= 16 {
+            true -> parse_w_byte(line, cursor, address, has_addr, mod_buf, mod_len, val_buf, val_len, step, vbuf, vlen),
+            false -> (false)
+        }
+    }
+
+    machine parse_w_byte(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        val_buf: @mutable [u8; 256],
+        val_len: @mutable u64,
+        step: u64,
+        vbuf: @[u8; 16],
+        vlen: u64
+    ) -> bool
+        requires step < 64 && vlen <= 16
+        terminates by (step, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        let parsed: |args_utils|::ParsedU64 = |args_utils|::arg_parse_hex_or_int_u64(@vbuf[0..vlen]);
+        transition parsed.ok && parsed.value <= 255 && *val_len < 256 {
+            true -> store_w_byte(line, cursor, address, has_addr, mod_buf, mod_len, val_buf, val_len, step, parsed.value),
+            false -> (false)
+        }
+    }
+
+    machine store_w_byte(
+        line: @[u8],
+        cursor: @mutable u64,
+        address: @mutable u64,
+        has_addr: @mutable bool,
+        mod_buf: @mutable [u8; 256],
+        mod_len: @mutable u64,
+        val_buf: @mutable [u8; 256],
+        val_len: @mutable u64,
+        step: u64,
+        byte_val: u64
+    ) -> bool
+        requires step < 64 && *val_len < 256
+        terminates by (step, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        let pos: u64 = *val_len;
+        val_buf[pos] = |numeric_conversion|::narrow_u64_to_u8_wrapping(byte_val);
+        *val_len = pos + 1;
+        transition { _ -> walk_write(line, cursor, address, has_addr, mod_buf, mod_len, val_buf, val_len, step + 1) }
+    }
+}
