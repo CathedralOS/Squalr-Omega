@@ -24,9 +24,16 @@ use src/pending_engine_events.omg;
 // TypeIds and per-subscriber queues standing in for callback invocations.
 public data EventSubscriberTable {
     interest_masks: [u64; 16];
-    queues: [|pending_engine_events|::PendingEngineEvents; 16];
+    events: |pending_engine_events|::PendingEngineEvents;
+    subscriber_event_indices: [[u64; 64]; 16];
+    subscriber_event_counts: [u64; 16];
     active: [bool; 16];
     subscriber_count: u64;
+}
+
+public machine event_subscriber_table_init(this: @mutable EventSubscriberTable) {
+    this.subscriber_count = 0;
+    |pending_engine_events|::pending_engine_events_clear(@mutable this.events);
 }
 
 public machine event_subscriber_table_new() -> EventSubscriberTable {
@@ -42,10 +49,12 @@ public machine event_subscriber_table_subscribe(this: @mutable EventSubscriberTa
         false -> (16),
         _ -> (16)
     }
-    machine claim(this: @mutable EventSubscriberTable, interest_mask: u64) -> u64 {
+    machine claim(this: @mutable EventSubscriberTable, interest_mask: u64) -> u64
+        requires this.subscriber_count < 16
+    {
         let position: u64 = this.subscriber_count;
         this.interest_masks[position] = interest_mask;
-        _ = subscriber_queue_clear(@mutable this.queues[position]);
+        this.subscriber_event_counts[position] = 0;
         this.active[position] = true;
         this.subscriber_count = position + 1;
         position
@@ -128,36 +137,59 @@ public machine engine_event_interest_mask(event: @|engine_event|::EngineEvent) -
     }
 }
 
-// Upstream `dispatch_engine_event_by_variant` — pushes the event onto
-// every active subscriber queue whose interest mask covers the leaf bit.
+machine subscriber_record_event_index(this: @mutable EventSubscriberTable, position: u64, event_slot: u64)
+    requires position < 16
+{
+    let count: u64 = this.subscriber_event_counts[position];
+    transition count < 64 {
+        true -> store(this, position, count, event_slot),
+        false -> done()
+    }
+    machine store(this: @mutable EventSubscriberTable, position: u64, count: u64, event_slot: u64)
+        requires position < 16 && count < 64
+    {
+        this.subscriber_event_indices[position][count] = event_slot;
+        this.subscriber_event_counts[position] = count + 1;
+    }
+    machine done() {}
+}
+
+// Upstream `dispatch_engine_event_by_variant` — stores one copy of the event
+// in the shared pending log and records its index for every active subscriber
+// whose interest mask covers the leaf bit.
 public machine event_subscriber_table_route_engine_event(this: @mutable EventSubscriberTable, event: @|engine_event|::EngineEvent) {
     let interest_mask: u64 = engine_event_interest_mask(event);
-    transition { _ -> walk(this, event, interest_mask, 0) }
-    machine walk(this: @mutable EventSubscriberTable, event: @|engine_event|::EngineEvent, interest_mask: u64, position: u64)
+    let event_slot: u64 = |pending_engine_events|::pending_engine_events_get_count(@this.events);
+    let stored: bool = |pending_engine_events|::pending_engine_events_push(@mutable this.events, event);
+    transition stored {
+        true -> walk(this, interest_mask, event_slot, 0),
+        false -> done()
+    }
+    machine walk(this: @mutable EventSubscriberTable, interest_mask: u64, event_slot: u64, position: u64)
         terminates by (position, 16u64) -> |nat|::Nat::BoundedDistance
     {
         transition position < this.subscriber_count && position < 16 {
-            true -> check(this, event, interest_mask, position),
-            false -> done(this)
+            true -> check(this, interest_mask, event_slot, position),
+            false -> done()
         }
     }
-    machine check(this: @mutable EventSubscriberTable, event: @|engine_event|::EngineEvent, interest_mask: u64, position: u64)
+    machine check(this: @mutable EventSubscriberTable, interest_mask: u64, event_slot: u64, position: u64)
         requires position < this.subscriber_count && position < 16
         terminates by (position, 16u64) -> |nat|::Nat::BoundedDistance
     {
         transition this.active[position] && (interest_mask & this.interest_masks[position]) != 0 {
-            true -> deliver(this, event, interest_mask, position),
-            false -> walk(this, event, interest_mask, position + 1)
+            true -> deliver(this, interest_mask, event_slot, position),
+            false -> walk(this, interest_mask, event_slot, position + 1)
         }
     }
-    machine deliver(this: @mutable EventSubscriberTable, event: @|engine_event|::EngineEvent, interest_mask: u64, position: u64)
+    machine deliver(this: @mutable EventSubscriberTable, interest_mask: u64, event_slot: u64, position: u64)
         requires position < 16
         terminates by (position, 16u64) -> |nat|::Nat::BoundedDistance
     {
-        _ = subscriber_queue_push(@mutable this.queues[position], event);
-        transition { _ -> walk(this, event, interest_mask, position + 1) }
+        subscriber_record_event_index(this, position, event_slot);
+        transition { _ -> walk(this, interest_mask, event_slot, position + 1) }
     }
-    machine done(this: @mutable EventSubscriberTable) {
+    machine done() {
     }
 }
 
@@ -171,57 +203,71 @@ public machine event_subscriber_table_get_queued_event_count(this: @EventSubscri
     machine count_at(this: @EventSubscriberTable, subscriber_position: u64) -> u64
         requires subscriber_position < 16
     {
-        let count: u64 = subscriber_queue_count(@this.queues[subscriber_position]);
-        (count)
+        (this.subscriber_event_counts[subscriber_position])
     }
 }
 
 public machine event_subscriber_table_get_queued_event(this: @EventSubscriberTable, subscriber_position: u64, event_position: u64) -> |engine_event|::EngineEvent {
     transition subscriber_position < this.subscriber_count && subscriber_position < 16 {
-        true -> event_at(this, subscriber_position, event_position),
+        true -> check_event(this, subscriber_position, event_position),
         _ -> (|engine_event|::engine_event_default())
     }
-    machine event_at(this: @EventSubscriberTable, subscriber_position: u64, event_position: u64) -> |engine_event|::EngineEvent
+    machine check_event(this: @EventSubscriberTable, subscriber_position: u64, event_position: u64) -> |engine_event|::EngineEvent
         requires subscriber_position < 16
     {
-        let event: |engine_event|::EngineEvent = subscriber_queue_get(@this.queues[subscriber_position], event_position);
-        (event)
+        transition event_position < this.subscriber_event_counts[subscriber_position] && event_position < 64 {
+            true -> event_at(this, subscriber_position, event_position),
+            _ -> (|engine_event|::engine_event_default())
+        }
+    }
+    machine event_at(this: @EventSubscriberTable, subscriber_position: u64, event_position: u64) -> |engine_event|::EngineEvent
+        requires subscriber_position < 16 && event_position < 64
+    {
+        let slot: u64 = this.subscriber_event_indices[subscriber_position][event_position];
+        (|pending_engine_events|::pending_engine_events_get(@this.events, slot))
     }
 }
 
-// Indexed-element machine calls are not recognized as calls by the
-// checker, so queue operations route through free helpers taking the
-// element as a `&mut`/`&` argument.
-machine subscriber_queue_push(queue: @mutable |pending_engine_events|::PendingEngineEvents, event: @|engine_event|::EngineEvent) -> bool {
-    let pushed: bool = |pending_engine_events|::pending_engine_events_push(queue, event);
-    (pushed)
-}
-
-machine subscriber_queue_clear(queue: @mutable |pending_engine_events|::PendingEngineEvents) -> bool {
-    |pending_engine_events|::pending_engine_events_clear(queue);
-    (true)
-}
-
-machine subscriber_queue_count(queue: @|pending_engine_events|::PendingEngineEvents) -> u64 {
-    let count: u64 = |pending_engine_events|::pending_engine_events_get_count(queue);
-    (count)
-}
-
-machine subscriber_queue_get(queue: @|pending_engine_events|::PendingEngineEvents, event_position: u64) -> |engine_event|::EngineEvent {
-    let event: |engine_event|::EngineEvent = |pending_engine_events|::pending_engine_events_get(queue, event_position);
-    (event)
+machine event_subscriber_table_any_queued(this: @EventSubscriberTable) -> bool {
+    transition { _ -> scan(this, 0) }
+    machine scan(this: @EventSubscriberTable, position: u64) -> bool
+        terminates by (position, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition position < this.subscriber_count && position < 16 {
+            true -> check(this, position),
+            false -> (false)
+        }
+    }
+    machine check(this: @EventSubscriberTable, position: u64) -> bool
+        requires position < 16
+        terminates by (position, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition this.subscriber_event_counts[position] > 0 {
+            true -> (true),
+            false -> scan(this, position + 1)
+        }
+    }
 }
 
 public machine event_subscriber_table_clear_queued_events(this: @mutable EventSubscriberTable, subscriber_position: u64) {
     transition subscriber_position < this.subscriber_count && subscriber_position < 16 {
         true -> clear_at(this, subscriber_position),
-        false -> done(this),
-        _ -> done(this)
+        false -> done(),
+        _ -> done()
     }
-    machine clear_at(this: @mutable EventSubscriberTable, subscriber_position: u64) {
-        |pending_engine_events|::pending_engine_events_clear(@mutable this.queues[subscriber_position]);
-        transition { _ -> done(this) }
+    machine clear_at(this: @mutable EventSubscriberTable, subscriber_position: u64)
+        requires subscriber_position < 16
+    {
+        this.subscriber_event_counts[subscriber_position] = 0;
+        let still_queued: bool = event_subscriber_table_any_queued(this);
+        transition still_queued {
+            true -> done(),
+            false -> clear_backing(this)
+        }
     }
-    machine done(this: @mutable EventSubscriberTable) {
+    machine clear_backing(this: @mutable EventSubscriberTable) {
+        |pending_engine_events|::pending_engine_events_clear(@mutable this.events);
+    }
+    machine done() {
     }
 }
