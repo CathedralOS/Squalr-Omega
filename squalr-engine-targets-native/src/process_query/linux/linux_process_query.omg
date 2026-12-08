@@ -13,13 +13,14 @@ use {squalr_engine_targets}/src/process_query/process_query_options.omg;
 use {squalr_engine_targets}/src/target_providers.omg;
 use src/memory_queryer/linux/linux_memory_queryer.omg;
 use src/proc_paths.omg;
+use src/process_query/elf_target_architecture.omg;
 
 // Port of process_query/linux/linux_process_query.rs.
 //
 //   open_process (handle = pid, exactly as upstream), close_process
-//   (upstream's unconditional Ok), the ELF-header target-architecture read of
-//   /proc/<pid>/exe with upstream's host fallback, is_process_alive as the
-//   procfs existence check standing in for upstream's kill(pid, 0), and
+//   (upstream's unconditional Ok), the 20-byte ELF-header target-architecture
+//   read of /proc/<pid>/exe with upstream's host fallback, is_process_alive as
+//   the procfs existence check standing in for upstream's kill(pid, 0), and
 //   start/stop_monitoring as upstream's unconditional Ok (the process
 //   monitor's death-watch thread is a session-events item; the Linux impl
 //   performs no work at registration).
@@ -68,14 +69,10 @@ use src/proc_paths.omg;
 public data LinuxProcessQuery {
     proc_fd: i32;
     exe_fd: i32;
-    header: [u8; 1];
+    header: [u8; 20];
     count: i64;
     scratch: i32;
     name: |proc_paths|::ProcName;
-    // Upstream stores `bitness` here. Copy-multiplicity case values cannot
-    // currently be written into fields (unconsumed structural result), so the
-    // two architecture paths carry a scalar tag and `opened_build` selects the
-    // `Bitness`/`TargetArchitecture` pair at the literal.
     bitness_tag: u8;
 
     // get_processes sweep state.
@@ -200,40 +197,37 @@ reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::
 
     machine read_class(this: @mutable LinuxProcessQuery, process_info: @|process_info|::ProcessInfo) -> |target_providers|::OpenedProcessResult {
         let exefd: i32 = this.exe_fd;
-        let _count_r: i64 = |posix_filesystem_host|::PosixFilesystemHost::read_at(exefd, @mutable this.header[..], 1, 4);
+        let _count_r: i64 = |posix_filesystem_host|::PosixFilesystemHost::read_at(exefd, @mutable this.header[..], 20, 0);
         this.count = _count_r;
         let _u1: i32 = |posix_filesystem_host|::PosixFilesystemHost::close(this.exe_fd);
         this.scratch = _u1;
         let _u2: i32 = |posix_filesystem_host|::PosixFilesystemHost::close(this.proc_fd);
         this.scratch = _u2;
-        transition _count_r == 1 && this.header[0] == 1 {
-            true -> arch32(this, process_info),
-            false -> arch64_or_fallback(this, process_info)
-        }
-    }
-
-    machine arch32(this: @mutable LinuxProcessQuery, process_info: @|process_info|::ProcessInfo) -> |target_providers|::OpenedProcessResult {
-        this.bitness_tag = 1;
-        transition { _ -> opened(this, process_info) }
-    }
-
-    machine arch64_or_fallback(this: @mutable LinuxProcessQuery, process_info: @|process_info|::ProcessInfo) -> |target_providers|::OpenedProcessResult {
-        transition this.count == 1 && this.header[0] == 2 {
-            true -> arch64(this, process_info),
+        transition _count_r >= 20 {
+            true -> parse_elf(this, process_info),
             false -> host_fallback(this, process_info)
         }
     }
 
-    machine arch64(this: @mutable LinuxProcessQuery, process_info: @|process_info|::ProcessInfo) -> |target_providers|::OpenedProcessResult {
-        this.bitness_tag = 0;
-        transition { _ -> opened(this, process_info) }
+    machine parse_elf(this: @mutable LinuxProcessQuery, process_info: @|process_info|::ProcessInfo) -> |target_providers|::OpenedProcessResult {
+        let parsed: |elf_target_architecture|::ElfTargetArchitectureParse =
+            |elf_target_architecture|::parse_elf_target_architecture_from_bytes(@this.header[0..20]);
+        transition parsed {
+            |elf_target_architecture|::ElfTargetArchitectureParse::Some { architecture } -> opened(this, process_info, architecture),
+            |elf_target_architecture|::ElfTargetArchitectureParse::None -> host_fallback(this, process_info)
+        }
     }
 
     // TargetArchitecture::unknown(host_pointer_width, Little): on linux_x86_64
     // the host is Bit64.
     machine host_fallback(this: @mutable LinuxProcessQuery, process_info: @|process_info|::ProcessInfo) -> |target_providers|::OpenedProcessResult {
-        this.bitness_tag = 0;
-        transition { _ -> opened(this, process_info) }
+        transition {
+            _ -> opened(
+                this,
+                process_info,
+                |target_architecture|::target_architecture_unknown(|bitness|::Bitness::Bit64, |target_architecture|::Endianness::Little)
+            )
+        }
     }
 
     machine close_fallback(this: @mutable LinuxProcessQuery, process_info: @|process_info|::ProcessInfo) -> |target_providers|::OpenedProcessResult {
@@ -246,35 +240,38 @@ reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::
         transition { _ -> host_fallback(this, process_info) }
     }
 
-    machine opened(this: @mutable LinuxProcessQuery, process_info: @|process_info|::ProcessInfo) -> |target_providers|::OpenedProcessResult {
+    machine opened(
+        this: @mutable LinuxProcessQuery,
+        process_info: @|process_info|::ProcessInfo,
+        architecture: |target_architecture|::TargetArchitecture
+    ) -> |target_providers|::OpenedProcessResult {
         // Upstream: handle = process_id as u64; icon None; name from the query.
         transition process_info.name_len <= process_info.name.length {
-            true -> opened_with_len(this, process_info, process_info.name_len),
-            false -> opened_with_len(this, process_info, 256)
+            true -> opened_with_len(this, process_info, process_info.name_len, architecture),
+            false -> opened_with_len(this, process_info, 256, architecture)
         }
     }
 
-    machine opened_with_len(this: @mutable LinuxProcessQuery, process_info: @|process_info|::ProcessInfo, name_len: u64) -> |target_providers|::OpenedProcessResult {
+    machine opened_with_len(
+        this: @mutable LinuxProcessQuery,
+        process_info: @|process_info|::ProcessInfo,
+        name_len: u64,
+        architecture: |target_architecture|::TargetArchitecture
+    ) -> |target_providers|::OpenedProcessResult {
         transition name_len <= 256 {
-            true -> opened_build(this, process_info, name_len),
-            false -> opened_build(this, process_info, 256)
+            true -> opened_build(this, process_info, name_len, architecture),
+            false -> opened_build(this, process_info, 256, architecture)
         }
     }
 
-    machine opened_build(this: @mutable LinuxProcessQuery, process_info: @|process_info|::ProcessInfo, name_len: u64) -> |target_providers|::OpenedProcessResult {
-        transition this.bitness_tag == 1 {
-            true -> opened_build32(this, process_info, name_len),
-            false -> opened_build64(this, process_info, name_len)
-        }
-    }
-
-    // Result literals are written inline: `OpenedProcessInfo::new` is a call,
-    // and nested calls inside a result literal are not admitted. `name` is the
-    // bounded-256 array carried whole (upstream `set_name` leaves the same
-    // zero-filled tail); `target_architecture` mirrors
-    // `TargetArchitecture::default_for_bitness` — X86 for 32, X64 for 64.
-    machine opened_build32(this: @mutable LinuxProcessQuery, process_info: @|process_info|::ProcessInfo, name_len: u64) -> |target_providers|::OpenedProcessResult {
+    machine opened_build(
+        this: @mutable LinuxProcessQuery,
+        process_info: @|process_info|::ProcessInfo,
+        name_len: u64,
+        architecture: |target_architecture|::TargetArchitecture
+    ) -> |target_providers|::OpenedProcessResult {
         let pid: u32 = |process_info|::process_info_get_process_id_raw(process_info);
+        let width: |bitness|::Bitness = |target_architecture|::target_architecture_get_pointer_width(@architecture);
         |target_providers|::OpenedProcessResult {
             outcome: |target_providers|::ProcessQueryOutcome::Succeeded,
             info: |opened_process_info|::OpenedProcessInfo {
@@ -282,23 +279,8 @@ reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::
                 name: process_info.name,
                 name_len: name_len,
                 handle: pid as u64,
-                bitness: |bitness|::Bitness::Bit32,
-                target_architecture: |target_architecture|::TargetArchitecture::X86
-            }
-        }
-    }
-
-    machine opened_build64(this: @mutable LinuxProcessQuery, process_info: @|process_info|::ProcessInfo, name_len: u64) -> |target_providers|::OpenedProcessResult {
-        let pid: u32 = |process_info|::process_info_get_process_id_raw(process_info);
-        |target_providers|::OpenedProcessResult {
-            outcome: |target_providers|::ProcessQueryOutcome::Succeeded,
-            info: |opened_process_info|::OpenedProcessInfo {
-                process_id: pid,
-                name: process_info.name,
-                name_len: name_len,
-                handle: pid as u64,
-                bitness: |bitness|::Bitness::Bit64,
-                target_architecture: |target_architecture|::TargetArchitecture::X64
+                bitness: width,
+                target_architecture: architecture
             }
         }
     }
