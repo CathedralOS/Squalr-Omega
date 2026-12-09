@@ -1,34 +1,251 @@
+use {omega}/language/core/authority/filesystem_authority.omg;
 use {omega}/language/core/math/nat.omg;
 use {omega}/language/core/numeric/numeric_policy.omg;
+use {squalr_engine_api}/src/structures/processes/opened_process_info.omg;
 use {squalr_engine_api}/src/structures/snapshots/element_window.omg;
 use {squalr_engine_api}/src/structures/snapshots/snapshot_region.omg;
 use {squalr_engine_api}/src/structures/snapshots/snapshot.omg;
 use {squalr_engine_session}/src/engine_privileged_state.omg;
+use {squalr_engine_session}/src/os/engine_os_provider.omg;
 use {squalr_engine_session}/src/os/supplied_memory_source.omg;
+use {squalr_engine_targets}/src/target_providers.omg;
 
 // Port of `SnapshotValueCollector::collect_values` + its per-region
-// `read_snapshot_region_values`. Per region: clear tombstones, zero-size
-// regions tombstone their base, then rotate current→previous and read —
-// a single read when no page boundaries exist, otherwise a fast-path
-// whole-region read falling back to per-page-range reads whose failures
-// are tombstoned at their range-start addresses. The collected values live
-// under `snapshot.collect_region_values` in the api package —
-// `&mut`-receiver calls with borrowed arguments cannot cross the package
-// boundary, so the per-region writes go through the api-side entries
-// (`collect_region_values`, `clear_region_tombstones`, `push_region_tombstone`).
-// Empty receiver carrying the collector's machines — mirrors upstream's
-// `impl` namespace.
+// `read_snapshot_region_values`. Uses `supplied_memory_source` when
+// populated; otherwise reads live target memory via `EngineOsProviders::read_bytes`
+// (`/proc/<pid>/mem`) with tombstone tracking on read failures.
 public data SnapshotValueCollector {}
 
 public machine snapshot_value_collector_collect_all_regions(
     engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState
-) {
-    snapshot_value_collector_collect_into_snapshot(
-        @engine_privileged_state.supplied_memory_source,
-        @mutable engine_privileged_state.snapshot);
-    transition { _ -> done() }
-    machine done() {
+)
+reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+{
+    let supplied_count: u64 = |supplied_memory_source|::supplied_memory_source_get_region_count(
+        @engine_privileged_state.supplied_memory_source);
+    transition supplied_count > 0 {
+        true -> collect_supplied(engine_privileged_state),
+        false -> collect_live(engine_privileged_state)
     }
+
+    machine collect_supplied(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState
+    ) {
+        snapshot_value_collector_collect_into_snapshot(
+            @engine_privileged_state.supplied_memory_source,
+            @mutable engine_privileged_state.snapshot);
+    }
+
+    machine collect_live(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState
+    )
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    {
+        let has_proc: bool = |engine_privileged_state|::engine_privileged_state_has_opened_process(engine_privileged_state);
+        transition has_proc {
+            true -> collect_live_regions(engine_privileged_state),
+            false -> done_live()
+        }
+    }
+
+    machine collect_live_regions(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState
+    )
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    {
+        let region_count: u64 = |snapshot|::snapshot_get_region_count(
+            |engine_privileged_state|::engine_privileged_state_borrow_snapshot(engine_privileged_state));
+        transition { _ -> live_each(engine_privileged_state, 0, region_count) }
+    }
+
+    machine live_each(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        position: u64,
+        region_count: u64
+    )
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates by (position, region_count) -> |nat|::Nat::BoundedDistance
+    {
+        transition position < region_count {
+            true -> live_step(engine_privileged_state, position, region_count),
+            false -> done_live()
+        }
+    }
+
+    machine live_step(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        position: u64,
+        region_count: u64
+    )
+        requires position < region_count
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates by (position, region_count) -> |nat|::Nat::BoundedDistance
+    {
+        collect_one_live_region(engine_privileged_state, position);
+        transition { _ -> live_each(engine_privileged_state, position + 1, region_count) }
+    }
+
+    machine do_live_read(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        opened: @|opened_process_info|::OpenedProcessInfo,
+        address: u64,
+        out_buf: @mutable [u8]
+    ) -> u64
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    {
+        let providers: @mutable |engine_os_provider|::EngineOsProviders =
+            |engine_privileged_state|::engine_privileged_state_get_os_providers(engine_privileged_state);
+        let res: |target_providers|::MemoryReadResult =
+            |engine_os_provider|::engine_os_providers_read_bytes(providers, opened, address, out_buf);
+        |target_providers|::memory_read_result_count(@res)
+    }
+
+    machine clamp_4k(n: u64) -> u64
+        ensures result <= 4096
+    {
+        transition n <= 4096 { true -> (n), false -> (4096) }
+    }
+
+    machine pack_le_u64(buf: @[u8; 4096], off: u64, limit: u64) -> u64 {
+        pack_loop(buf, off, limit, 0, 0)
+        machine pack_loop(buf: @[u8; 4096], off: u64, limit: u64, k: u64, acc: u64) -> u64
+            requires k <= 8
+            terminates by (k, 8u64) -> |nat|::Nat::BoundedDistance
+        {
+            transition k < 8 {
+                true -> pack_step(buf, off, limit, k, acc),
+                false -> (acc)
+            }
+        }
+        machine pack_step(buf: @[u8; 4096], off: u64, limit: u64, k: u64, acc: u64) -> u64
+            requires k < 8
+            terminates by (k, 8u64) -> |nat|::Nat::BoundedDistance
+        {
+            let idx: u64 = ((off as u64 + |numeric_policy|::Wrapping) + (k as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
+            transition idx < limit && idx < 4096 {
+                true -> do_pack(buf, off, limit, k, acc, idx),
+                false -> (acc)
+            }
+        }
+        machine do_pack(buf: @[u8; 4096], off: u64, limit: u64, k: u64, acc: u64, idx: u64) -> u64
+            requires k < 8 && idx < 4096
+            terminates by (k, 8u64) -> |nat|::Nat::BoundedDistance
+        {
+            let b: u64 = buf[idx] as u64;
+            let shift: u64 = k * 8;
+            let next_acc: u64 = ((acc as u64 + |numeric_policy|::Wrapping) | (((b as u64 + |numeric_policy|::Wrapping)) << shift)) as - |numeric_policy|::Wrapping;
+            transition { _ -> pack_loop(buf, off, limit, k + 1, next_acc) }
+        }
+    }
+
+    machine build_window_from_live_bytes(buf: @[u8; 4096], nbytes: u64) -> |element_window|::ElementWindow {
+        let lanes: u64 = (((nbytes as u64 + |numeric_policy|::Wrapping) + (7 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping) / 8;
+        let capped: u64 = clamp_512(lanes);
+        mutable win: |element_window|::ElementWindow = |element_window|::element_window_empty();
+        fill_lanes(buf, nbytes, @mutable win, 0, capped);
+        win
+
+        machine clamp_512(n: u64) -> u64 ensures result <= 512 {
+            transition n <= 512 { true -> (n), false -> (512) }
+        }
+
+        machine fill_lanes(buf: @[u8; 4096], nbytes: u64, win: @mutable |element_window|::ElementWindow, i: u64, count: u64)
+            requires i <= count && count <= 512
+            terminates by (i, count) -> |nat|::Nat::BoundedDistance
+        {
+            transition i < count {
+                true -> fill_one(buf, nbytes, win, i, count),
+                false -> done_fill()
+            }
+        }
+
+        machine fill_one(buf: @[u8; 4096], nbytes: u64, win: @mutable |element_window|::ElementWindow, i: u64, count: u64)
+            requires i < count && count <= 512
+            terminates by (i, count) -> |nat|::Nat::BoundedDistance
+        {
+            let word: u64 = pack_le_u64(buf, i * 8, nbytes);
+            _ = |element_window|::element_window_push_element(win, word);
+            transition { _ -> fill_lanes(buf, nbytes, win, i + 1, count) }
+        }
+
+        machine done_fill() {}
+    }
+
+    machine collect_one_live_region(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        position: u64
+    )
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    {
+        let region: |snapshot_region|::SnapshotRegion = |snapshot|::snapshot_get_region(
+            |engine_privileged_state|::engine_privileged_state_borrow_snapshot(engine_privileged_state), position);
+        |snapshot|::snapshot_clear_region_tombstones(
+            |engine_privileged_state|::engine_privileged_state_borrow_snapshot_mut(engine_privileged_state), position);
+        let region_base: u64 = |snapshot_region|::snapshot_region_get_base_address(@region);
+        let region_size: u64 = |snapshot_region|::snapshot_region_get_region_size(@region);
+        let read_len: u64 = clamp_4k(region_size);
+        transition read_len == 0 {
+            true -> tombstone_empty(engine_privileged_state, position, region_base),
+            false -> try_live_read(engine_privileged_state, position, region, region_base, region_size, read_len)
+        }
+
+        machine tombstone_empty(
+            engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+            position: u64,
+            region_base: u64
+        ) {
+            _ = |snapshot|::snapshot_push_region_tombstone(
+                |engine_privileged_state|::engine_privileged_state_borrow_snapshot_mut(engine_privileged_state), position, region_base);
+        }
+
+        machine try_live_read(
+            engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+            position: u64,
+            region: |snapshot_region|::SnapshotRegion,
+            region_base: u64,
+            region_size: u64,
+            read_len: u64
+        )
+            requires read_len <= 4096
+            reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        {
+            let opened: |opened_process_info|::OpenedProcessInfo =
+                |engine_privileged_state|::engine_privileged_state_get_opened_process(engine_privileged_state);
+            mutable raw_buf: [u8; 4096];
+            let got: u64 = do_live_read(engine_privileged_state, @opened, region_base, @mutable raw_buf[0..read_len]);
+            transition got > 0 {
+                true -> store_live_win(engine_privileged_state, position, raw_buf, got),
+                false -> tombstone_failed(engine_privileged_state, position, region, region_base, region_size)
+            }
+        }
+
+        machine store_live_win(
+            engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+            position: u64,
+            raw_buf: [u8; 4096],
+            got: u64
+        ) {
+            let win: |element_window|::ElementWindow = build_window_from_live_bytes(@raw_buf, got);
+            |snapshot|::snapshot_collect_region_values(
+                |engine_privileged_state|::engine_privileged_state_borrow_snapshot_mut(engine_privileged_state), position, win);
+        }
+
+        machine tombstone_failed(
+            engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+            position: u64,
+            region: |snapshot_region|::SnapshotRegion,
+            region_base: u64,
+            region_size: u64
+        ) {
+            _ = |snapshot|::snapshot_push_region_tombstone(
+                |engine_privileged_state|::engine_privileged_state_borrow_snapshot_mut(engine_privileged_state), position, region_base);
+            let baseline: |element_window|::ElementWindow = snapshot_value_collector_baseline_window(@region, region_size);
+            |snapshot|::snapshot_collect_region_values(
+                |engine_privileged_state|::engine_privileged_state_borrow_snapshot_mut(engine_privileged_state), position, baseline);
+        }
+    }
+
+    machine done_live() {}
 }
 
 // The collector core over an explicit (source, snapshot) pair — the
