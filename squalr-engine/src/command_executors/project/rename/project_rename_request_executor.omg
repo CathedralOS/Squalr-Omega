@@ -1,0 +1,257 @@
+use {omega}/language/core/authority/filesystem_authority.omg;
+use {squalr_engine_api}/src/commands/project/rename/project_rename_request.omg;
+use {squalr_engine_api}/src/commands/project/rename/project_rename_response.omg;
+use {squalr_engine_api}/src/structures/processes/process_icon.omg;
+use {squalr_engine_api}/src/structures/projects/project.omg;
+use {squalr_engine_api}/src/structures/projects/project_info.omg;
+use {squalr_engine_api}/src/structures/projects/project_manifest.omg;
+use {squalr_engine_projects}/src/project/serialization/project_info_serialization.omg;
+use {squalr_engine_projects}/src/project/serialization/project_serialization.omg;
+use {squalr_engine_projects}/src/project/serialization/serializable_project_file.omg;
+use {squalr_engine_session}/src/engine_unprivileged_state.omg;
+use {squalr_engine_session}/src/projects/project_manager.omg;
+use src/command_executors/project/project_path_utils.omg;
+
+// Port of command_executors/project/rename/project_rename_request_executor.rs —
+// migrates a project directory to its new sibling path, reloads the opened
+// project if it was renamed, and notifies ProjectDeleted + ProjectCreated
+// (+ ProjectItemsChanged).
+public data ProjectRenameRequestExecutor {}
+
+public machine project_rename_request_executor_execute(
+    engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+    request: @|project_rename_request|::ProjectRenameRequest
+) -> |project_rename_response|::ProjectRenameResponse
+reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+terminates?
+{
+    let old_dir: @[u8] = |project_rename_request|::project_rename_request_get_project_directory_path(request);
+    let new_name: @[u8] = |project_rename_request|::project_rename_request_get_new_project_name(request);
+    let parent_len: u64 = |project_path_utils|::path_parent_len(old_dir);
+    transition old_dir.length > 0 && new_name.length > 0 && parent_len > 0 && parent_len <= old_dir.length {
+        true -> build_new_path(engine_unprivileged_state, old_dir, parent_len, new_name),
+        false -> fail()
+    }
+
+    machine fail() -> |project_rename_response|::ProjectRenameResponse {
+        |project_rename_response|::project_rename_response_new()
+    }
+
+    machine build_new_path(
+        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+        old_dir: @[u8],
+        parent_len: u64,
+        new_name: @[u8]
+    ) -> |project_rename_response|::ProjectRenameResponse
+        requires parent_len <= old_dir.length
+        terminates?
+    {
+        mutable new_dir_buf: [u8; 512];
+        let new_dir_len: u64 = |project_serialization|::append_path_component(
+            @old_dir[0..parent_len],
+            new_name,
+            @mutable new_dir_buf
+        );
+        transition new_dir_len > 0 && new_dir_len <= 512 {
+            true -> do_rename(engine_unprivileged_state, old_dir, @new_dir_buf, new_dir_len),
+            false -> fail()
+        }
+    }
+
+    machine is_opened_matching(
+        engine_unprivileged_state: @|engine_unprivileged_state|::EngineUnprivilegedState,
+        old_dir: @[u8]
+    ) -> bool {
+        let pm: @|project_manager|::ProjectManager =
+            |engine_unprivileged_state|::engine_unprivileged_state_get_project_manager(engine_unprivileged_state);
+        transition |project_manager|::project_manager_get_has_opened_project(pm) {
+            true -> check_opened_dir(|project_manager|::project_manager_get_opened_project(pm), old_dir),
+            false -> (false)
+        }
+    }
+
+    machine check_opened_dir(opened: @|project|::Project, old_dir: @[u8]) -> bool {
+        let file_path: @[u8] = |project_info|::project_info_get_project_file_path(|project|::project_get_project_info(opened));
+        let p_len: u64 = |project_path_utils|::path_parent_len(file_path);
+        transition p_len <= file_path.length {
+            true -> cmp_parent(file_path, p_len, old_dir),
+            false -> (false)
+        }
+    }
+
+    machine cmp_parent(file_path: @[u8], p_len: u64, old_dir: @[u8]) -> bool
+        requires p_len <= file_path.length
+    {
+        (|project_path_utils|::paths_equal(@file_path[0..p_len], old_dir))
+    }
+
+    machine load_info_or_fallback(dir_slice: @[u8]) -> |project_info|::ProjectInfo {
+        let loaded: |project_info_serialization|::ProjectInfoLoad =
+            |project_info_serialization|::project_info_load_from_path_plain(dir_slice);
+        transition loaded {
+            |project_info_serialization|::ProjectInfoLoad::Loaded { project_info } -> (project_info),
+            _ -> fallback_info(dir_slice)
+        }
+    }
+
+    machine fallback_info(dir_slice: @[u8]) -> |project_info|::ProjectInfo {
+        mutable file_buf: [u8; 512];
+        let file_len: u64 = |project_serialization|::resolve_project_info_file_path(dir_slice, @mutable file_buf);
+        transition file_len <= 512 {
+            true -> build_fallback(@file_buf, file_len),
+            false -> (|project_info|::project_info_default())
+        }
+    }
+
+    machine build_fallback(file_buf: @[u8; 512], file_len: u64) -> |project_info|::ProjectInfo
+        requires file_len <= 512
+    {
+        let empty_icon: |process_icon|::ProcessIcon = |process_icon|::process_icon_default();
+        mutable info: |project_info|::ProjectInfo = |project_info|::project_info_new(
+            @file_buf[0..file_len],
+            @empty_icon,
+            |project_manifest|::project_manifest_default()
+        );
+        |project_info|::project_info_clear_project_icon_rgba(@mutable info);
+        (info)
+    }
+
+    machine do_rename(
+        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+        old_dir: @[u8],
+        new_dir_buf: @[u8; 512],
+        new_dir_len: u64
+    ) -> |project_rename_response|::ProjectRenameResponse
+        requires new_dir_len <= 512
+        terminates?
+    {
+        let new_dir: @[u8] = @new_dir_buf[0..new_dir_len];
+        transition |project_path_utils|::paths_equal(old_dir, new_dir) {
+            true -> fail(),
+            false -> migrate_dir(engine_unprivileged_state, old_dir, new_dir)
+        }
+    }
+
+    machine migrate_dir(
+        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+        old_dir: @[u8],
+        new_dir: @[u8]
+    ) -> |project_rename_response|::ProjectRenameResponse
+        terminates?
+    {
+        let renaming_opened: bool = is_opened_matching(engine_unprivileged_state, old_dir);
+        let prev_info: |project_info|::ProjectInfo = load_info_or_fallback(old_dir);
+        let loaded: |project_serialization|::ProjectLoad = |project_serialization|::project_load_from_path_plain(old_dir);
+        transition loaded {
+            |project_serialization|::ProjectLoad::Loaded { project } ->
+                write_new_and_remove_old(engine_unprivileged_state, renaming_opened, @prev_info, project, old_dir, new_dir),
+            _ -> fail()
+        }
+    }
+
+    machine write_new_and_remove_old(
+        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+        renaming_opened: bool,
+        prev_info: @|project_info|::ProjectInfo,
+        loaded_project: |project|::Project,
+        old_dir: @[u8],
+        new_dir: @[u8]
+    ) -> |project_rename_response|::ProjectRenameResponse
+        terminates?
+    {
+        mutable proj: |project|::Project = loaded_project;
+        let made_dir: bool = |project_serialization|::create_dir_all(new_dir);
+        mutable items_dir: [u8; 512];
+        let items_len: u64 = |project_serialization|::resolve_project_root_directory_path(new_dir, @mutable items_dir);
+        transition made_dir && items_len > 0 && items_len <= 512 {
+            true -> persist_new(engine_unprivileged_state, renaming_opened, prev_info, @mutable proj, old_dir, new_dir, @items_dir, items_len),
+            false -> fail()
+        }
+    }
+
+    machine persist_new(
+        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+        renaming_opened: bool,
+        prev_info: @|project_info|::ProjectInfo,
+        proj: @mutable |project|::Project,
+        old_dir: @[u8],
+        new_dir: @[u8],
+        items_dir: @[u8; 512],
+        items_len: u64
+    ) -> |project_rename_response|::ProjectRenameResponse
+        requires items_len <= 512
+        terminates?
+    {
+        _ = |project_serialization|::create_dir_all(@items_dir[0..items_len]);
+        let saved: |serializable_project_file|::ProjectFileSave =
+            |project_serialization|::project_save_to_path_plain(proj, new_dir, true);
+        transition saved {
+            |serializable_project_file|::ProjectFileSave::Stored -> {
+                _ = |project_path_utils|::posix_remove_dir_all(old_dir);
+                after_rename(engine_unprivileged_state, renaming_opened, prev_info, new_dir)
+            },
+            _ -> fail()
+        }
+    }
+
+    machine after_rename(
+        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+        renaming_opened: bool,
+        prev_info: @|project_info|::ProjectInfo,
+        new_dir: @[u8]
+    ) -> |project_rename_response|::ProjectRenameResponse
+        terminates?
+    {
+        maybe_reload_opened(engine_unprivileged_state, renaming_opened, new_dir);
+        let new_info: |project_info|::ProjectInfo = load_info_or_fallback(new_dir);
+        |engine_unprivileged_state|::engine_unprivileged_state_notify_project_deleted(engine_unprivileged_state, prev_info);
+        |engine_unprivileged_state|::engine_unprivileged_state_notify_project_created(engine_unprivileged_state, @new_info);
+        maybe_watch_opened(engine_unprivileged_state, renaming_opened, new_dir);
+        mutable res: |project_rename_response|::ProjectRenameResponse = |project_rename_response|::project_rename_response_new();
+        |project_rename_response|::project_rename_response_set_success(@mutable res, true);
+        |project_rename_response|::project_rename_response_set_new_project_path(@mutable res, new_dir);
+        (res)
+    }
+
+    machine maybe_reload_opened(
+        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+        renaming_opened: bool,
+        new_dir: @[u8]
+    )
+        terminates?
+    {
+        transition renaming_opened {
+            true -> reload_opened(engine_unprivileged_state, new_dir),
+            false -> {}
+        }
+    }
+
+    machine maybe_watch_opened(
+        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+        renaming_opened: bool,
+        new_dir: @[u8]
+    ) {
+        transition renaming_opened {
+            true -> {
+                |engine_unprivileged_state|::engine_unprivileged_state_watch_opened_project(engine_unprivileged_state, new_dir, true);
+                |engine_unprivileged_state|::engine_unprivileged_state_notify_project_items_changed(engine_unprivileged_state);
+            },
+            false -> {}
+        }
+    }
+
+    machine reload_opened(
+        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+        new_dir: @[u8]
+    )
+        terminates?
+    {
+        let pm: @mutable |project_manager|::ProjectManager =
+            |engine_unprivileged_state|::engine_unprivileged_state_borrow_project_manager_mut(engine_unprivileged_state);
+        let loaded: |project_serialization|::ProjectLoad = |project_serialization|::project_load_from_path_plain(new_dir);
+        transition loaded {
+            |project_serialization|::ProjectLoad::Loaded { project } -> |project_manager|::project_manager_set_opened_project(pm, @project),
+            _ -> |project_manager|::project_manager_clear_opened_project(pm)
+        }
+    }
+}
