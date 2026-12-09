@@ -1,8 +1,10 @@
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
 use {omega}/language/core/math/nat.omg;
 use {omega}/language/core/numeric/numeric_policy.omg;
 use {squalr_engine_api}/src/structures/data_types/floating_point_tolerance.omg;
 use {squalr_engine_api}/src/structures/memory/memory_alignment.omg;
 use {squalr_engine_api}/src/structures/scanning/comparisons/scan_compare_type.omg;
+use {squalr_engine_api}/src/structures/scanning/comparisons/scan_compare_type_immediate.omg;
 use {squalr_engine_api}/src/structures/scanning/comparisons/scan_function_scalar.omg;
 use {squalr_engine_api}/src/structures/scanning/filters/snapshot_region_filter.omg;
 use {squalr_engine_api}/src/structures/scanning/plans/element_scan/snapshot_filter_element_scan_plan.omg;
@@ -297,5 +299,311 @@ satisfies |snapshot_scanner|::Scanner<ScalarIterativeScan>::get_scanner_name_byt
     requires 0 <= position && position < 16
     {
         "Scalar Iterative"[position]
+    }
+}
+
+// 1:1 raw-byte pull driver matching upstream `ScannerScalarIterative::scan_region`
+// over `&[u8]`. Specializes the common `Immediate::Equal` aligned-element scans
+// outside the loop (using `load_u32_le` / `load_u64_le` and skipping encoder
+// finalization when no run is open) and falls back to `scan_compare_type_compare_typed`
+// for all other compare types and alignments.
+public machine scalar_iterative_scan_bytes_next(
+    this: @mutable ScalarIterativeScan,
+    current_values: @[u8],
+    previous_values: @[u8]
+) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion {
+    transition this.finalized_tail {
+        true -> (|snapshot_region_filter_run_length_encoder|::EmittedRegion::Empty),
+        false -> dispatch(this, current_values, previous_values)
+    }
+
+    machine dispatch(
+        this: @mutable ScalarIterativeScan,
+        current_values: @[u8],
+        previous_values: @[u8]
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion {
+        transition this.has_scan_function
+            && !this.is_floating_point
+            && this.element_size_in_bytes == 4
+            && this.stride_bytes == 4
+            && this.length_padding == 0
+        {
+            true -> check_u32_eq(this, current_values, previous_values),
+            false -> general_entry(this, current_values, previous_values)
+        }
+    }
+
+    machine check_u32_eq(
+        this: @mutable ScalarIterativeScan,
+        current_values: @[u8],
+        previous_values: @[u8]
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion {
+        transition this.scan_function {
+            |scan_function_scalar|::ScanFunctionScalar::Immediate -> check_u32_imm(this, current_values, previous_values),
+            _ -> general_entry(this, current_values, previous_values)
+        }
+    }
+
+    machine check_u32_imm(
+        this: @mutable ScalarIterativeScan,
+        current_values: @[u8],
+        previous_values: @[u8]
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion {
+        transition this.compare_type {
+            |scan_compare_type|::ScanCompareType::Immediate { compare_type } -> check_u32_equal_arm(this, current_values, previous_values, compare_type),
+            _ -> general_entry(this, current_values, previous_values)
+        }
+    }
+
+    machine check_u32_equal_arm(
+        this: @mutable ScalarIterativeScan,
+        current_values: @[u8],
+        previous_values: @[u8],
+        compare_type: |scan_compare_type_immediate|::ScanCompareTypeImmediate
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion {
+        transition compare_type {
+            |scan_compare_type_immediate|::ScanCompareTypeImmediate::Equal -> u32_eq_start(this, current_values),
+            _ -> general_entry(this, current_values, previous_values)
+        }
+    }
+
+    machine u32_eq_start(
+        this: @mutable ScalarIterativeScan,
+        current_values: @[u8]
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion {
+        let max_by_buf: u64 = current_values.length / 4;
+        let limit_elems: u64 = match this.element_count < max_by_buf {
+            true -> this.element_count,
+            false -> max_by_buf
+        };
+        let end_bytes: u64 = ((limit_elems as u64 + |numeric_policy|::Saturating) * (4 as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
+        let start_idx: u64 = this.index;
+        let start_bytes: u64 = ((start_idx as u64 + |numeric_policy|::Saturating) * (4 as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
+        let target: u32 = (this.operand_value & 4294967295) as u32;
+        transition end_bytes <= current_values.length && start_bytes <= end_bytes {
+            true -> u32_eq_loop(this, current_values, start_bytes, end_bytes, target),
+            false -> finish_tail(this)
+        }
+    }
+
+    machine u32_eq_loop(
+        this: @mutable ScalarIterativeScan,
+        current_values: @[u8],
+        byte_off: u64,
+        end_bytes: u64,
+        target: u32
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
+        requires end_bytes <= current_values.length
+        terminates by (byte_off, end_bytes) -> |nat|::Nat::BoundedDistance
+    {
+        transition end_bytes >= 4 && byte_off <= end_bytes - 4 {
+            true -> u32_eq_step(this, current_values, byte_off, end_bytes, target),
+            false -> {
+                this.index = byte_off / 4;
+                transition { _ -> finish_tail(this) }
+            }
+        }
+    }
+
+    machine u32_eq_step(
+        this: @mutable ScalarIterativeScan,
+        current_values: @[u8],
+        byte_off: u64,
+        end_bytes: u64,
+        target: u32
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
+        requires end_bytes <= current_values.length && end_bytes >= 4 && byte_off <= end_bytes - 4
+        terminates by (byte_off, end_bytes) -> |nat|::Nat::BoundedDistance
+    {
+        let value: u32 = |byte_obs|::load_u32_le(current_values, byte_off);
+        transition value == target {
+            true -> {
+                this.encoder.run_length = ((this.encoder.run_length as u64 + |numeric_policy|::Saturating) + (4 as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
+                this.encoder.is_encoding = true;
+                transition { _ -> u32_eq_loop(this, current_values, byte_off + 4, end_bytes, target) }
+            },
+            false -> u32_eq_miss(this, current_values, byte_off, end_bytes, target)
+        }
+    }
+
+    machine u32_eq_miss(
+        this: @mutable ScalarIterativeScan,
+        current_values: @[u8],
+        byte_off: u64,
+        end_bytes: u64,
+        target: u32
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
+        requires end_bytes <= current_values.length && end_bytes >= 4 && byte_off <= end_bytes - 4
+        terminates by (byte_off, end_bytes) -> |nat|::Nat::BoundedDistance
+    {
+        transition this.encoder.is_encoding {
+            true -> {
+                let emitted: |snapshot_region_filter_run_length_encoder|::EmittedRegion =
+                    |snapshot_region_filter_run_length_encoder|::snapshot_region_filter_run_length_encoder_finalize_current_encode(@mutable this.encoder, 4);
+                this.index = (byte_off + 4) / 4;
+                let has_region: bool = |snapshot_region_filter_run_length_encoder|::emitted_region_is_region(@emitted);
+                transition has_region {
+                    true -> (emitted),
+                    false -> u32_eq_loop(this, current_values, byte_off + 4, end_bytes, target)
+                }
+            },
+            false -> {
+                this.encoder.run_length_current_address =
+                    ((this.encoder.run_length_current_address as u64 + |numeric_policy|::Saturating) + (4 as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
+                transition { _ -> u32_eq_loop(this, current_values, byte_off + 4, end_bytes, target) }
+            }
+        }
+    }
+
+    machine general_entry(
+        this: @mutable ScalarIterativeScan,
+        current_values: @[u8],
+        previous_values: @[u8]
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion {
+        let start_idx: u64 = this.index;
+        let elem_count: u64 = this.element_count;
+        general_loop(this, current_values, previous_values, start_idx, elem_count)
+    }
+
+    machine general_loop(
+        this: @mutable ScalarIterativeScan,
+        current_values: @[u8],
+        previous_values: @[u8],
+        index: u64,
+        element_count: u64
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
+        terminates by (index, element_count) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < element_count {
+            true -> general_step(this, current_values, previous_values, index, element_count),
+            false -> finish_tail(this)
+        }
+    }
+
+    machine general_step(
+        this: @mutable ScalarIterativeScan,
+        current_values: @[u8],
+        previous_values: @[u8],
+        index: u64,
+        element_count: u64
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
+        requires index < element_count
+        terminates by (index, element_count) -> |nat|::Nat::BoundedDistance
+    {
+        let byte_off: u64 = ((index as u64 + |numeric_policy|::Wrapping) * (this.stride_bytes as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
+        let width: u64 = this.element_size_in_bytes;
+        transition byte_off < current_values.length && current_values.length - byte_off >= width {
+            true -> general_eval(this, current_values, previous_values, index, element_count, byte_off, width),
+            false -> finish_tail(this)
+        }
+    }
+
+    machine general_eval(
+        this: @mutable ScalarIterativeScan,
+        current_values: @[u8],
+        previous_values: @[u8],
+        index: u64,
+        element_count: u64,
+        byte_off: u64,
+        width: u64
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
+        requires index < element_count && byte_off < current_values.length && current_values.length - byte_off >= width
+        terminates by (index, element_count) -> |nat|::Nat::BoundedDistance
+    {
+        let cur_val: u64 = read_le_word(current_values, byte_off, width);
+        let prev_val: u64 = match byte_off < previous_values.length && previous_values.length - byte_off >= width {
+            true -> read_le_word(previous_values, byte_off, width),
+            false -> 0
+        };
+        let matched: bool = match this.has_scan_function {
+            true -> |scan_compare_type|::scan_compare_type_compare_typed(
+                @this.compare_type,
+                cur_val,
+                prev_val,
+                this.operand_value,
+                this.is_signed,
+                this.is_floating_point,
+                this.floating_point_tolerance,
+                width
+            ),
+            false -> false
+        };
+        this.index = index + 1;
+        transition matched {
+            true -> {
+                |snapshot_region_filter_run_length_encoder|::snapshot_region_filter_run_length_encoder_encode_range(@mutable this.encoder, this.stride_bytes);
+                transition { _ -> general_loop(this, current_values, previous_values, index + 1, element_count) }
+            },
+            false -> {
+                let emitted: |snapshot_region_filter_run_length_encoder|::EmittedRegion =
+                    |snapshot_region_filter_run_length_encoder|::snapshot_region_filter_run_length_encoder_finalize_current_encode_with_padding(@mutable this.encoder, this.stride_bytes, this.length_padding);
+                let has_region: bool = |snapshot_region_filter_run_length_encoder|::emitted_region_is_region(@emitted);
+                transition has_region {
+                    true -> (emitted),
+                    false -> general_loop(this, current_values, previous_values, index + 1, element_count)
+                }
+            }
+        }
+    }
+
+    machine read_le_word(bytes: @[u8], offset: u64, width: u64) -> u64 {
+        transition width {
+            1 -> read_u8(bytes, offset),
+            2 -> read_u16(bytes, offset),
+            4 -> read_u32(bytes, offset),
+            8 -> read_u64(bytes, offset),
+            _ -> (0)
+        }
+    }
+
+    machine read_u8(bytes: @[u8], offset: u64) -> u64 {
+        transition offset < bytes.length {
+            true -> at(bytes, offset),
+            false -> (0)
+        }
+        machine at(bytes: @[u8], offset: u64) -> u64 requires offset < bytes.length {
+            (bytes[offset]) as u64
+        }
+    }
+
+    machine read_u16(bytes: @[u8], offset: u64) -> u64 {
+        transition bytes.length >= 2 && offset <= bytes.length - 2 {
+            true -> at(bytes, offset),
+            false -> (0)
+        }
+        machine at(bytes: @[u8], offset: u64) -> u64 requires bytes.length >= 2 && offset <= bytes.length - 2 {
+            ((bytes[offset]) as u64) | (((bytes[offset + 1]) as u64) << 8)
+        }
+    }
+
+    machine read_u32(bytes: @[u8], offset: u64) -> u64 {
+        transition bytes.length >= 4 && offset <= bytes.length - 4 {
+            true -> at(bytes, offset),
+            false -> (0)
+        }
+        machine at(bytes: @[u8], offset: u64) -> u64 requires bytes.length >= 4 && offset <= bytes.length - 4 {
+            (|byte_obs|::load_u32_le(bytes, offset)) as u64
+        }
+    }
+
+    machine read_u64(bytes: @[u8], offset: u64) -> u64 {
+        transition bytes.length >= 8 && offset <= bytes.length - 8 {
+            true -> at(bytes, offset),
+            false -> (0)
+        }
+        machine at(bytes: @[u8], offset: u64) -> u64 requires bytes.length >= 8 && offset <= bytes.length - 8 {
+            |byte_obs|::load_u64_le(bytes, offset)
+        }
+    }
+
+    machine finish_tail(this: @mutable ScalarIterativeScan) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion {
+        this.finalized_tail = true;
+        let emitted: |snapshot_region_filter_run_length_encoder|::EmittedRegion =
+            |snapshot_region_filter_run_length_encoder|::snapshot_region_filter_run_length_encoder_finalize_current_encode_with_padding(@mutable this.encoder, this.stride_bytes, this.length_padding);
+        let has_region: bool = |snapshot_region_filter_run_length_encoder|::emitted_region_is_region(@emitted);
+        transition has_region {
+            true -> (emitted),
+            false -> (|snapshot_region_filter_run_length_encoder|::EmittedRegion::Empty)
+        }
     }
 }
