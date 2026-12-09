@@ -1,0 +1,311 @@
+use {omega}/language/core/math/nat.omg;
+use {squalr_engine_api}/src/structures/projects/project_symbol_module.omg;
+use {squalr_engine_api}/src/structures/projects/project_symbol_module_field.omg;
+use src/formats/binary_reader.omg;
+
+// Port of plugins/squalr-plugin-binary-symbols/src/formats/macho/populate_macho_symbols_action.rs:
+// Parses Mach-O 32/64 (LE & BE) and Universal Fat headers, walks load commands
+// (LC_SEGMENT, LC_SEGMENT_64, LC_SYMTAB, LC_DYSYMTAB, LC_UUID, LC_MAIN,
+// LC_BUILD_VERSION, LC_DYLD_INFO / LC_DYLD_INFO_ONLY, LC_SOURCE_VERSION), and
+// populates ProjectSymbolModuleField entries with upstream mac.macho.* layout IDs.
+
+public machine macho_header32_layout_id() -> @[u8] { "mac.macho.mach_header" }
+public machine macho_header64_layout_id() -> @[u8] { "mac.macho.mach_header_64" }
+public machine macho_segment32_layout_id() -> @[u8] { "mac.macho.segment_command" }
+public machine macho_segment64_layout_id() -> @[u8] { "mac.macho.segment_command_64" }
+public machine macho_symtab_layout_id() -> @[u8] { "mac.macho.symtab_command" }
+public machine macho_dysymtab_layout_id() -> @[u8] { "mac.macho.dysymtab_command" }
+public machine macho_uuid_layout_id() -> @[u8] { "mac.macho.uuid_command" }
+public machine macho_entry_point_layout_id() -> @[u8] { "mac.macho.entry_point_command" }
+public machine macho_build_version_layout_id() -> @[u8] { "mac.macho.build_version_command" }
+public machine macho_source_version_layout_id() -> @[u8] { "mac.macho.source_version_command" }
+public machine macho_dyld_info_layout_id() -> @[u8] { "mac.macho.dyld_info_command" }
+
+public data MachOHeaderInfo [copy] {
+    valid: bool;
+    is_64: bool;
+    is_fat: bool;
+    byte_order: |binary_reader|::ByteOrder;
+    header_offset: u64;
+    header_size: u64;
+    cputype: u32;
+    filetype: u32;
+    ncmds: u32;
+    sizeofcmds: u32;
+}
+
+public data MachOLoadCommandInfo [copy] {
+    valid: bool;
+    offset: u64;
+    cmd: u32;
+    cmdsize: u32;
+}
+
+public data MachOPopulateResult [copy] {
+    ok: bool;
+    fields_added: u64;
+}
+
+public machine macho_header_invalid() -> MachOHeaderInfo {
+    MachOHeaderInfo {
+        valid: false,
+        is_64: false,
+        is_fat: false,
+        byte_order: |binary_reader|::ByteOrder::LittleEndian,
+        header_offset: 0,
+        header_size: 0,
+        cputype: 0,
+        filetype: 0,
+        ncmds: 0,
+        sizeofcmds: 0,
+    }
+}
+
+public machine parse_macho_header_at(image: @[u8], off: u64) -> MachOHeaderInfo {
+    transition image.length >= 4 && off <= image.length - 4 {
+        true -> check_magic(image, off),
+        false -> (macho_header_invalid())
+    }
+
+    machine check_magic(image: @[u8], off: u64) -> MachOHeaderInfo
+        requires image.length >= 4 && off <= image.length - 4
+    {
+        let raw_be: u32 = |binary_reader|::read_u32_be(image, off);
+        transition raw_be {
+            0xFEEDFACEu32 -> parse_thin(image, off, false, |binary_reader|::ByteOrder::BigEndian),
+            0xCEFAEDFEu32 -> parse_thin(image, off, false, |binary_reader|::ByteOrder::LittleEndian),
+            0xFEEDFACFu32 -> parse_thin(image, off, true, |binary_reader|::ByteOrder::BigEndian),
+            0xCFFAEDFEu32 -> parse_thin(image, off, true, |binary_reader|::ByteOrder::LittleEndian),
+            0xCAFEBABEu32 -> parse_fat(image, off, false, |binary_reader|::ByteOrder::BigEndian),
+            0xBEBAFECAu32 -> parse_fat(image, off, false, |binary_reader|::ByteOrder::LittleEndian),
+            0xCAFEBABFu32 -> parse_fat(image, off, true, |binary_reader|::ByteOrder::BigEndian),
+            0xBFBAFECAu32 -> parse_fat(image, off, true, |binary_reader|::ByteOrder::LittleEndian),
+            _ -> (macho_header_invalid())
+        }
+    }
+
+    machine parse_thin(image: @[u8], off: u64, is_64: bool, order: |binary_reader|::ByteOrder) -> MachOHeaderInfo {
+        let need: u64 = hdr_size(is_64);
+        transition image.length >= 28 && off <= image.length - 28 && image.length >= need && off <= image.length - need {
+            true -> read_thin(image, off, is_64, need, order),
+            false -> (macho_header_invalid())
+        }
+        machine hdr_size(is_64: bool) -> u64 { transition is_64 { true -> 32, false -> 28 } }
+        machine read_thin(image: @[u8], off: u64, is_64: bool, need: u64, order: |binary_reader|::ByteOrder) -> MachOHeaderInfo
+            requires image.length >= 28 && off <= image.length - 28
+        {
+            MachOHeaderInfo {
+                valid: true,
+                is_64: is_64,
+                is_fat: false,
+                byte_order: order,
+                header_offset: off,
+                header_size: need,
+                cputype: |binary_reader|::read_u32(image, off + 4, order),
+                filetype: |binary_reader|::read_u32(image, off + 12, order),
+                ncmds: |binary_reader|::read_u32(image, off + 16, order),
+                sizeofcmds: |binary_reader|::read_u32(image, off + 20, order),
+            }
+        }
+    }
+
+    machine parse_fat(image: @[u8], off: u64, is_fat64: bool, order: |binary_reader|::ByteOrder) -> MachOHeaderInfo {
+        let entry_need: u64 = fat_need(is_fat64);
+        transition image.length >= 28 && off <= image.length - 28 && image.length >= entry_need && off <= image.length - entry_need {
+            true -> read_first_slice(image, off, is_fat64, order),
+            false -> (macho_header_invalid())
+        }
+        machine fat_need(is_fat64: bool) -> u64 { transition is_fat64 { true -> 40, false -> 28 } }
+        machine read_first_slice(image: @[u8], off: u64, is_fat64: bool, order: |binary_reader|::ByteOrder) -> MachOHeaderInfo
+            requires image.length >= 28 && off <= image.length - 28
+        {
+            let nfat: u32 = |binary_reader|::read_u32(image, off + 4, order);
+            transition nfat > 0 {
+                true -> extract_slice(image, off, is_fat64, order),
+                false -> (macho_header_invalid())
+            }
+        }
+        machine extract_slice(image: @[u8], off: u64, is_fat64: bool, order: |binary_reader|::ByteOrder) -> MachOHeaderInfo
+            requires image.length >= 28 && off <= image.length - 28
+        {
+            let slice_off: u64 = read_slice_off(image, off, is_fat64, order);
+            MachOHeaderInfo {
+                valid: true,
+                is_64: is_fat64,
+                is_fat: true,
+                byte_order: order,
+                header_offset: slice_off,
+                header_size: 8,
+                cputype: |binary_reader|::read_u32(image, off + 8, order),
+                filetype: 0,
+                ncmds: 0,
+                sizeofcmds: 0,
+            }
+        }
+        machine read_slice_off(image: @[u8], off: u64, is_fat64: bool, order: |binary_reader|::ByteOrder) -> u64
+            requires image.length >= 28 && off <= image.length - 28
+        {
+            transition is_fat64 {
+                true -> read_off64(image, off, order),
+                false -> (|binary_reader|::read_u32(image, off + 16, order) as u64)
+            }
+            machine read_off64(image: @[u8], off: u64, order: |binary_reader|::ByteOrder) -> u64 {
+                transition image.length >= 24 && off <= image.length - 24 {
+                    true -> |binary_reader|::read_u64(image, off + 16, order),
+                    false -> (0)
+                }
+            }
+        }
+    }
+}
+
+public machine parse_macho_header(image: @[u8]) -> MachOHeaderInfo {
+    let top: MachOHeaderInfo = parse_macho_header_at(image, 0);
+    transition top.valid && top.is_fat && top.header_offset > 0 {
+        true -> parse_macho_header_at(image, top.header_offset),
+        false -> (top)
+    }
+}
+
+public machine populate_macho_symbols_from_image(
+    image: @[u8],
+    symbol_module: @mutable |project_symbol_module|::ProjectSymbolModule
+) -> MachOPopulateResult {
+    let hdr: MachOHeaderInfo = parse_macho_header(image);
+    transition hdr.valid && !hdr.is_fat {
+        true -> populate(image, hdr, symbol_module),
+        false -> (MachOPopulateResult { ok: false, fields_added: 0 })
+    }
+
+    machine add_field(
+        symbol_module: @mutable |project_symbol_module|::ProjectSymbolModule,
+        name: @[u8],
+        offset: u64,
+        layout_id: @[u8]
+    ) -> u64
+        ensures result <= 1
+    {
+        let f: |project_symbol_module_field|::ProjectSymbolModuleField =
+            |project_symbol_module_field|::project_symbol_module_field_new(name, offset, layout_id);
+        let ok: bool = |project_symbol_module|::project_symbol_module_add_field(symbol_module, @f);
+        transition ok { true -> 1, false -> 0 }
+    }
+
+    machine pick_hdr_id(is_64: bool) -> @[u8] {
+        transition is_64 { true -> macho_header64_layout_id(), false -> macho_header32_layout_id() }
+    }
+
+    machine clamp32(n: u32) -> u64 ensures result <= 32 {
+        transition (n as u64) <= 32 { true -> (n as u64), false -> (32) }
+    }
+
+    machine populate(
+        image: @[u8],
+        hdr: MachOHeaderInfo,
+        symbol_module: @mutable |project_symbol_module|::ProjectSymbolModule
+    ) -> MachOPopulateResult {
+        let c0: u64 = add_field(symbol_module, "Mach-O Header", hdr.header_offset, pick_hdr_id(hdr.is_64));
+        let max_cmds: u64 = clamp32(hdr.ncmds);
+        transition hdr.header_offset <= image.length && hdr.header_size <= image.length - hdr.header_offset {
+            true -> run_cmds(image, hdr, symbol_module, |binary_reader|::safe_add_u64(hdr.header_offset, hdr.header_size), max_cmds, c0),
+            false -> (MachOPopulateResult { ok: true, fields_added: c0 })
+        }
+    }
+
+    machine run_cmds(
+        image: @[u8],
+        hdr: MachOHeaderInfo,
+        symbol_module: @mutable |project_symbol_module|::ProjectSymbolModule,
+        start_cmd: u64,
+        max_cmds: u64,
+        c0: u64
+    ) -> MachOPopulateResult
+        requires max_cmds <= 32 && c0 <= 1
+    {
+        let c1: u64 = walk_cmds(image, hdr.byte_order, symbol_module, start_cmd, 0, max_cmds, c0);
+        MachOPopulateResult { ok: true, fields_added: c1 }
+    }
+
+    machine walk_cmds(
+        image: @[u8],
+        order: |binary_reader|::ByteOrder,
+        symbol_module: @mutable |project_symbol_module|::ProjectSymbolModule,
+        off: u64,
+        idx: u64,
+        limit: u64,
+        added: u64
+    ) -> u64
+        requires idx <= limit && limit <= 32 && added <= 64
+        ensures result <= 64
+        terminates by (idx, limit) -> |nat|::Nat::BoundedDistance
+    {
+        transition idx < limit && image.length >= 8 && off <= image.length - 8 {
+            true -> step(image, order, symbol_module, off, idx, limit, added),
+            false -> (added)
+        }
+        machine step(
+            image: @[u8],
+            order: |binary_reader|::ByteOrder,
+            symbol_module: @mutable |project_symbol_module|::ProjectSymbolModule,
+            off: u64,
+            idx: u64,
+            limit: u64,
+            added: u64
+        ) -> u64
+            requires idx < limit && limit <= 32 && added <= 64 && image.length >= 8 && off <= image.length - 8
+            ensures result <= 64
+            terminates by (idx, limit) -> |nat|::Nat::BoundedDistance
+        {
+            let cmd: u32 = |binary_reader|::read_u32(image, off, order);
+            let cmdsize: u64 = |binary_reader|::read_u32(image, off + 4, order) as u64;
+            transition cmdsize >= 8 && image.length - off >= cmdsize {
+                true -> record_and_next(image, order, symbol_module, off, cmd, cmdsize, idx, limit, added),
+                false -> (added)
+            }
+        }
+        machine record_and_next(
+            image: @[u8],
+            order: |binary_reader|::ByteOrder,
+            symbol_module: @mutable |project_symbol_module|::ProjectSymbolModule,
+            off: u64,
+            cmd: u32,
+            cmdsize: u64,
+            idx: u64,
+            limit: u64,
+            added: u64
+        ) -> u64
+            requires idx < limit && limit <= 32 && added <= 64 && off <= image.length && image.length - off >= cmdsize
+            ensures result <= 64
+            terminates by (idx, limit) -> |nat|::Nat::BoundedDistance
+        {
+            let inc: u64 = classify_cmd(cmd, off, symbol_module);
+            let next_added: u64 = clamp_add64(added, inc);
+            transition { _ -> walk_cmds(image, order, symbol_module, |binary_reader|::safe_add_u64(off, cmdsize), idx + 1, limit, next_added) }
+        }
+        machine classify_cmd(
+            cmd: u32,
+            off: u64,
+            symbol_module: @mutable |project_symbol_module|::ProjectSymbolModule
+        ) -> u64 {
+            transition cmd {
+                0x1u32 -> add_field(symbol_module, "LC_SEGMENT", off, macho_segment32_layout_id()),
+                0x19u32 -> add_field(symbol_module, "LC_SEGMENT_64", off, macho_segment64_layout_id()),
+                0x2u32 -> add_field(symbol_module, "LC_SYMTAB", off, macho_symtab_layout_id()),
+                0xBu32 -> add_field(symbol_module, "LC_DYSYMTAB", off, macho_dysymtab_layout_id()),
+                0x1Bu32 -> add_field(symbol_module, "LC_UUID", off, macho_uuid_layout_id()),
+                0x80000028u32 -> add_field(symbol_module, "LC_MAIN", off, macho_entry_point_layout_id()),
+                0x32u32 -> add_field(symbol_module, "LC_BUILD_VERSION", off, macho_build_version_layout_id()),
+                0x2Au32 -> add_field(symbol_module, "LC_SOURCE_VERSION", off, macho_source_version_layout_id()),
+                0x22u32 -> add_field(symbol_module, "LC_DYLD_INFO", off, macho_dyld_info_layout_id()),
+                0x80000022u32 -> add_field(symbol_module, "LC_DYLD_INFO_ONLY", off, macho_dyld_info_layout_id()),
+                _ -> (0)
+            }
+        }
+        machine clamp_add64(a: u64, b: u64) -> u64
+            requires a <= 64
+            ensures result <= 64
+        {
+            transition b > 0 && a < 64 { true -> (a + 1), false -> (a) }
+        }
+    }
+}
