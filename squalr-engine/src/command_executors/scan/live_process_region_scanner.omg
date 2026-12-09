@@ -5,12 +5,20 @@ use {omega}/language/core/numeric/numeric_policy.omg;
 use {system}/strip_pool.omg as strip_pool;
 use {system}/virtual_memory.omg as vm;
 use {squalr_engine_api}/src/structures/data_types/data_type_ref.omg;
+use {squalr_engine_api}/src/structures/memory/memory_alignment.omg;
 use {squalr_engine_api}/src/structures/memory/normalized_region.omg;
 use {squalr_engine_api}/src/structures/processes/opened_process_info.omg;
+use {squalr_engine_api}/src/structures/results/snapshot_region_scan_results.omg;
+use {squalr_engine_api}/src/structures/scanning/comparisons/scan_compare_type.omg;
+use {squalr_engine_api}/src/structures/scanning/filters/snapshot_region_filter.omg;
 use {squalr_engine_api}/src/structures/scanning/filters/snapshot_region_filter_collection.omg;
+use {squalr_engine_api}/src/structures/scanning/plans/element_scan/element_scan_plan.omg;
 use {squalr_engine_api}/src/structures/scanning/plans/element_scan/snapshot_filter_element_scan_plan.omg;
+use {squalr_engine_api}/src/structures/snapshots/snapshot.omg;
+use {squalr_engine_api}/src/structures/snapshots/snapshot_region.omg;
 use {squalr_engine_scanning}/src/scanners/vector/virtual_memory_byte_buffer.omg;
 use {squalr_engine_scanning}/src/scanners/vector/worker_pool_coordinator.omg;
+use {squalr_engine_session}/src/engine_privileged_state.omg;
 use {squalr_engine_session}/src/os/engine_os_provider.omg;
 use {squalr_engine_targets}/src/target_providers.omg;
 
@@ -283,7 +291,7 @@ crashes? Abort
         let step_res: |target_providers|::MemoryBoundsStep =
             |engine_os_provider|::engine_os_providers_next_page_bounds_region(providers, @mutable region);
         transition |target_providers|::memory_bounds_step_is_region(@step_res) {
-            true -> blocks? scan_region_chunks(
+            true -> blocks? step_region(
                 chunk_buf,
                 out_buf,
                 pool,
@@ -295,19 +303,213 @@ crashes? Abort
                 collected,
                 |normalized_region|::normalized_region_get_base_address(@region),
                 |normalized_region|::normalized_region_get_region_size(@region),
-                LiveProcessScanSummary {
-                    regions_enumerated: wrap_add(summary.regions_enumerated, 1u64),
-                    chunks_read: summary.chunks_read,
-                    chunks_failed: summary.chunks_failed,
-                    bytes_read: summary.bytes_read,
-                    filters_merged: summary.filters_merged,
-                }
+                summary
             ),
             false -> close_and_return(providers, summary)
         }
     }
 
-    machine scan_region_chunks(
+    machine step_region(
+        chunk_buf: @mutable [u8],
+        out_buf: @mutable [u8],
+        pool: @mutable |strip_pool|::StripPool,
+        providers: @mutable |engine_os_provider|::EngineOsProviders,
+        opened_process: @|opened_process_info|::OpenedProcessInfo,
+        plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+        data_type_ref: @|data_type_ref|::DataTypeRef,
+        is_single_threaded_scan: bool,
+        collected: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        region_base: u64,
+        region_size: u64,
+        summary: LiveProcessScanSummary
+    ) -> LiveProcessScanSummary
+        requires chunk_buf.length > 0u64
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation + |core_wait|::WaitWake
+        blocks?
+        terminates?
+        crashes? Trap
+        crashes? Abort
+    {
+        let s: LiveProcessScanSummary = blocks? live_process_region_scanner_scan_range_with_buffers(
+            chunk_buf,
+            out_buf,
+            pool,
+            providers,
+            opened_process,
+            plan,
+            data_type_ref,
+            is_single_threaded_scan,
+            collected,
+            region_base,
+            region_size
+        );
+        let combined: LiveProcessScanSummary = summary_add(summary, s);
+        transition {
+            _ -> blocks? stream_regions(
+                chunk_buf,
+                out_buf,
+                pool,
+                providers,
+                opened_process,
+                plan,
+                data_type_ref,
+                is_single_threaded_scan,
+                collected,
+                LiveProcessScanSummary {
+                    regions_enumerated: wrap_add(combined.regions_enumerated, 1u64),
+                    chunks_read: combined.chunks_read,
+                    chunks_failed: combined.chunks_failed,
+                    bytes_read: combined.bytes_read,
+                    filters_merged: combined.filters_merged,
+                }
+            )
+        }
+    }
+
+    machine close_and_return(
+        providers: @mutable |engine_os_provider|::EngineOsProviders,
+        summary: LiveProcessScanSummary
+    ) -> LiveProcessScanSummary
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    {
+        |engine_os_provider|::engine_os_providers_close_page_bounds(providers);
+        (summary)
+    }
+}
+
+machine scan_compare_is_immediate(cmp: |scan_compare_type|::ScanCompareType) -> bool {
+    transition cmp {
+        |scan_compare_type|::ScanCompareType::Immediate { compare_type } -> (true),
+        _ -> (false)
+    }
+}
+
+// Returns true when `element_scan_plan` has at least one data type and every
+// finalized constraint across every data type is an immediate comparison
+// supported by the live 8-worker SIMD strip scanner.
+public machine live_process_region_scanner_plan_is_all_immediate(
+    element_scan_plan: @|element_scan_plan|::ElementScanPlan
+) -> bool {
+    let type_count: u64 = |element_scan_plan|::element_scan_plan_get_data_type_ref_count(element_scan_plan);
+    transition type_count > 0u64 && type_count <= 4u64 {
+        true -> check_type(element_scan_plan, 0u64, type_count),
+        false -> (false)
+    }
+
+    machine check_type(
+        element_scan_plan: @|element_scan_plan|::ElementScanPlan,
+        type_idx: u64,
+        type_count: u64
+    ) -> bool
+        requires type_count <= 4u64
+        terminates by (type_idx, 4u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition type_idx < type_count && type_idx < 4u64 {
+            true -> check_list(element_scan_plan, type_idx, type_count),
+            false -> (true)
+        }
+    }
+
+    machine check_list(
+        element_scan_plan: @|element_scan_plan|::ElementScanPlan,
+        type_idx: u64,
+        type_count: u64
+    ) -> bool
+        requires type_idx < 4u64 && type_count <= 4u64
+        terminates by (type_idx, 4u64) -> |nat|::Nat::BoundedDistance
+    {
+        let plan_list: |element_scan_plan|::TypePlanList =
+            |element_scan_plan|::element_scan_plan_get_plan_list(element_scan_plan, type_idx);
+        let plan_count: u64 = |element_scan_plan|::type_plan_list_get_plan_count(@plan_list);
+        transition plan_count > 0u64 && plan_count <= 4u64 && list_is_all_immediate(@plan_list, plan_count) {
+            true -> check_type(element_scan_plan, type_idx + 1u64, type_count),
+            false -> (false)
+        }
+    }
+
+    machine list_is_all_immediate(
+        plan_list: @|element_scan_plan|::TypePlanList,
+        plan_count: u64
+    ) -> bool
+        requires plan_count <= 4u64
+    {
+        step_plan(plan_list, 0u64, plan_count)
+
+        machine step_plan(
+            plan_list: @|element_scan_plan|::TypePlanList,
+            plan_idx: u64,
+            plan_count: u64
+        ) -> bool
+            requires plan_count <= 4u64
+            terminates by (plan_idx, 4u64) -> |nat|::Nat::BoundedDistance
+        {
+            transition plan_idx < plan_count && plan_idx < 4u64 {
+                true -> probe_plan(plan_list, plan_idx, plan_count),
+                false -> (true)
+            }
+        }
+
+        machine probe_plan(
+            plan_list: @|element_scan_plan|::TypePlanList,
+            plan_idx: u64,
+            plan_count: u64
+        ) -> bool
+            requires plan_idx < 4u64 && plan_count <= 4u64
+            terminates by (plan_idx, 4u64) -> |nat|::Nat::BoundedDistance
+        {
+            let p: |snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan =
+                |element_scan_plan|::type_plan_list_get_plan(plan_list, plan_idx);
+            let cmp: |scan_compare_type|::ScanCompareType =
+                |snapshot_filter_element_scan_plan|::snapshot_filter_element_scan_plan_get_scan_compare_type(@p);
+            transition scan_compare_is_immediate(cmp) {
+                true -> step_plan(plan_list, plan_idx + 1u64, plan_count),
+                false -> (false)
+            }
+        }
+    }
+}
+
+machine summary_add(left: LiveProcessScanSummary, right: LiveProcessScanSummary) -> LiveProcessScanSummary {
+    LiveProcessScanSummary {
+        regions_enumerated: wrap_add(left.regions_enumerated, right.regions_enumerated),
+        chunks_read: wrap_add(left.chunks_read, right.chunks_read),
+        chunks_failed: wrap_add(left.chunks_failed, right.chunks_failed),
+        bytes_read: wrap_add(left.bytes_read, right.bytes_read),
+        filters_merged: wrap_add(left.filters_merged, right.filters_merged),
+    }
+}
+
+// Scans a single live address range `[base_addr, base_addr + size_bytes)` in
+// 32 KiB chunks via `/proc/<pid>/mem` through the 8-worker SIMD `StripPool`.
+machine live_process_region_scanner_scan_range_with_buffers(
+    chunk_buf: @mutable [u8],
+    out_buf: @mutable [u8],
+    pool: @mutable |strip_pool|::StripPool,
+    providers: @mutable |engine_os_provider|::EngineOsProviders,
+    opened_process: @|opened_process_info|::OpenedProcessInfo,
+    plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+    data_type_ref: @|data_type_ref|::DataTypeRef,
+    is_single_threaded_scan: bool,
+    collected: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+    base_addr: u64,
+    size_bytes: u64
+) -> LiveProcessScanSummary
+    requires chunk_buf.length > 0u64
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation + |core_wait|::WaitWake
+    blocks?
+    terminates?
+    crashes? Trap
+    crashes? Abort
+{
+    transition {
+        _ -> blocks? loop_chunks(
+            chunk_buf, out_buf, pool, providers, opened_process,
+            plan, data_type_ref, is_single_threaded_scan, collected,
+            base_addr, size_bytes, live_process_scan_summary_empty()
+        )
+    }
+
+    machine loop_chunks(
         chunk_buf: @mutable [u8],
         out_buf: @mutable [u8],
         pool: @mutable |strip_pool|::StripPool,
@@ -329,36 +531,16 @@ crashes? Abort
         crashes? Abort
     {
         transition remaining > 0u64 {
-            true -> blocks? read_and_scan_chunk(
-                chunk_buf,
-                out_buf,
-                pool,
-                providers,
-                opened_process,
-                plan,
-                data_type_ref,
-                is_single_threaded_scan,
-                collected,
-                chunk_addr,
-                remaining,
-                summary
+            true -> blocks? one_chunk(
+                chunk_buf, out_buf, pool, providers, opened_process,
+                plan, data_type_ref, is_single_threaded_scan, collected,
+                chunk_addr, remaining, summary
             ),
-            false -> blocks? stream_regions(
-                chunk_buf,
-                out_buf,
-                pool,
-                providers,
-                opened_process,
-                plan,
-                data_type_ref,
-                is_single_threaded_scan,
-                collected,
-                summary
-            )
+            false -> (summary)
         }
     }
 
-    machine read_and_scan_chunk(
+    machine one_chunk(
         chunk_buf: @mutable [u8],
         out_buf: @mutable [u8],
         pool: @mutable |strip_pool|::StripPool,
@@ -384,34 +566,15 @@ crashes? Abort
             providers, opened_process, chunk_addr, @mutable chunk_buf[0..chunk_len]);
         let got: u64 = |target_providers|::memory_read_result_count(@read_res);
         transition got > 0u64 && got <= chunk_buf.length {
-            true -> blocks? dispatch_chunk_scan(
-                chunk_buf,
-                out_buf,
-                pool,
-                providers,
-                opened_process,
-                plan,
-                data_type_ref,
-                is_single_threaded_scan,
-                collected,
-                chunk_addr,
-                remaining,
-                chunk_len,
-                got,
-                summary
+            true -> blocks? dispatch_one(
+                chunk_buf, out_buf, pool, providers, opened_process,
+                plan, data_type_ref, is_single_threaded_scan, collected,
+                chunk_addr, remaining, chunk_len, got, summary
             ),
-            false -> blocks? scan_region_chunks(
-                chunk_buf,
-                out_buf,
-                pool,
-                providers,
-                opened_process,
-                plan,
-                data_type_ref,
-                is_single_threaded_scan,
-                collected,
-                wrap_add(chunk_addr, chunk_len),
-                remaining - chunk_len,
+            false -> blocks? loop_chunks(
+                chunk_buf, out_buf, pool, providers, opened_process,
+                plan, data_type_ref, is_single_threaded_scan, collected,
+                wrap_add(chunk_addr, chunk_len), remaining - chunk_len,
                 LiveProcessScanSummary {
                     regions_enumerated: summary.regions_enumerated,
                     chunks_read: summary.chunks_read,
@@ -423,7 +586,7 @@ crashes? Abort
         }
     }
 
-    machine dispatch_chunk_scan(
+    machine dispatch_one(
         chunk_buf: @mutable [u8],
         out_buf: @mutable [u8],
         pool: @mutable |strip_pool|::StripPool,
@@ -447,34 +610,247 @@ crashes? Abort
         crashes? Abort
     {
         let merged: u64 = blocks? |worker_pool_coordinator|::strip_pool_scan_immediate_into(
-            pool,
-            chunk_addr,
-            @chunk_buf[0..got],
-            plan,
-            data_type_ref,
-            is_single_threaded_scan,
-            out_buf,
-            collected
-        );
+            pool, chunk_addr, @chunk_buf[0..got], plan, data_type_ref,
+            is_single_threaded_scan, out_buf, collected);
         transition {
-            _ -> blocks? scan_region_chunks(
-                chunk_buf,
-                out_buf,
-                pool,
-                providers,
-                opened_process,
-                plan,
-                data_type_ref,
-                is_single_threaded_scan,
-                collected,
-                wrap_add(chunk_addr, chunk_len),
-                remaining - chunk_len,
+            _ -> blocks? loop_chunks(
+                chunk_buf, out_buf, pool, providers, opened_process,
+                plan, data_type_ref, is_single_threaded_scan, collected,
+                wrap_add(chunk_addr, chunk_len), remaining - chunk_len,
                 LiveProcessScanSummary {
                     regions_enumerated: summary.regions_enumerated,
                     chunks_read: wrap_add(summary.chunks_read, 1u64),
                     chunks_failed: summary.chunks_failed,
                     bytes_read: wrap_add(summary.bytes_read, got),
                     filters_merged: wrap_add(summary.filters_merged, merged),
+                }
+            )
+        }
+    }
+}
+
+// Scans a single live address range `[base_addr, base_addr + size_bytes)` in
+// 32 KiB chunks via `/proc/<pid>/mem` using direct 256-bit hardware SIMD
+// (`simd_scan_immediate_into`) without spawning a `StripPool`.
+machine live_process_region_scanner_scan_range_simd(
+    chunk_buf: @mutable [u8],
+    out_buf: @mutable [u8],
+    providers: @mutable |engine_os_provider|::EngineOsProviders,
+    opened_process: @|opened_process_info|::OpenedProcessInfo,
+    plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+    data_type_ref: @|data_type_ref|::DataTypeRef,
+    collected: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+    base_addr: u64,
+    size_bytes: u64
+) -> LiveProcessScanSummary
+    requires chunk_buf.length > 0u64
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+{
+    transition {
+        _ -> loop_chunks(
+            chunk_buf, out_buf, providers, opened_process,
+            plan, data_type_ref, collected,
+            base_addr, size_bytes, live_process_scan_summary_empty()
+        )
+    }
+
+    machine loop_chunks(
+        chunk_buf: @mutable [u8],
+        out_buf: @mutable [u8],
+        providers: @mutable |engine_os_provider|::EngineOsProviders,
+        opened_process: @|opened_process_info|::OpenedProcessInfo,
+        plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+        data_type_ref: @|data_type_ref|::DataTypeRef,
+        collected: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        chunk_addr: u64,
+        remaining: u64,
+        summary: LiveProcessScanSummary
+    ) -> LiveProcessScanSummary
+        requires chunk_buf.length > 0u64
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        transition remaining > 0u64 {
+            true -> one_chunk(
+                chunk_buf, out_buf, providers, opened_process,
+                plan, data_type_ref, collected,
+                chunk_addr, remaining, summary
+            ),
+            false -> (summary)
+        }
+    }
+
+    machine one_chunk(
+        chunk_buf: @mutable [u8],
+        out_buf: @mutable [u8],
+        providers: @mutable |engine_os_provider|::EngineOsProviders,
+        opened_process: @|opened_process_info|::OpenedProcessInfo,
+        plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+        data_type_ref: @|data_type_ref|::DataTypeRef,
+        collected: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        chunk_addr: u64,
+        remaining: u64,
+        summary: LiveProcessScanSummary
+    ) -> LiveProcessScanSummary
+        requires chunk_buf.length > 0u64 && remaining > 0u64
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        let chunk_len: u64 = clamp_chunk(remaining, chunk_buf.length);
+        let read_res: |target_providers|::MemoryReadResult = |engine_os_provider|::engine_os_providers_read_bytes(
+            providers, opened_process, chunk_addr, @mutable chunk_buf[0..chunk_len]);
+        let got: u64 = |target_providers|::memory_read_result_count(@read_res);
+        transition got > 0u64 && got <= chunk_buf.length {
+            true -> dispatch_one(
+                chunk_buf, out_buf, providers, opened_process,
+                plan, data_type_ref, collected,
+                chunk_addr, remaining, chunk_len, got, summary
+            ),
+            false -> loop_chunks(
+                chunk_buf, out_buf, providers, opened_process,
+                plan, data_type_ref, collected,
+                wrap_add(chunk_addr, chunk_len), remaining - chunk_len,
+                LiveProcessScanSummary {
+                    regions_enumerated: summary.regions_enumerated,
+                    chunks_read: summary.chunks_read,
+                    chunks_failed: wrap_add(summary.chunks_failed, 1u64),
+                    bytes_read: summary.bytes_read,
+                    filters_merged: summary.filters_merged,
+                }
+            )
+        }
+    }
+
+    machine dispatch_one(
+        chunk_buf: @mutable [u8],
+        out_buf: @mutable [u8],
+        providers: @mutable |engine_os_provider|::EngineOsProviders,
+        opened_process: @|opened_process_info|::OpenedProcessInfo,
+        plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+        data_type_ref: @|data_type_ref|::DataTypeRef,
+        collected: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        chunk_addr: u64,
+        remaining: u64,
+        chunk_len: u64,
+        got: u64,
+        summary: LiveProcessScanSummary
+    ) -> LiveProcessScanSummary
+        requires chunk_buf.length > 0u64 && chunk_len > 0u64 && chunk_len <= remaining && got > 0u64 && got <= chunk_buf.length
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        let merged: u64 = |worker_pool_coordinator|::simd_scan_immediate_into(
+            chunk_addr, @chunk_buf[0..got], plan, data_type_ref, out_buf, collected);
+        transition {
+            _ -> loop_chunks(
+                chunk_buf, out_buf, providers, opened_process,
+                plan, data_type_ref, collected,
+                wrap_add(chunk_addr, chunk_len), remaining - chunk_len,
+                LiveProcessScanSummary {
+                    regions_enumerated: summary.regions_enumerated,
+                    chunks_read: wrap_add(summary.chunks_read, 1u64),
+                    chunks_failed: summary.chunks_failed,
+                    bytes_read: wrap_add(summary.bytes_read, got),
+                    filters_merged: wrap_add(summary.filters_merged, merged),
+                }
+            )
+        }
+    }
+}
+
+// Streams every mapped live OS region from `/proc/<pid>/maps` and scans each
+// region in 32 KiB chunks using direct 256-bit hardware SIMD.
+machine live_process_region_scanner_stream_regions_simd(
+    chunk_buf: @mutable [u8],
+    out_buf: @mutable [u8],
+    providers: @mutable |engine_os_provider|::EngineOsProviders,
+    opened_process: @|opened_process_info|::OpenedProcessInfo,
+    mode_tag: u8,
+    plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+    data_type_ref: @|data_type_ref|::DataTypeRef,
+    collected: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection
+) -> LiveProcessScanSummary
+    requires chunk_buf.length > 0u64
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+{
+    let open_res: |target_providers|::MemoryBoundsOpen =
+        |engine_os_provider|::engine_os_providers_open_page_bounds(providers, opened_process, mode_tag);
+    transition |target_providers|::memory_bounds_open_is_opened(@open_res) {
+        true -> stream_next(
+            chunk_buf, out_buf, providers, opened_process,
+            plan, data_type_ref, collected, live_process_scan_summary_empty()
+        ),
+        false -> (live_process_scan_summary_empty())
+    }
+
+    machine stream_next(
+        chunk_buf: @mutable [u8],
+        out_buf: @mutable [u8],
+        providers: @mutable |engine_os_provider|::EngineOsProviders,
+        opened_process: @|opened_process_info|::OpenedProcessInfo,
+        plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+        data_type_ref: @|data_type_ref|::DataTypeRef,
+        collected: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        summary: LiveProcessScanSummary
+    ) -> LiveProcessScanSummary
+        requires chunk_buf.length > 0u64
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        mutable region: |normalized_region|::NormalizedRegion = |normalized_region|::normalized_region_new(0u64, 0u64);
+        let step_res: |target_providers|::MemoryBoundsStep =
+            |engine_os_provider|::engine_os_providers_next_page_bounds_region(providers, @mutable region);
+        transition |target_providers|::memory_bounds_step_is_region(@step_res) {
+            true -> step_region(
+                chunk_buf, out_buf, providers, opened_process,
+                plan, data_type_ref, collected,
+                |normalized_region|::normalized_region_get_base_address(@region),
+                |normalized_region|::normalized_region_get_region_size(@region),
+                summary
+            ),
+            false -> close_and_return(providers, summary)
+        }
+    }
+
+    machine step_region(
+        chunk_buf: @mutable [u8],
+        out_buf: @mutable [u8],
+        providers: @mutable |engine_os_provider|::EngineOsProviders,
+        opened_process: @|opened_process_info|::OpenedProcessInfo,
+        plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+        data_type_ref: @|data_type_ref|::DataTypeRef,
+        collected: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        region_base: u64,
+        region_size: u64,
+        summary: LiveProcessScanSummary
+    ) -> LiveProcessScanSummary
+        requires chunk_buf.length > 0u64
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        let s: LiveProcessScanSummary = live_process_region_scanner_scan_range_simd(
+            chunk_buf, out_buf, providers, opened_process,
+            plan, data_type_ref, collected, region_base, region_size);
+        let combined: LiveProcessScanSummary = summary_add(summary, s);
+        transition {
+            _ -> stream_next(
+                chunk_buf, out_buf, providers, opened_process,
+                plan, data_type_ref, collected,
+                LiveProcessScanSummary {
+                    regions_enumerated: wrap_add(combined.regions_enumerated, 1u64),
+                    chunks_read: combined.chunks_read,
+                    chunks_failed: combined.chunks_failed,
+                    bytes_read: combined.bytes_read,
+                    filters_merged: combined.filters_merged,
                 }
             )
         }
@@ -488,5 +864,509 @@ crashes? Abort
     {
         |engine_os_provider|::engine_os_providers_close_page_bounds(providers);
         (summary)
+    }
+}
+
+// Rescans every surviving filter range in `prior` by reading its exact live
+// bytes `[base_address, base_address + region_size)` from `/proc/<pid>/mem`.
+machine live_process_region_scanner_rescan_collection_simd(
+    chunk_buf: @mutable [u8],
+    out_buf: @mutable [u8],
+    providers: @mutable |engine_os_provider|::EngineOsProviders,
+    opened_process: @|opened_process_info|::OpenedProcessInfo,
+    prior: @|snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+    plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+    data_type_ref: @|data_type_ref|::DataTypeRef,
+    collected: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection
+) -> LiveProcessScanSummary
+    requires chunk_buf.length > 0u64
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+{
+    let filter_count: u64 = |snapshot_region_filter_collection|::snapshot_region_filter_collection_get_filter_count(prior);
+    transition {
+        _ -> each_filter(
+            chunk_buf, out_buf, providers, opened_process, prior,
+            plan, data_type_ref, collected,
+            0u64, filter_count, live_process_scan_summary_empty()
+        )
+    }
+
+    machine each_filter(
+        chunk_buf: @mutable [u8],
+        out_buf: @mutable [u8],
+        providers: @mutable |engine_os_provider|::EngineOsProviders,
+        opened_process: @|opened_process_info|::OpenedProcessInfo,
+        prior: @|snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+        data_type_ref: @|data_type_ref|::DataTypeRef,
+        collected: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        filter_idx: u64,
+        filter_count: u64,
+        summary: LiveProcessScanSummary
+    ) -> LiveProcessScanSummary
+        requires chunk_buf.length > 0u64
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        transition filter_idx < filter_count {
+            true -> step_filter(
+                chunk_buf, out_buf, providers, opened_process, prior,
+                plan, data_type_ref, collected,
+                filter_idx, filter_count, summary
+            ),
+            false -> (summary)
+        }
+    }
+
+    machine step_filter(
+        chunk_buf: @mutable [u8],
+        out_buf: @mutable [u8],
+        providers: @mutable |engine_os_provider|::EngineOsProviders,
+        opened_process: @|opened_process_info|::OpenedProcessInfo,
+        prior: @|snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+        data_type_ref: @|data_type_ref|::DataTypeRef,
+        collected: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        filter_idx: u64,
+        filter_count: u64,
+        summary: LiveProcessScanSummary
+    ) -> LiveProcessScanSummary
+        requires chunk_buf.length > 0u64 && filter_idx < filter_count
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        let filter: |snapshot_region_filter|::SnapshotRegionFilter =
+            |snapshot_region_filter_collection|::snapshot_region_filter_collection_get_filter(prior, filter_idx);
+        let base_addr: u64 = |snapshot_region_filter|::snapshot_region_filter_get_base_address(@filter);
+        let size_bytes: u64 = |snapshot_region_filter|::snapshot_region_filter_get_region_size(@filter);
+        let s: LiveProcessScanSummary = live_process_region_scanner_scan_range_simd(
+            chunk_buf, out_buf, providers, opened_process,
+            plan, data_type_ref, collected, base_addr, size_bytes);
+        let combined: LiveProcessScanSummary = summary_add(summary, s);
+        transition {
+            _ -> each_filter(
+                chunk_buf, out_buf, providers, opened_process, prior,
+                plan, data_type_ref, collected,
+                filter_idx + 1u64, filter_count,
+                LiveProcessScanSummary {
+                    regions_enumerated: wrap_add(combined.regions_enumerated, 1u64),
+                    chunks_read: combined.chunks_read,
+                    chunks_failed: combined.chunks_failed,
+                    bytes_read: combined.bytes_read,
+                    filters_merged: combined.filters_merged,
+                }
+            )
+        }
+    }
+}
+
+// Applies plans `[start_plan_idx .. plan_count)` in `plan_list` sequentially
+// to `stage`, reading live `/proc/<pid>/mem` bytes for each surviving filter.
+machine live_process_region_scanner_run_chain_simd(
+    chunk_buf: @mutable [u8],
+    out_buf: @mutable [u8],
+    providers: @mutable |engine_os_provider|::EngineOsProviders,
+    opened_process: @|opened_process_info|::OpenedProcessInfo,
+    dtr: @|data_type_ref|::DataTypeRef,
+    plan_list: @|element_scan_plan|::TypePlanList,
+    plan_count: u64,
+    alignment: |memory_alignment|::MemoryAlignment,
+    unit_size: u64,
+    stage: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+    start_plan_idx: u64
+) -> LiveProcessScanSummary
+    requires chunk_buf.length > 0u64
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+{
+    transition {
+        _ -> each_plan(
+            chunk_buf, out_buf, providers, opened_process,
+            dtr, plan_list, plan_count, alignment, unit_size,
+            stage, start_plan_idx, live_process_scan_summary_empty()
+        )
+    }
+
+    machine each_plan(
+        chunk_buf: @mutable [u8],
+        out_buf: @mutable [u8],
+        providers: @mutable |engine_os_provider|::EngineOsProviders,
+        opened_process: @|opened_process_info|::OpenedProcessInfo,
+        dtr: @|data_type_ref|::DataTypeRef,
+        plan_list: @|element_scan_plan|::TypePlanList,
+        plan_count: u64,
+        alignment: |memory_alignment|::MemoryAlignment,
+        unit_size: u64,
+        stage: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        plan_idx: u64,
+        summary: LiveProcessScanSummary
+    ) -> LiveProcessScanSummary
+        requires chunk_buf.length > 0u64
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        transition plan_idx < plan_count && plan_idx < 4u64 {
+            true -> step_plan(
+                chunk_buf, out_buf, providers, opened_process,
+                dtr, plan_list, plan_count, alignment, unit_size,
+                stage, plan_idx, summary
+            ),
+            false -> (summary)
+        }
+    }
+
+    machine step_plan(
+        chunk_buf: @mutable [u8],
+        out_buf: @mutable [u8],
+        providers: @mutable |engine_os_provider|::EngineOsProviders,
+        opened_process: @|opened_process_info|::OpenedProcessInfo,
+        dtr: @|data_type_ref|::DataTypeRef,
+        plan_list: @|element_scan_plan|::TypePlanList,
+        plan_count: u64,
+        alignment: |memory_alignment|::MemoryAlignment,
+        unit_size: u64,
+        stage: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        plan_idx: u64,
+        summary: LiveProcessScanSummary
+    ) -> LiveProcessScanSummary
+        requires chunk_buf.length > 0u64 && plan_idx < 4u64
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        let p: |snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan =
+            |element_scan_plan|::type_plan_list_get_plan(plan_list, plan_idx);
+        mutable next_stage: |snapshot_region_filter_collection|::SnapshotRegionFilterCollection =
+            |snapshot_region_filter_collection|::snapshot_region_filter_collection_empty(
+                |data_type_ref|::data_type_ref_clone(dtr), alignment, unit_size);
+        let s: LiveProcessScanSummary = live_process_region_scanner_rescan_collection_simd(
+            chunk_buf, out_buf, providers, opened_process,
+            stage, @p, dtr, @mutable next_stage);
+        |snapshot_region_filter_collection|::snapshot_region_filter_collection_clone_from(stage, @next_stage);
+        transition {
+            _ -> each_plan(
+                chunk_buf, out_buf, providers, opened_process,
+                dtr, plan_list, plan_count, alignment, unit_size,
+                stage, plan_idx + 1u64, summary_add(summary, s)
+            )
+        }
+    }
+}
+
+// Executes one data type entry of `element_scan_plan` (initial scan across all
+// `/proc/<pid>/maps` regions or rescan across surviving filters) and appends
+// the sorted collection into `new_results`.
+machine live_process_region_scanner_run_one_type_simd(
+    chunk_buf: @mutable [u8],
+    out_buf: @mutable [u8],
+    providers: @mutable |engine_os_provider|::EngineOsProviders,
+    opened_process: @|opened_process_info|::OpenedProcessInfo,
+    element_scan_plan: @|element_scan_plan|::ElementScanPlan,
+    has_prior: bool,
+    prior_results: @|snapshot_region_scan_results|::SnapshotRegionScanResults,
+    new_results: @mutable |snapshot_region_scan_results|::SnapshotRegionScanResults,
+    type_idx: u64
+) -> LiveProcessScanSummary
+    requires chunk_buf.length > 0u64 && type_idx < 4u64
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+{
+    let dtr: |data_type_ref|::DataTypeRef =
+        |element_scan_plan|::element_scan_plan_get_data_type_ref(element_scan_plan, type_idx);
+    let plan_list: |element_scan_plan|::TypePlanList =
+        |element_scan_plan|::element_scan_plan_get_plan_list(element_scan_plan, type_idx);
+    let plan_count: u64 = |element_scan_plan|::type_plan_list_get_plan_count(@plan_list);
+    let alignment: |memory_alignment|::MemoryAlignment =
+        |element_scan_plan|::element_scan_plan_get_memory_alignment(element_scan_plan);
+    let unit_size: u64 = |data_type_ref|::data_type_ref_get_unit_size_in_bytes(@dtr);
+    mutable stage: |snapshot_region_filter_collection|::SnapshotRegionFilterCollection =
+        |snapshot_region_filter_collection|::snapshot_region_filter_collection_empty(
+            |data_type_ref|::data_type_ref_clone(@dtr), alignment, unit_size);
+    let summary: LiveProcessScanSummary = run_mode(
+        chunk_buf, out_buf, providers, opened_process,
+        has_prior, prior_results, @dtr, @plan_list, plan_count,
+        alignment, unit_size, @mutable stage);
+    |snapshot_region_filter_collection|::snapshot_region_filter_collection_sort_filters(@mutable stage);
+    _ = |snapshot_region_scan_results|::snapshot_region_scan_results_push_collection(new_results, @stage);
+    (summary)
+
+    machine run_mode(
+        chunk_buf: @mutable [u8],
+        out_buf: @mutable [u8],
+        providers: @mutable |engine_os_provider|::EngineOsProviders,
+        opened_process: @|opened_process_info|::OpenedProcessInfo,
+        has_prior: bool,
+        prior_results: @|snapshot_region_scan_results|::SnapshotRegionScanResults,
+        dtr: @|data_type_ref|::DataTypeRef,
+        plan_list: @|element_scan_plan|::TypePlanList,
+        plan_count: u64,
+        alignment: |memory_alignment|::MemoryAlignment,
+        unit_size: u64,
+        stage: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection
+    ) -> LiveProcessScanSummary
+        requires chunk_buf.length > 0u64
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        transition has_prior {
+            true -> do_rescan(
+                chunk_buf, out_buf, providers, opened_process,
+                prior_results, dtr, plan_list, plan_count, alignment, unit_size, stage),
+            false -> do_initial(
+                chunk_buf, out_buf, providers, opened_process,
+                dtr, plan_list, plan_count, alignment, unit_size, stage)
+        }
+    }
+
+    machine do_initial(
+        chunk_buf: @mutable [u8],
+        out_buf: @mutable [u8],
+        providers: @mutable |engine_os_provider|::EngineOsProviders,
+        opened_process: @|opened_process_info|::OpenedProcessInfo,
+        dtr: @|data_type_ref|::DataTypeRef,
+        plan_list: @|element_scan_plan|::TypePlanList,
+        plan_count: u64,
+        alignment: |memory_alignment|::MemoryAlignment,
+        unit_size: u64,
+        stage: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection
+    ) -> LiveProcessScanSummary
+        requires chunk_buf.length > 0u64
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        let plan0: |snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan =
+            |element_scan_plan|::type_plan_list_get_plan(plan_list, 0u64);
+        let s0: LiveProcessScanSummary = live_process_region_scanner_stream_regions_simd(
+            chunk_buf, out_buf, providers, opened_process, 1u8, @plan0, dtr, stage);
+        let s_rest: LiveProcessScanSummary = live_process_region_scanner_run_chain_simd(
+            chunk_buf, out_buf, providers, opened_process,
+            dtr, plan_list, plan_count, alignment, unit_size, stage, 1u64);
+        summary_add(s0, s_rest)
+    }
+
+    machine do_rescan(
+        chunk_buf: @mutable [u8],
+        out_buf: @mutable [u8],
+        providers: @mutable |engine_os_provider|::EngineOsProviders,
+        opened_process: @|opened_process_info|::OpenedProcessInfo,
+        prior_results: @|snapshot_region_scan_results|::SnapshotRegionScanResults,
+        dtr: @|data_type_ref|::DataTypeRef,
+        plan_list: @|element_scan_plan|::TypePlanList,
+        plan_count: u64,
+        alignment: |memory_alignment|::MemoryAlignment,
+        unit_size: u64,
+        stage: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection
+    ) -> LiveProcessScanSummary
+        requires chunk_buf.length > 0u64
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        let prior_idx: u64 =
+            |snapshot_region_scan_results|::snapshot_region_scan_results_get_scan_results_by_data_type(prior_results, dtr);
+        let prior_count: u64 =
+            |snapshot_region_scan_results|::snapshot_region_scan_results_get_collection_count(prior_results);
+        transition prior_idx < prior_count {
+            true -> load_and_chain(
+                chunk_buf, out_buf, providers, opened_process,
+                prior_results, dtr, plan_list, plan_count, alignment, unit_size,
+                stage, prior_idx),
+            false -> (live_process_scan_summary_empty())
+        }
+    }
+
+    machine load_and_chain(
+        chunk_buf: @mutable [u8],
+        out_buf: @mutable [u8],
+        providers: @mutable |engine_os_provider|::EngineOsProviders,
+        opened_process: @|opened_process_info|::OpenedProcessInfo,
+        prior_results: @|snapshot_region_scan_results|::SnapshotRegionScanResults,
+        dtr: @|data_type_ref|::DataTypeRef,
+        plan_list: @|element_scan_plan|::TypePlanList,
+        plan_count: u64,
+        alignment: |memory_alignment|::MemoryAlignment,
+        unit_size: u64,
+        stage: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        prior_idx: u64
+    ) -> LiveProcessScanSummary
+        requires chunk_buf.length > 0u64
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        let prior_col: |snapshot_region_filter_collection|::SnapshotRegionFilterCollection =
+            |snapshot_region_scan_results|::snapshot_region_scan_results_get_filter_collection(prior_results, prior_idx);
+        |snapshot_region_filter_collection|::snapshot_region_filter_collection_clone_from(stage, @prior_col);
+        live_process_region_scanner_run_chain_simd(
+            chunk_buf, out_buf, providers, opened_process,
+            dtr, plan_list, plan_count, alignment, unit_size, stage, 0u64)
+    }
+}
+
+// Executes a full immediate `ElementScanPlan` against the live opened OS
+// process via `/proc/<pid>/maps` + `/proc/<pid>/mem` and direct 256-bit
+// hardware SIMD (`simd_scan_immediate_into`). On a fresh snapshot
+// (`collection_count == 0`), streams every mapped region; on a rescan
+// (`collection_count > 0`), re-reads and narrows every surviving filter range
+// directly from live process memory.
+public machine live_process_region_scanner_execute_plan(
+    engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+    element_scan_plan: @|element_scan_plan|::ElementScanPlan
+) -> LiveProcessScanSummary
+reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+terminates?
+crashes? Abort
+{
+    let snap_mut: @mutable |snapshot|::Snapshot =
+        |engine_privileged_state|::engine_privileged_state_borrow_snapshot_mut(engine_privileged_state);
+    _ = |snapshot|::snapshot_commit_deleted_scan_result_indices(snap_mut);
+    let region_count: u64 = |snapshot|::snapshot_get_region_count(snap_mut);
+    let prior_results: |snapshot_region_scan_results|::SnapshotRegionScanResults =
+        extract_prior_results(snap_mut, region_count);
+    let has_prior: bool =
+        |snapshot_region_scan_results|::snapshot_region_scan_results_get_collection_count(@prior_results) > 0u64;
+    let opened: |opened_process_info|::OpenedProcessInfo =
+        |engine_privileged_state|::engine_privileged_state_get_opened_process(engine_privileged_state);
+    mutable chunk_buf: [u8; 32768];
+    mutable out_buf: [u8; 16384];
+    mutable new_results: |snapshot_region_scan_results|::SnapshotRegionScanResults =
+        |snapshot_region_scan_results|::snapshot_region_scan_results_empty();
+    let providers: @mutable |engine_os_provider|::EngineOsProviders =
+        |engine_privileged_state|::engine_privileged_state_get_os_providers(engine_privileged_state);
+    let type_count: u64 = |element_scan_plan|::element_scan_plan_get_data_type_ref_count(element_scan_plan);
+    let summary: LiveProcessScanSummary = run_types(
+        @mutable chunk_buf[..],
+        @mutable out_buf[..],
+        providers,
+        @opened,
+        element_scan_plan,
+        has_prior,
+        @prior_results,
+        @mutable new_results,
+        0u64,
+        type_count,
+        live_process_scan_summary_empty()
+    );
+    install_results(engine_privileged_state, new_results, summary.bytes_read);
+    (summary)
+
+    machine extract_prior_results(
+        snap: @|snapshot|::Snapshot,
+        region_count: u64
+    ) -> |snapshot_region_scan_results|::SnapshotRegionScanResults {
+        transition region_count > 0u64 {
+            true -> load_region0(snap),
+            false -> (|snapshot_region_scan_results|::snapshot_region_scan_results_empty())
+        }
+        machine load_region0(snap: @|snapshot|::Snapshot) -> |snapshot_region_scan_results|::SnapshotRegionScanResults {
+            let r0: |snapshot_region|::SnapshotRegion = |snapshot|::snapshot_get_region(snap, 0u64);
+            |snapshot_region|::snapshot_region_get_scan_results(@r0)
+        }
+    }
+
+    machine install_results(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        new_results: |snapshot_region_scan_results|::SnapshotRegionScanResults,
+        bytes_read: u64
+    )
+        crashes? Abort
+    {
+        let result_count: u64 = |snapshot_region_scan_results|::snapshot_region_scan_results_get_number_of_results(@new_results);
+        let bounds: |snapshot_region|::FilterBounds = |snapshot_region_scan_results|::snapshot_region_scan_results_get_filter_bounds(@new_results);
+        let snap: @mutable |snapshot|::Snapshot =
+            |engine_privileged_state|::engine_privileged_state_borrow_snapshot_mut(engine_privileged_state);
+        transition result_count > 0u64 {
+            true -> install_nonempty(snap, new_results, bounds.min_address, bytes_read),
+            false -> install_empty(snap)
+        }
+        machine install_nonempty(
+            snap: @mutable |snapshot|::Snapshot,
+            new_results: |snapshot_region_scan_results|::SnapshotRegionScanResults,
+            base_address: u64,
+            bytes_read: u64
+        ) {
+            let effective_size: u64 = pick_nonzero_size(bytes_read);
+            mutable region: |snapshot_region|::SnapshotRegion =
+                |snapshot_region|::snapshot_region_new(base_address, effective_size);
+            |snapshot_region|::snapshot_region_set_scan_results(@mutable region, new_results);
+            let regions: [|snapshot_region|::SnapshotRegion; 1] = [region];
+            |snapshot|::snapshot_set_snapshot_regions(snap, @regions, 1u64);
+        }
+        machine pick_nonzero_size(bytes_read: u64) -> u64 {
+            transition bytes_read > 0u64 {
+                true -> (bytes_read),
+                false -> (1u64)
+            }
+        }
+        machine install_empty(snap: @mutable |snapshot|::Snapshot) {
+            |snapshot|::snapshot_clear(snap);
+        }
+    }
+
+    machine run_types(
+        chunk_buf: @mutable [u8],
+        out_buf: @mutable [u8],
+        providers: @mutable |engine_os_provider|::EngineOsProviders,
+        opened_process: @|opened_process_info|::OpenedProcessInfo,
+        element_scan_plan: @|element_scan_plan|::ElementScanPlan,
+        has_prior: bool,
+        prior_results: @|snapshot_region_scan_results|::SnapshotRegionScanResults,
+        new_results: @mutable |snapshot_region_scan_results|::SnapshotRegionScanResults,
+        type_idx: u64,
+        type_count: u64,
+        summary: LiveProcessScanSummary
+    ) -> LiveProcessScanSummary
+        requires chunk_buf.length > 0u64
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        transition type_idx < type_count && type_idx < 4u64 {
+            true -> step_type(
+                chunk_buf, out_buf, providers, opened_process,
+                element_scan_plan, has_prior, prior_results, new_results,
+                type_idx, type_count, summary
+            ),
+            false -> (summary)
+        }
+    }
+
+    machine step_type(
+        chunk_buf: @mutable [u8],
+        out_buf: @mutable [u8],
+        providers: @mutable |engine_os_provider|::EngineOsProviders,
+        opened_process: @|opened_process_info|::OpenedProcessInfo,
+        element_scan_plan: @|element_scan_plan|::ElementScanPlan,
+        has_prior: bool,
+        prior_results: @|snapshot_region_scan_results|::SnapshotRegionScanResults,
+        new_results: @mutable |snapshot_region_scan_results|::SnapshotRegionScanResults,
+        type_idx: u64,
+        type_count: u64,
+        summary: LiveProcessScanSummary
+    ) -> LiveProcessScanSummary
+        requires chunk_buf.length > 0u64 && type_idx < 4u64
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        let s: LiveProcessScanSummary = live_process_region_scanner_run_one_type_simd(
+            chunk_buf, out_buf, providers, opened_process,
+            element_scan_plan, has_prior, prior_results, new_results, type_idx);
+        transition {
+            _ -> run_types(
+                chunk_buf, out_buf, providers, opened_process,
+                element_scan_plan, has_prior, prior_results, new_results,
+                type_idx + 1u64, type_count, summary_add(summary, s)
+            )
+        }
     }
 }

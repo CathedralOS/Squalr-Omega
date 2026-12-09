@@ -4,7 +4,9 @@ use {omega}/language/core/numeric/numeric_policy.omg;
 use {system}/strip_pool.omg as strip_pool;
 use {system}/worker_pool.omg as worker_pool;
 use {squalr_engine_api}/src/structures/data_types/data_type_ref.omg;
+use {squalr_engine_api}/src/structures/memory/memory_alignment.omg;
 use {squalr_engine_api}/src/structures/scanning/comparisons/scan_compare_type.omg;
+use {squalr_engine_api}/src/structures/scanning/comparisons/scan_compare_type_immediate.omg;
 use {squalr_engine_api}/src/structures/scanning/filters/snapshot_region_filter.omg;
 use {squalr_engine_api}/src/structures/scanning/filters/snapshot_region_filter_collection.omg;
 use {squalr_engine_api}/src/structures/scanning/plans/element_scan/snapshot_filter_element_scan_plan.omg;
@@ -460,6 +462,129 @@ crashes? Abort
         let tail_matches: |snapshot_region_filter_collection|::SnapshotRegionFilterCollection =
             |parallel_region_scanner|::scan_raw_bytes_single(
                 @tail_filter, cur_tail, prev_tail, plan, data_type_ref);
+        |parallel_region_scanner|::merge_strip_collection_into(collected, @tail_matches)
+    }
+}
+
+// Scans `current_bytes` in place using the 256-bit hardware SIMD immediate
+// kernel (`strip_scan_immediate_slice`) for naturally-aligned 1/2/4/8-byte
+// plans without spawning a `StripPool`, falling back to `scan_raw_bytes_single`
+// for `< 32`-byte tails, sub-aligned scans, signed ordering, float-tolerance
+// equality, big-endian, or masked/pattern constraints.
+public machine simd_scan_immediate_into(
+    region_base: u64,
+    current_bytes: @[u8],
+    plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+    data_type_ref: @|data_type_ref|::DataTypeRef,
+    out_scratch: @mutable [u8],
+    collected: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection
+) -> u64
+reaches none
+crashes? Abort
+{
+    let total_units: u64 = current_bytes.length / 32u64;
+    let unit_size: u64 = |snapshot_filter_element_scan_plan|::snapshot_filter_element_scan_plan_get_unit_size_in_bytes(plan);
+    let align: |memory_alignment|::MemoryAlignment =
+        |snapshot_filter_element_scan_plan|::snapshot_filter_element_scan_plan_get_memory_alignment(plan);
+    let align_bytes: u64 = |memory_alignment|::memory_alignment_get_size_in_bytes(@align);
+    let compare_type: |scan_compare_type|::ScanCompareType =
+        |snapshot_filter_element_scan_plan|::snapshot_filter_element_scan_plan_get_scan_compare_type(plan);
+    let is_eq_ne: bool = compare_is_eq_or_ne(compare_type);
+    let is_float: bool = |snapshot_filter_element_scan_plan|::snapshot_filter_element_scan_plan_get_is_floating_point(plan);
+    let is_signed: bool = |snapshot_filter_element_scan_plan|::snapshot_filter_element_scan_plan_get_is_signed(plan);
+    let prefer_type: bool = |snapshot_filter_element_scan_plan|::snapshot_filter_element_scan_plan_get_prefer_type_scanner(plan);
+    let has_mask: bool = |snapshot_filter_element_scan_plan|::snapshot_filter_element_scan_plan_get_has_mask(plan);
+    let has_pattern: bool = |snapshot_filter_element_scan_plan|::snapshot_filter_element_scan_plan_has_pattern_bytes(plan);
+    let unit_ok: bool = unit_size == 1u64 || unit_size == 2u64 || unit_size == 4u64 || unit_size == 8u64;
+    let can_simd: bool = total_units > 0u64
+        && unit_ok
+        && align_bytes == unit_size
+        && !prefer_type
+        && !has_mask
+        && !has_pattern
+        && (!is_signed || is_eq_ne)
+        && (!is_float || !is_eq_ne);
+    transition can_simd {
+        true -> run_simd(region_base, current_bytes, total_units, unit_size, compare_type, is_float, plan, data_type_ref, out_scratch, collected),
+        false -> scan_tail(region_base, current_bytes, 0u64, plan, data_type_ref, collected)
+    }
+
+    machine compare_is_eq_or_ne(cmp: |scan_compare_type|::ScanCompareType) -> bool {
+        transition cmp {
+            |scan_compare_type|::ScanCompareType::Immediate { compare_type as imm } -> imm_is_eq_or_ne(imm),
+            _ -> (false)
+        }
+        machine imm_is_eq_or_ne(imm: |scan_compare_type_immediate|::ScanCompareTypeImmediate) -> bool {
+            transition imm {
+                |scan_compare_type_immediate|::ScanCompareTypeImmediate::Equal -> (true),
+                |scan_compare_type_immediate|::ScanCompareTypeImmediate::NotEqual -> (true),
+                _ -> (false)
+            }
+        }
+    }
+
+    machine run_simd(
+        region_base: u64,
+        current_bytes: @[u8],
+        total_units: u64,
+        unit_size: u64,
+        compare_type: |scan_compare_type|::ScanCompareType,
+        is_float: bool,
+        plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+        data_type_ref: @|data_type_ref|::DataTypeRef,
+        out_scratch: @mutable [u8],
+        collected: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection
+    ) -> u64
+        requires total_units > 0u64
+        reaches none
+        crashes? Abort
+    {
+        let operand: u64 = |snapshot_filter_element_scan_plan|::snapshot_filter_element_scan_plan_get_operand_value(plan);
+        let valid_bytes: u64 = |strip_scan_worker|::strip_scan_immediate_slice(
+            current_bytes, out_scratch, region_base, unit_size, compare_type, operand, is_float);
+        let decoded: u64 = strip_pool_decode_filters_into(
+            out_scratch, valid_bytes, data_type_ref, plan, collected);
+        let scanned_bytes: u64 = ((total_units as u64 + |numeric_policy|::Wrapping) * (32u64 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
+        let tail_merged: u64 = scan_tail(region_base, current_bytes, scanned_bytes, plan, data_type_ref, collected);
+        wrap_add(decoded, tail_merged)
+    }
+
+    machine scan_tail(
+        region_base: u64,
+        current_bytes: @[u8],
+        tail_offset: u64,
+        plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+        data_type_ref: @|data_type_ref|::DataTypeRef,
+        collected: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection
+    ) -> u64
+        reaches none
+        crashes? Abort
+    {
+        transition tail_offset < current_bytes.length {
+            true -> run_tail(region_base, current_bytes, tail_offset, plan, data_type_ref, collected),
+            false -> (0u64)
+        }
+    }
+
+    machine run_tail(
+        region_base: u64,
+        current_bytes: @[u8],
+        tail_offset: u64,
+        plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+        data_type_ref: @|data_type_ref|::DataTypeRef,
+        collected: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection
+    ) -> u64
+        requires tail_offset < current_bytes.length
+        reaches none
+        crashes? Abort
+    {
+        let tail_len: u64 = current_bytes.length - tail_offset;
+        let tail_slice: @[u8] = @current_bytes[tail_offset..current_bytes.length];
+        let tail_filter: |snapshot_region_filter|::SnapshotRegionFilter =
+            |snapshot_region_filter|::snapshot_region_filter_new(wrap_add(region_base, tail_offset), tail_len);
+        let tail_matches: |snapshot_region_filter_collection|::SnapshotRegionFilterCollection =
+            |parallel_region_scanner|::scan_raw_bytes_single(
+                @tail_filter, tail_slice, tail_slice, plan, data_type_ref);
         |parallel_region_scanner|::merge_strip_collection_into(collected, @tail_matches)
     }
 }
