@@ -1,0 +1,1357 @@
+use {omega}/language/core/authority/filesystem_authority.omg;
+use {omega}/language/core/authority/network_authority.omg as net_auth;
+use {omega}/language/core/authority/process_authority.omg;
+use {omega}/language/core/concurrency/wait_wake.omg;
+use {omega}/language/core/math/nat.omg;
+use {system}/console.omg as console;
+use {system}/network.omg as net;
+use {squalr_engine_api}/src/commands/command_line/command_line_command.omg;
+use {squalr_engine_api}/src/commands/command_line/command_line_parser.omg;
+use {squalr_engine_api}/src/commands/privileged_command.omg;
+use {squalr_engine_api}/src/commands/privileged_command_response.omg;
+use {squalr_engine_api}/src/commands/process/process_response.omg;
+use {squalr_engine_api}/src/commands/memory/memory_response.omg;
+use {squalr_engine_api}/src/commands/scan_results/scan_results_response.omg;
+use {squalr_engine_api}/src/engine/privileged_response_mailbox.omg;
+use {squalr_engine}/src/squalr_engine.omg;
+
+// Port of squalr-cli/src/http_ipc_server.rs over `{system}/network.omg`
+// (`NetworkService`). Serves `GET /health`, `POST /command`, and `GET /events`
+// over HTTP/1.1 TCP sockets.
+public data HttpIpcServer {
+    req_buf: [u8; 8192];
+    resp_buf: [u8; 8192];
+    body_buf: [u8; 4096];
+    cmd_buf: [u8; 512];
+    mailbox: |privileged_response_mailbox|::PrivilegedResponseMailbox;
+    latest_event_id: u64;
+}
+
+public machine http_ipc_server_init(this: @mutable HttpIpcServer) {
+    this.mailbox = |privileged_response_mailbox|::privileged_response_mailbox_default();
+    this.latest_event_id = 0;
+}
+
+data ParsedBindAddr [copy] {
+    ok: bool;
+    host_start: u64;
+    host_end: u64;
+    port: u16;
+    is_ipv6: bool;
+}
+
+data ParsedHttpRequest [copy] {
+    ok: bool;
+    method_kind: u64; // 1 = GET, 2 = POST, 0 = other
+    route_kind: u64;  // 1 = /health, 2 = /command, 3 = /events, 0 = other
+    body_start: u64;
+    body_len: u64;
+}
+
+machine slice_eq(a: @[u8], b: @[u8]) -> bool {
+    transition a.length == b.length {
+        true -> walk(a, b, 0),
+        false -> (false)
+    }
+
+    machine walk(a: @[u8], b: @[u8], pos: u64) -> bool
+        requires a.length == b.length
+        terminates by (pos, a.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition pos < a.length && pos < b.length {
+            true -> cmp(a, b, pos),
+            false -> (true)
+        }
+    }
+
+    machine cmp(a: @[u8], b: @[u8], pos: u64) -> bool
+        requires a.length == b.length && pos < a.length && pos < b.length
+        terminates by (pos, a.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition a[pos] == b[pos] {
+            true -> walk(a, b, pos + 1),
+            false -> (false)
+        }
+    }
+}
+
+machine to_lower_ascii(c: u8) -> u8 {
+    transition c >= 65 && c <= 90 {
+        true -> ((c + 32) as u8),
+        false -> (c)
+    }
+}
+
+machine parse_u64_digits(buf: @[u8], start: u64, end: u64) -> u64
+    requires start <= end && end <= buf.length
+{
+    walk(buf, start, end, 0)
+
+    machine walk(buf: @[u8], pos: u64, end: u64, acc: u64) -> u64
+        requires pos <= end && end <= buf.length
+        terminates by (pos, end) -> |nat|::Nat::BoundedDistance
+    {
+        transition pos < end {
+            true -> step(buf, pos, end, acc),
+            false -> (acc)
+        }
+    }
+
+    machine step(buf: @[u8], pos: u64, end: u64, acc: u64) -> u64
+        requires pos < end && end <= buf.length
+        terminates by (pos, end) -> |nat|::Nat::BoundedDistance
+    {
+        let c: u8 = buf[pos];
+        transition c >= 48 && c <= 57 && acc <= 1000000000 {
+            true -> walk(buf, pos + 1, end, acc * 10 + ((c - 48) as u64)),
+            false -> (acc)
+        }
+    }
+}
+
+machine parse_bind_address(addr: @[u8]) -> ParsedBindAddr {
+    transition addr.length >= 3 && addr.length <= 128 {
+        true -> check_v6(addr),
+        false -> (ParsedBindAddr { ok: false, host_start: 0, host_end: 0, port: 0, is_ipv6: false })
+    }
+
+    machine check_v6(addr: @[u8]) -> ParsedBindAddr
+        requires addr.length >= 3 && addr.length <= 128
+    {
+        transition addr[0] == 91 {
+            true -> find_v6_close(addr, 1),
+            false -> find_colon(addr, addr.length - 1)
+        }
+    }
+
+    machine find_v6_close(addr: @[u8], pos: u64) -> ParsedBindAddr
+        requires addr.length <= 128 && pos <= addr.length
+        terminates by (pos, addr.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition pos < addr.length {
+            true -> check_close(addr, pos),
+            false -> (ParsedBindAddr { ok: false, host_start: 0, host_end: 0, port: 0, is_ipv6: false })
+        }
+    }
+
+    machine check_close(addr: @[u8], pos: u64) -> ParsedBindAddr
+        requires addr.length <= 128 && pos < addr.length
+        terminates by (pos, addr.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition addr[pos] == 93 {
+            true -> check_v6_colon(addr, pos),
+            false -> find_v6_close(addr, pos + 1)
+        }
+    }
+
+    machine check_v6_colon(addr: @[u8], close_pos: u64) -> ParsedBindAddr
+        requires addr.length <= 128 && close_pos < addr.length
+    {
+        transition close_pos > 1 && close_pos + 2 < addr.length && addr[close_pos + 1] == 58 {
+            true -> finish_addr(addr, 1, close_pos, close_pos + 2, true),
+            false -> (ParsedBindAddr { ok: false, host_start: 0, host_end: 0, port: 0, is_ipv6: false })
+        }
+    }
+
+    machine find_colon(addr: @[u8], pos: u64) -> ParsedBindAddr
+        requires addr.length <= 128 && pos < addr.length
+        terminates by pos
+    {
+        transition addr[pos] == 58 {
+            true -> check_v4_split(addr, pos),
+            false -> step_back(addr, pos)
+        }
+    }
+
+    machine step_back(addr: @[u8], pos: u64) -> ParsedBindAddr
+        requires addr.length <= 128 && pos < addr.length
+        terminates by pos
+    {
+        transition pos > 0 {
+            true -> find_colon(addr, pos - 1),
+            false -> (ParsedBindAddr { ok: false, host_start: 0, host_end: 0, port: 0, is_ipv6: false })
+        }
+    }
+
+    machine check_v4_split(addr: @[u8], colon: u64) -> ParsedBindAddr
+        requires addr.length <= 128 && colon < addr.length
+    {
+        transition colon > 0 && colon + 1 < addr.length {
+            true -> finish_addr(addr, 0, colon, colon + 1, false),
+            false -> (ParsedBindAddr { ok: false, host_start: 0, host_end: 0, port: 0, is_ipv6: false })
+        }
+    }
+
+    machine finish_addr(addr: @[u8], h_start: u64, h_end: u64, p_start: u64, is_ipv6: bool) -> ParsedBindAddr
+        requires h_start < h_end && h_end < p_start && p_start < addr.length && addr.length <= 128
+    {
+        let p: u64 = parse_u64_digits(addr, p_start, addr.length);
+        transition p <= 65535 {
+            true -> (ParsedBindAddr { ok: true, host_start: h_start, host_end: h_end, port: (p as u16), is_ipv6: is_ipv6 }),
+            false -> (ParsedBindAddr { ok: false, host_start: 0, host_end: 0, port: 0, is_ipv6: false })
+        }
+    }
+}
+
+machine buf_append_bytes(dst: @mutable [u8], pos: u64, src: @[u8]) -> u64
+    requires pos <= dst.length
+    ensures result <= dst.length
+{
+    walk(dst, pos, src, 0)
+
+    machine walk(dst: @mutable [u8], pos: u64, src: @[u8], idx: u64) -> u64
+        requires pos <= dst.length
+        ensures result <= dst.length
+        terminates by (idx, src.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition idx < src.length && pos < dst.length {
+            true -> store(dst, pos, src, idx),
+            false -> (pos)
+        }
+    }
+
+    machine store(dst: @mutable [u8], pos: u64, src: @[u8], idx: u64) -> u64
+        requires pos < dst.length && idx < src.length
+        ensures result <= dst.length
+        terminates by (idx, src.length) -> |nat|::Nat::BoundedDistance
+    {
+        dst[pos] = src[idx];
+        transition { _ -> walk(dst, pos + 1, src, idx + 1) }
+    }
+}
+
+machine buf_append_u64(dst: @mutable [u8], pos: u64, value: u64) -> u64
+    requires pos <= dst.length
+    ensures result <= dst.length
+{
+    transition value == 0 {
+        true -> put_zero(dst, pos),
+        false -> emit_digits(dst, pos, value)
+    }
+
+    machine put_zero(dst: @mutable [u8], pos: u64) -> u64
+        requires pos <= dst.length
+        ensures result <= dst.length
+    {
+        transition pos < dst.length {
+            true -> store_zero(dst, pos),
+            false -> (pos)
+        }
+    }
+
+    machine store_zero(dst: @mutable [u8], pos: u64) -> u64
+        requires pos < dst.length
+        ensures result <= dst.length
+    {
+        dst[pos] = 48;
+        (pos + 1)
+    }
+
+    machine emit_digits(dst: @mutable [u8], pos: u64, value: u64) -> u64
+        requires pos <= dst.length && value > 0
+        ensures result <= dst.length
+    {
+        mutable tmp: [u8; 24];
+        let count: u64 = fill_rev(@mutable tmp, value, 0);
+        copy_rev(dst, pos, @tmp, count)
+    }
+
+    machine fill_rev(tmp: @mutable [u8; 24], rem: u64, count: u64) -> u64
+        requires count <= 24
+        ensures result <= 24
+        terminates by (count, 24u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition rem > 0 && count < 24 {
+            true -> store_digit(tmp, rem, count),
+            false -> (count)
+        }
+    }
+
+    machine store_digit(tmp: @mutable [u8; 24], rem: u64, count: u64) -> u64
+        requires rem > 0 && count < 24
+        ensures result <= 24
+        terminates by (count, 24u64) -> |nat|::Nat::BoundedDistance
+    {
+        let digit: u64 = rem % 10;
+        tmp[count] = ((48 + digit) as u8);
+        transition { _ -> fill_rev(tmp, rem / 10, count + 1) }
+    }
+
+    machine copy_rev(dst: @mutable [u8], pos: u64, tmp: @[u8; 24], remaining: u64) -> u64
+        requires pos <= dst.length && remaining <= 24
+        ensures result <= dst.length
+        terminates by remaining
+    {
+        transition remaining > 0 && pos < dst.length {
+            true -> emit_one(dst, pos, tmp, remaining - 1),
+            false -> (pos)
+        }
+    }
+
+    machine emit_one(dst: @mutable [u8], pos: u64, tmp: @[u8; 24], idx: u64) -> u64
+        requires pos < dst.length && idx < 24
+        ensures result <= dst.length
+        terminates by idx
+    {
+        dst[pos] = tmp[idx];
+        transition { _ -> copy_rev(dst, pos + 1, tmp, idx) }
+    }
+}
+
+// Find `\r\n\r\n` header terminator; returns index of first body byte or 0 if absent.
+machine find_header_end(buf: @[u8], len: u64) -> u64
+    requires len <= buf.length
+    ensures result <= len
+{
+    walk(buf, len, 0)
+
+    machine walk(buf: @[u8], len: u64, pos: u64) -> u64
+        requires len <= buf.length && pos <= len
+        ensures result <= len
+        terminates by (pos, len) -> |nat|::Nat::BoundedDistance
+    {
+        transition len >= 4 && pos <= len - 4 {
+            true -> check(buf, len, pos),
+            false -> (0)
+        }
+    }
+
+    machine check(buf: @[u8], len: u64, pos: u64) -> u64
+        requires len <= buf.length && len >= 4 && pos <= len - 4
+        ensures result <= len
+        terminates by (pos, len) -> |nat|::Nat::BoundedDistance
+    {
+        transition buf[pos] == 13 && buf[pos + 1] == 10 && buf[pos + 2] == 13 && buf[pos + 3] == 10 {
+            true -> (pos + 4),
+            false -> walk(buf, len, pos + 1)
+        }
+    }
+}
+
+// Parse `Content-Length: <n>` from HTTP header bytes `[0..header_end]`.
+machine parse_content_length(buf: @[u8], header_end: u64) -> u64
+    requires header_end <= buf.length
+{
+    walk(buf, header_end, 0)
+
+    machine walk(buf: @[u8], end: u64, pos: u64) -> u64
+        requires end <= buf.length && pos <= end
+        terminates by (pos, end) -> |nat|::Nat::BoundedDistance
+    {
+        transition end >= 15 && pos <= end - 15 {
+            true -> check_prefix(buf, end, pos),
+            false -> (0)
+        }
+    }
+
+    machine check_prefix(buf: @[u8], end: u64, pos: u64) -> u64
+        requires end <= buf.length && end >= 15 && pos <= end - 15
+        terminates by (pos, end) -> |nat|::Nat::BoundedDistance
+    {
+        let matched: bool =
+            to_lower_ascii(buf[pos]) == 99 &&
+            to_lower_ascii(buf[pos + 1]) == 111 &&
+            to_lower_ascii(buf[pos + 2]) == 110 &&
+            to_lower_ascii(buf[pos + 3]) == 116 &&
+            to_lower_ascii(buf[pos + 4]) == 101 &&
+            to_lower_ascii(buf[pos + 5]) == 110 &&
+            to_lower_ascii(buf[pos + 6]) == 116 &&
+            buf[pos + 7] == 45 &&
+            to_lower_ascii(buf[pos + 8]) == 108 &&
+            to_lower_ascii(buf[pos + 9]) == 101 &&
+            to_lower_ascii(buf[pos + 10]) == 110 &&
+            to_lower_ascii(buf[pos + 11]) == 103 &&
+            to_lower_ascii(buf[pos + 12]) == 116 &&
+            to_lower_ascii(buf[pos + 13]) == 104 &&
+            buf[pos + 14] == 58;
+        transition matched {
+            true -> skip_ws(buf, end, pos + 15),
+            false -> walk(buf, end, pos + 1)
+        }
+    }
+
+    machine skip_ws(buf: @[u8], end: u64, pos: u64) -> u64
+        requires end <= buf.length && pos <= end
+        terminates by (pos, end) -> |nat|::Nat::BoundedDistance
+    {
+        transition pos < end && (buf[pos] == 32 || buf[pos] == 9) {
+            true -> skip_ws(buf, end, pos + 1),
+            false -> read_val(buf, end, pos)
+        }
+    }
+
+    machine read_val(buf: @[u8], end: u64, start: u64) -> u64
+        requires end <= buf.length && start <= end
+    {
+        parse_u64_digits(buf, start, end)
+    }
+}
+
+machine parse_http_request(buf: @[u8], total_len: u64, header_end: u64) -> ParsedHttpRequest
+    requires total_len <= buf.length && header_end <= total_len
+{
+    let sp1: u64 = find_space(buf, header_end, 0);
+    transition sp1 > 0 && header_end >= 2 && sp1 <= header_end - 2 {
+        true -> parse_path(buf, total_len, header_end, sp1),
+        false -> (ParsedHttpRequest { ok: false, method_kind: 0, route_kind: 0, body_start: 0, body_len: 0 })
+    }
+
+    machine find_space(buf: @[u8], end: u64, pos: u64) -> u64
+        requires end <= buf.length && pos <= end
+        ensures result <= end
+        terminates by (pos, end) -> |nat|::Nat::BoundedDistance
+    {
+        transition pos < end {
+            true -> check_sp(buf, end, pos),
+            false -> (pos)
+        }
+    }
+
+    machine check_sp(buf: @[u8], end: u64, pos: u64) -> u64
+        requires end <= buf.length && pos < end
+        ensures result <= end
+        terminates by (pos, end) -> |nat|::Nat::BoundedDistance
+    {
+        transition buf[pos] == 32 || buf[pos] == 13 || buf[pos] == 10 {
+            true -> (pos),
+            false -> find_space(buf, end, pos + 1)
+        }
+    }
+
+    machine find_qmark(buf: @[u8], start: u64, end: u64) -> u64
+        requires start <= end && end <= buf.length
+        ensures start <= result && result <= end
+        terminates by (start, end) -> |nat|::Nat::BoundedDistance
+    {
+        transition start < end {
+            true -> check_q(buf, start, end),
+            false -> (end)
+        }
+    }
+
+    machine check_q(buf: @[u8], pos: u64, end: u64) -> u64
+        requires pos < end && end <= buf.length
+        ensures pos <= result && result <= end
+        terminates by (pos, end) -> |nat|::Nat::BoundedDistance
+    {
+        transition buf[pos] == 63 {
+            true -> (pos),
+            false -> find_qmark(buf, pos + 1, end)
+        }
+    }
+
+    machine classify_method(m: @[u8]) -> u64 {
+        transition slice_eq(m, "GET") {
+            true -> (1),
+            false -> check_post(m)
+        }
+        machine check_post(m: @[u8]) -> u64 {
+            transition slice_eq(m, "POST") {
+                true -> (2),
+                false -> (0)
+            }
+        }
+    }
+
+    machine classify_route(p: @[u8]) -> u64 {
+        transition slice_eq(p, "/health") {
+            true -> (1),
+            false -> check_cmd(p)
+        }
+        machine check_cmd(p: @[u8]) -> u64 {
+            transition slice_eq(p, "/command") {
+                true -> (2),
+                false -> check_ev(p)
+            }
+        }
+        machine check_ev(p: @[u8]) -> u64 {
+            transition slice_eq(p, "/events") {
+                true -> (3),
+                false -> (0)
+            }
+        }
+    }
+
+    machine parse_path(buf: @[u8], total_len: u64, header_end: u64, sp1: u64) -> ParsedHttpRequest
+        requires total_len <= buf.length && header_end <= total_len && sp1 > 0 && header_end >= 2 && sp1 <= header_end - 2
+    {
+        let method_kind: u64 = classify_method(@buf[0..sp1]);
+        let path_start: u64 = sp1 + 1;
+        let sp2: u64 = find_space(buf, header_end, path_start);
+        transition sp2 > path_start && sp2 <= header_end {
+            true -> finish_req(buf, total_len, header_end, method_kind, path_start, sp2),
+            false -> (ParsedHttpRequest { ok: false, method_kind: 0, route_kind: 0, body_start: 0, body_len: 0 })
+        }
+    }
+
+    machine finish_req(buf: @[u8], total_len: u64, header_end: u64, method_kind: u64, path_start: u64, sp2: u64) -> ParsedHttpRequest
+        requires total_len <= buf.length && header_end <= total_len && path_start < sp2 && sp2 <= header_end
+    {
+        let path_end: u64 = find_qmark(buf, path_start, sp2);
+        let route_kind: u64 = classify_route(@buf[path_start..path_end]);
+        (ParsedHttpRequest {
+            ok: true,
+            method_kind: method_kind,
+            route_kind: route_kind,
+            body_start: header_end,
+            body_len: total_len - header_end
+        })
+    }
+}
+
+// Extract a command text from POST /command body: accepts either
+// `{"command":"..."}` JSON or raw CLI command text.
+machine extract_command_text(body: @[u8], out: @mutable [u8; 512]) -> u64
+    ensures result <= 512
+{
+    let start: u64 = skip_ws(body, 0);
+    transition start < body.length {
+        true -> dispatch(body, start, out),
+        false -> (0)
+    }
+
+    machine skip_ws(buf: @[u8], pos: u64) -> u64
+        requires pos <= buf.length
+        ensures result <= buf.length
+        terminates by (pos, buf.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition pos < buf.length && (buf[pos] == 32 || buf[pos] == 9 || buf[pos] == 10 || buf[pos] == 13) {
+            true -> skip_ws(buf, pos + 1),
+            false -> (pos)
+        }
+    }
+
+    machine dispatch(body: @[u8], start: u64, out: @mutable [u8; 512]) -> u64
+        requires start < body.length
+        ensures result <= 512
+    {
+        transition body[start] == 123 {
+            true -> extract_json_command(body, start, out),
+            false -> copy_raw(body, start, out)
+        }
+    }
+
+    machine copy_raw(body: @[u8], start: u64, out: @mutable [u8; 512]) -> u64
+        requires start <= body.length
+        ensures result <= 512
+    {
+        buf_append_bytes(@mutable out[..], 0, @body[start..body.length])
+    }
+
+    machine extract_json_command(body: @[u8], pos: u64, out: @mutable [u8; 512]) -> u64
+        requires pos <= body.length
+        ensures result <= 512
+        terminates by (pos, body.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition body.length >= 9 && pos <= body.length - 9 {
+            true -> check_key(body, pos, out),
+            false -> (0)
+        }
+    }
+
+    machine check_key(body: @[u8], pos: u64, out: @mutable [u8; 512]) -> u64
+        requires body.length >= 9 && pos <= body.length - 9
+        ensures result <= 512
+        terminates by (pos, body.length) -> |nat|::Nat::BoundedDistance
+    {
+        let matched: bool =
+            body[pos] == 34 &&
+            body[pos + 1] == 99 &&
+            body[pos + 2] == 111 &&
+            body[pos + 3] == 109 &&
+            body[pos + 4] == 109 &&
+            body[pos + 5] == 97 &&
+            body[pos + 6] == 110 &&
+            body[pos + 7] == 100 &&
+            body[pos + 8] == 34;
+        transition matched {
+            true -> find_colon(body, pos + 9, out),
+            false -> extract_json_command(body, pos + 1, out)
+        }
+    }
+
+    machine find_colon(body: @[u8], pos: u64, out: @mutable [u8; 512]) -> u64
+        requires pos <= body.length
+        ensures result <= 512
+        terminates by (pos, body.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition pos < body.length {
+            true -> check_colon(body, pos, out),
+            false -> (0)
+        }
+    }
+
+    machine check_colon(body: @[u8], pos: u64, out: @mutable [u8; 512]) -> u64
+        requires pos < body.length
+        ensures result <= 512
+        terminates by (pos, body.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition body[pos] == 58 {
+            true -> find_quote(body, pos + 1, out),
+            false -> find_colon(body, pos + 1, out)
+        }
+    }
+
+    machine find_quote(body: @[u8], pos: u64, out: @mutable [u8; 512]) -> u64
+        requires pos <= body.length
+        ensures result <= 512
+        terminates by (pos, body.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition pos < body.length {
+            true -> check_quote(body, pos, out),
+            false -> (0)
+        }
+    }
+
+    machine check_quote(body: @[u8], pos: u64, out: @mutable [u8; 512]) -> u64
+        requires pos < body.length
+        ensures result <= 512
+        terminates by (pos, body.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition body[pos] == 34 {
+            true -> read_str(body, pos + 1, out, 0),
+            false -> find_quote(body, pos + 1, out)
+        }
+    }
+
+    machine read_str(body: @[u8], pos: u64, out: @mutable [u8; 512], w: u64) -> u64
+        requires pos <= body.length && w <= 512
+        ensures result <= 512
+        terminates by (pos, body.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition pos < body.length && w < 512 {
+            true -> step_str(body, pos, out, w),
+            false -> (w)
+        }
+    }
+
+    machine step_str(body: @[u8], pos: u64, out: @mutable [u8; 512], w: u64) -> u64
+        requires pos < body.length && w < 512
+        ensures result <= 512
+        terminates by (pos, body.length) -> |nat|::Nat::BoundedDistance
+    {
+        let c: u8 = body[pos];
+        transition c == 34 {
+            true -> (w),
+            false -> put_char(body, pos, out, w, c)
+        }
+    }
+
+    machine put_char(body: @[u8], pos: u64, out: @mutable [u8; 512], w: u64, c: u8) -> u64
+        requires pos < body.length && w < 512
+        ensures result <= 512
+        terminates by (pos, body.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition c == 92 && pos < body.length - 1 {
+            true -> put_esc(body, pos + 1, out, w),
+            false -> put_plain(body, pos, out, w, c)
+        }
+    }
+
+    machine put_esc(body: @[u8], pos: u64, out: @mutable [u8; 512], w: u64) -> u64
+        requires pos < body.length && w < 512
+        ensures result <= 512
+        terminates by (pos, body.length) -> |nat|::Nat::BoundedDistance
+    {
+        out[w] = body[pos];
+        transition { _ -> read_str(body, pos + 1, out, w + 1) }
+    }
+
+    machine put_plain(body: @[u8], pos: u64, out: @mutable [u8; 512], w: u64, c: u8) -> u64
+        requires pos < body.length && w < 512
+        ensures result <= 512
+        terminates by (pos, body.length) -> |nat|::Nat::BoundedDistance
+    {
+        out[w] = c;
+        transition { _ -> read_str(body, pos + 1, out, w + 1) }
+    }
+}
+
+machine encode_privileged_response_json(
+    mailbox: @|privileged_response_mailbox|::PrivilegedResponseMailbox,
+    out: @mutable [u8; 4096]
+) -> u64
+    ensures result <= 4096
+{
+    transition mailbox {
+        |privileged_response_mailbox|::PrivilegedResponseMailbox::Delivered { response } ->
+            encode_resp(response, out),
+        _ -> buf_append_bytes(@mutable out[..], 0, "{\"success\":false,\"error\":\"No privileged command response delivered.\"}")
+    }
+
+    machine encode_resp(
+        response: @|privileged_command_response|::PrivilegedCommandResponse,
+        out: @mutable [u8; 4096]
+    ) -> u64
+        ensures result <= 4096
+    {
+        let p0: u64 = buf_append_bytes(@mutable out[..], 0, "{\"success\":true,\"result\":{\"privileged_command_response\":");
+        let p1: u64 = encode_variant(response, out, p0);
+        buf_append_bytes(@mutable out[..], p1, "}}")
+    }
+
+    machine encode_variant(
+        response: @|privileged_command_response|::PrivilegedCommandResponse,
+        out: @mutable [u8; 4096],
+        pos: u64
+    ) -> u64
+        requires pos <= 4096
+        ensures result <= 4096
+    {
+        transition response {
+            |privileged_command_response|::PrivilegedCommandResponse::Process { response as pr } -> encode_process(pr, out, pos),
+            |privileged_command_response|::PrivilegedCommandResponse::Memory { response as mr } -> encode_memory(mr, out, pos),
+            |privileged_command_response|::PrivilegedCommandResponse::Scan { .. } -> buf_append_bytes(@mutable out[..], pos, "{\"Scan\":{}}"),
+            |privileged_command_response|::PrivilegedCommandResponse::ScanResults { response as sr } -> encode_scan_results(sr, out, pos),
+            |privileged_command_response|::PrivilegedCommandResponse::Settings { .. } -> buf_append_bytes(@mutable out[..], pos, "{\"Settings\":{}}"),
+            |privileged_command_response|::PrivilegedCommandResponse::Plugins { .. } -> buf_append_bytes(@mutable out[..], pos, "{\"Plugins\":{}}"),
+            |privileged_command_response|::PrivilegedCommandResponse::TrackableTasks { .. } -> buf_append_bytes(@mutable out[..], pos, "{\"TrackableTasks\":{}}"),
+            |privileged_command_response|::PrivilegedCommandResponse::PointerScan { .. } -> buf_append_bytes(@mutable out[..], pos, "{\"PointerScan\":{}}"),
+            |privileged_command_response|::PrivilegedCommandResponse::StructScan { .. } -> buf_append_bytes(@mutable out[..], pos, "{\"StructScan\":{}}"),
+            |privileged_command_response|::PrivilegedCommandResponse::Registry { .. } -> buf_append_bytes(@mutable out[..], pos, "{\"Registry\":{}}"),
+            |privileged_command_response|::PrivilegedCommandResponse::Patches { .. } -> buf_append_bytes(@mutable out[..], pos, "{\"Patches\":{}}"),
+            |privileged_command_response|::PrivilegedCommandResponse::Debugger { .. } -> buf_append_bytes(@mutable out[..], pos, "{\"Debugger\":{}}")
+        }
+    }
+
+    machine encode_process(
+        pr: @|process_response|::ProcessResponse,
+        out: @mutable [u8; 4096],
+        pos: u64
+    ) -> u64
+        requires pos <= 4096
+        ensures result <= 4096
+    {
+        transition pr {
+            |process_response|::ProcessResponse::List { response as lr } -> {
+                let p1: u64 = buf_append_bytes(@mutable out[..], pos, "{\"Process\":{\"List\":{\"process_count\":");
+                let p2: u64 = buf_append_u64(@mutable out[..], p1, lr.process_count);
+                buf_append_bytes(@mutable out[..], p2, "}}}")
+            },
+            |process_response|::ProcessResponse::Open { response as or } -> {
+                let p1: u64 = buf_append_bytes(@mutable out[..], pos, "{\"Process\":{\"Open\":{\"opened\":");
+                let p2: u64 = append_bool(out, p1, or.has_opened_process_info);
+                buf_append_bytes(@mutable out[..], p2, "}}}")
+            },
+            |process_response|::ProcessResponse::Close { .. } ->
+                buf_append_bytes(@mutable out[..], pos, "{\"Process\":{\"Close\":{}}}"),
+            _ -> buf_append_bytes(@mutable out[..], pos, "{\"Process\":{}}")
+        }
+    }
+
+    machine encode_memory(
+        mr: @|memory_response|::MemoryResponse,
+        out: @mutable [u8; 4096],
+        pos: u64
+    ) -> u64
+        requires pos <= 4096
+        ensures result <= 4096
+    {
+        transition mr {
+            |memory_response|::MemoryResponse::Query { response as qr } -> {
+                let p1: u64 = buf_append_bytes(@mutable out[..], pos, "{\"Memory\":{\"Query\":{\"page_count\":");
+                let p2: u64 = buf_append_u64(@mutable out[..], p1, qr.virtual_page_count);
+                buf_append_bytes(@mutable out[..], p2, "}}}")
+            },
+            |memory_response|::MemoryResponse::Read { response as rr } -> {
+                let p1: u64 = buf_append_bytes(@mutable out[..], pos, "{\"Memory\":{\"Read\":{\"success\":");
+                let p2: u64 = append_bool(out, p1, rr.success);
+                buf_append_bytes(@mutable out[..], p2, "}}}")
+            },
+            |memory_response|::MemoryResponse::Write { response as wr } -> {
+                let p1: u64 = buf_append_bytes(@mutable out[..], pos, "{\"Memory\":{\"Write\":{\"success\":");
+                let p2: u64 = append_bool(out, p1, wr.success);
+                buf_append_bytes(@mutable out[..], p2, "}}}")
+            },
+            |memory_response|::MemoryResponse::Freeze { response as fr } -> {
+                let p1: u64 = buf_append_bytes(@mutable out[..], pos, "{\"Memory\":{\"Freeze\":{\"failed_count\":");
+                let p2: u64 = buf_append_u64(@mutable out[..], p1, fr.failed_freeze_target_count);
+                buf_append_bytes(@mutable out[..], p2, "}}}")
+            }
+        }
+    }
+
+    machine encode_scan_results(
+        sr: @|scan_results_response|::ScanResultsResponse,
+        out: @mutable [u8; 4096],
+        pos: u64
+    ) -> u64
+        requires pos <= 4096
+        ensures result <= 4096
+    {
+        transition sr {
+            |scan_results_response|::ScanResultsResponse::List { response as lr } -> {
+                let p1: u64 = buf_append_bytes(@mutable out[..], pos, "{\"ScanResults\":{\"List\":{\"result_count\":");
+                let p2: u64 = buf_append_u64(@mutable out[..], p1, lr.result_count);
+                let p3: u64 = buf_append_bytes(@mutable out[..], p2, ",\"total_result_count\":");
+                let p4: u64 = buf_append_u64(@mutable out[..], p3, lr.result_count);
+                buf_append_bytes(@mutable out[..], p4, "}}}")
+            },
+            _ -> buf_append_bytes(@mutable out[..], pos, "{\"ScanResults\":{}}")
+        }
+    }
+
+    machine append_bool(out: @mutable [u8; 4096], pos: u64, b: bool) -> u64
+        requires pos <= 4096
+        ensures result <= 4096
+    {
+        transition b {
+            true -> buf_append_bytes(@mutable out[..], pos, "true"),
+            false -> buf_append_bytes(@mutable out[..], pos, "false")
+        }
+    }
+}
+
+machine send_flow_once(flow: @|net|::ConnectedFlow, bytes: @[u8], sent: u64) -> u64
+    requires sent < bytes.length
+    reaches |net_auth|::NetworkSend
+    blocks?
+    ensures result <= bytes.length - sent
+{
+    let out: |net|::TransferOutcome = blocks? |net|::NetworkService::send_flow(flow, @bytes[sent..bytes.length]);
+    transition out {
+        |net|::TransferOutcome::Ok { count } -> clamp_count(count, bytes.length - sent),
+        |net|::TransferOutcome::Error { .. } -> (0)
+    }
+
+    machine clamp_count(count: u64, max_len: u64) -> u64
+        ensures result <= max_len
+    {
+        transition count <= max_len {
+            true -> (count),
+            false -> (0)
+        }
+    }
+}
+
+machine send_all_flow_loop(flow: @|net|::ConnectedFlow, bytes: @[u8], sent: u64, remaining: u64) -> bool
+    requires sent <= bytes.length
+    reaches |net_auth|::NetworkSend
+    blocks?
+    terminates by remaining
+{
+    transition sent < bytes.length && remaining > 0 {
+        true -> blocks? send_all_flow_step(flow, bytes, sent, remaining),
+        false -> (sent == bytes.length)
+    }
+}
+
+machine send_all_flow_step(flow: @|net|::ConnectedFlow, bytes: @[u8], sent: u64, remaining: u64) -> bool
+    requires sent < bytes.length && remaining > 0
+    reaches |net_auth|::NetworkSend
+    blocks?
+    terminates by remaining
+{
+    let n: u64 = blocks? send_flow_once(flow, bytes, sent);
+    transition n > 0 {
+        true -> blocks? send_all_flow_loop(flow, bytes, sent + n, remaining - 1),
+        false -> (false)
+    }
+}
+
+machine send_all_flow(flow: @|net|::ConnectedFlow, bytes: @[u8]) -> bool
+reaches |net_auth|::NetworkSend
+blocks?
+{
+    blocks? send_all_flow_loop(flow, bytes, 0, 128)
+}
+
+machine write_http_json_response(
+    flow: @|net|::ConnectedFlow,
+    resp_buf: @mutable [u8; 8192],
+    status_code: u64,
+    body: @[u8]
+) -> bool
+reaches |net_auth|::NetworkSend
+blocks?
+{
+    let p0: u64 = buf_append_bytes(@mutable resp_buf[..], 0, "HTTP/1.1 ");
+    let p1: u64 = append_status(resp_buf, p0, status_code);
+    let p2: u64 = buf_append_bytes(@mutable resp_buf[..], p1, "\r\nContent-Type: application/json\r\nContent-Length: ");
+    let p3: u64 = buf_append_u64(@mutable resp_buf[..], p2, body.length);
+    let p4: u64 = buf_append_bytes(@mutable resp_buf[..], p3, "\r\nConnection: close\r\n\r\n");
+    let total: u64 = buf_append_bytes(@mutable resp_buf[..], p4, body);
+    blocks? send_all_flow(flow, @resp_buf[0..total])
+
+    machine append_status(resp_buf: @mutable [u8; 8192], pos: u64, code: u64) -> u64
+        requires pos <= 8192
+        ensures result <= 8192
+    {
+        transition code {
+            200 -> buf_append_bytes(@mutable resp_buf[..], pos, "200 OK"),
+            400 -> buf_append_bytes(@mutable resp_buf[..], pos, "400 Bad Request"),
+            404 -> buf_append_bytes(@mutable resp_buf[..], pos, "404 Not Found"),
+            _ -> buf_append_bytes(@mutable resp_buf[..], pos, "500 Internal Server Error")
+        }
+    }
+}
+
+machine is_http_request_complete(req_buf: @[u8; 8192], received: u64) -> bool
+    requires received <= 8192
+{
+    let hdr_end: u64 = find_header_end(@req_buf[..], received);
+    transition hdr_end > 0 && hdr_end <= received {
+        true -> check_body(req_buf, received, hdr_end),
+        false -> (false)
+    }
+
+    machine check_body(req_buf: @[u8; 8192], received: u64, hdr_end: u64) -> bool
+        requires received <= 8192 && hdr_end <= received
+    {
+        let content_len: u64 = parse_content_length(@req_buf[..], hdr_end);
+        (received - hdr_end >= content_len)
+    }
+}
+
+machine copy_chunk_into_req_buf(
+    req_buf: @mutable [u8; 8192],
+    received: u64,
+    chunk: @[u8; 4096],
+    count: u64
+)
+    requires received <= 8192 && count <= 8192 - received && count <= 4096
+{
+    walk(req_buf, received, chunk, 0, count)
+
+    machine walk(req_buf: @mutable [u8; 8192], received: u64, chunk: @[u8; 4096], idx: u64, count: u64)
+        requires received <= 8192 && count <= 8192 - received && count <= 4096 && idx <= count
+        terminates by (idx, count) -> |nat|::Nat::BoundedDistance
+    {
+        transition idx < count {
+            true -> step(req_buf, received, chunk, idx, count),
+            false -> done()
+        }
+    }
+
+    machine step(req_buf: @mutable [u8; 8192], received: u64, chunk: @[u8; 4096], idx: u64, count: u64)
+        requires received <= 8192 && count <= 8192 - received && count <= 4096 && idx < count
+        terminates by (idx, count) -> |nat|::Nat::BoundedDistance
+    {
+        req_buf[received + idx] = chunk[idx];
+        walk(req_buf, received, chunk, idx + 1, count)
+    }
+
+    machine done() {}
+}
+
+machine receive_flow_once(flow: @|net|::ConnectedFlow, req_buf: @mutable [u8; 8192], received: u64) -> u64
+    requires received < 8192
+    reaches |net_auth|::NetworkReceive
+    blocks?
+    ensures result <= 8192 - received
+{
+    let space: u64 = 8192 - received;
+    let ask: u64 = match space <= 4096 {
+        true -> space,
+        false -> 4096
+    };
+    mutable chunk: [u8; 4096];
+    let out: |net|::TransferOutcome = blocks? |net|::NetworkService::receive_flow(flow, @mutable chunk[..], ask);
+    transition out {
+        |net|::TransferOutcome::Ok { count } -> copy_and_return(req_buf, received, @chunk, count, space),
+        |net|::TransferOutcome::Error { .. } -> (0)
+    }
+
+    machine copy_and_return(req_buf: @mutable [u8; 8192], received: u64, chunk: @[u8; 4096], count: u64, space: u64) -> u64
+        requires received < 8192 && space == 8192 - received
+        ensures result <= space
+    {
+        transition count <= space && count <= 4096 {
+            true -> do_copy(req_buf, received, chunk, count),
+            false -> (0)
+        }
+    }
+
+    machine do_copy(req_buf: @mutable [u8; 8192], received: u64, chunk: @[u8; 4096], count: u64) -> u64
+        requires received < 8192 && count <= 8192 - received && count <= 4096
+        ensures result == count && result <= 8192 - received
+    {
+        copy_chunk_into_req_buf(req_buf, received, chunk, count);
+        (count)
+    }
+}
+
+machine read_http_request_loop(flow: @|net|::ConnectedFlow, req_buf: @mutable [u8; 8192], received: u64, remaining: u64) -> u64
+    requires received <= 8192
+    reaches |net_auth|::NetworkReceive
+    blocks?
+    ensures result <= 8192
+    terminates by remaining
+{
+    let done_now: bool = is_http_request_complete(req_buf, received);
+    transition !done_now && received < 8192 && remaining > 0 {
+        true -> blocks? read_http_request_step(flow, req_buf, received, remaining),
+        false -> (received)
+    }
+}
+
+machine read_http_request_step(flow: @|net|::ConnectedFlow, req_buf: @mutable [u8; 8192], received: u64, remaining: u64) -> u64
+    requires received < 8192 && remaining > 0
+    reaches |net_auth|::NetworkReceive
+    blocks?
+    ensures result <= 8192
+    terminates by remaining
+{
+    let n: u64 = blocks? receive_flow_once(flow, req_buf, received);
+    transition n > 0 {
+        true -> blocks? read_http_request_loop(flow, req_buf, received + n, remaining - 1),
+        false -> (received)
+    }
+}
+
+machine read_http_request_bytes(
+    flow: @|net|::ConnectedFlow,
+    req_buf: @mutable [u8; 8192]
+) -> u64
+reaches |net_auth|::NetworkReceive
+blocks?
+ensures result <= 8192
+{
+    blocks? read_http_request_loop(flow, req_buf, 0, 64)
+}
+
+machine handle_http_connection(
+    this: @mutable HttpIpcServer,
+    engine: @mutable |squalr_engine|::SqualrEngine,
+    flow: @|net|::ConnectedFlow
+)
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation + |wait_wake|::WaitWake
+blocks?
+terminates?
+crashes? Abort
+crashes? Trap
+{
+    let total: u64 = blocks? read_http_request_bytes(flow, @mutable this.req_buf);
+    let hdr_end: u64 = find_header_end(@this.req_buf[..], total);
+    transition hdr_end > 0 && hdr_end <= total {
+        true -> blocks? route_request(this, engine, flow, total, hdr_end),
+        false -> blocks? bad_request(this, flow, "{\"success\":false,\"error\":\"Invalid HTTP IPC request.\"}")
+    }
+
+    machine bad_request(this: @mutable HttpIpcServer, flow: @|net|::ConnectedFlow, json: @[u8])
+        reaches |net_auth|::NetworkSend
+        blocks?
+    {
+        _ = blocks? write_http_json_response(flow, @mutable this.resp_buf, 400, json);
+    }
+
+    machine route_request(
+        this: @mutable HttpIpcServer,
+        engine: @mutable |squalr_engine|::SqualrEngine,
+        flow: @|net|::ConnectedFlow,
+        total: u64,
+        hdr_end: u64
+    )
+        requires total <= 8192 && hdr_end <= total
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        let req: ParsedHttpRequest = parse_http_request(@this.req_buf[..], total, hdr_end);
+        transition req.ok {
+            true -> blocks? dispatch_route(this, engine, flow, req),
+            false -> blocks? bad_request(this, flow, "{\"success\":false,\"error\":\"Invalid HTTP IPC request line.\"}")
+        }
+    }
+
+    machine dispatch_route(
+        this: @mutable HttpIpcServer,
+        engine: @mutable |squalr_engine|::SqualrEngine,
+        flow: @|net|::ConnectedFlow,
+        req: ParsedHttpRequest
+    )
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        transition req.method_kind == 1 && req.route_kind == 1 {
+            true -> blocks? serve_health(this, flow),
+            false -> blocks? check_events(this, engine, flow, req)
+        }
+    }
+
+    machine serve_health(this: @mutable HttpIpcServer, flow: @|net|::ConnectedFlow)
+        reaches |net_auth|::NetworkSend
+        blocks?
+    {
+        _ = blocks? write_http_json_response(
+            flow,
+            @mutable this.resp_buf,
+            200,
+            "{\"success\":true,\"service\":\"squalr-http-ipc\"}"
+        );
+    }
+
+    machine check_events(
+        this: @mutable HttpIpcServer,
+        engine: @mutable |squalr_engine|::SqualrEngine,
+        flow: @|net|::ConnectedFlow,
+        req: ParsedHttpRequest
+    )
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        transition req.method_kind == 1 && req.route_kind == 3 {
+            true -> blocks? serve_events(this, flow),
+            false -> blocks? check_command(this, engine, flow, req)
+        }
+    }
+
+    machine serve_events(this: @mutable HttpIpcServer, flow: @|net|::ConnectedFlow)
+        reaches |net_auth|::NetworkSend
+        blocks?
+    {
+        let p0: u64 = buf_append_bytes(@mutable this.body_buf[..], 0, "{\"success\":true,\"events\":[],\"latest_event_id\":");
+        let p1: u64 = buf_append_u64(@mutable this.body_buf[..], p0, this.latest_event_id);
+        let len: u64 = buf_append_bytes(@mutable this.body_buf[..], p1, "}");
+        _ = blocks? write_http_json_response(flow, @mutable this.resp_buf, 200, @this.body_buf[0..len]);
+    }
+
+    machine check_command(
+        this: @mutable HttpIpcServer,
+        engine: @mutable |squalr_engine|::SqualrEngine,
+        flow: @|net|::ConnectedFlow,
+        req: ParsedHttpRequest
+    )
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        transition req.method_kind == 2 && req.route_kind == 2 {
+            true -> blocks? serve_command(this, engine, flow, req),
+            false -> blocks? serve_not_found(this, flow)
+        }
+    }
+
+    machine serve_not_found(this: @mutable HttpIpcServer, flow: @|net|::ConnectedFlow)
+        reaches |net_auth|::NetworkSend
+        blocks?
+    {
+        _ = blocks? write_http_json_response(
+            flow,
+            @mutable this.resp_buf,
+            404,
+            "{\"success\":false,\"error\":\"Unknown HTTP IPC endpoint.\"}"
+        );
+    }
+
+    machine serve_command(
+        this: @mutable HttpIpcServer,
+        engine: @mutable |squalr_engine|::SqualrEngine,
+        flow: @|net|::ConnectedFlow,
+        req: ParsedHttpRequest
+    )
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        transition req.body_start <= 8192 && req.body_len <= 8192 - req.body_start {
+            true -> blocks? parse_and_exec(this, engine, flow, req.body_start, req.body_start + req.body_len),
+            false -> blocks? bad_request(this, flow, "{\"success\":false,\"error\":\"Invalid HTTP IPC request body.\"}")
+        }
+    }
+
+    machine parse_and_exec(
+        this: @mutable HttpIpcServer,
+        engine: @mutable |squalr_engine|::SqualrEngine,
+        flow: @|net|::ConnectedFlow,
+        b_start: u64,
+        b_end: u64
+    )
+        requires b_start <= b_end && b_end <= 8192
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        let cmd_len: u64 = extract_command_text(@this.req_buf[b_start..b_end], @mutable this.cmd_buf);
+        transition cmd_len > 0 && cmd_len <= 512 {
+            true -> blocks? exec_cmd(this, engine, flow, cmd_len),
+            false -> blocks? bad_request(this, flow, "{\"success\":false,\"error\":\"Missing or empty command in HTTP IPC body.\"}")
+        }
+    }
+
+    machine exec_cmd(
+        this: @mutable HttpIpcServer,
+        engine: @mutable |squalr_engine|::SqualrEngine,
+        flow: @|net|::ConnectedFlow,
+        cmd_len: u64
+    )
+        requires cmd_len <= 512
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        let parsed: |command_line_parser|::CommandLineParse =
+            |command_line_parser|::command_line_parser_parse(@this.cmd_buf[0..cmd_len]);
+        transition parsed {
+            |command_line_parser|::CommandLineParse::Parsed { command } -> blocks? run_parsed(this, engine, flow, command),
+            _ -> blocks? bad_request(this, flow, "{\"success\":false,\"error\":\"Invalid command in HTTP IPC request.\"}")
+        }
+    }
+
+    machine run_parsed(
+        this: @mutable HttpIpcServer,
+        engine: @mutable |squalr_engine|::SqualrEngine,
+        flow: @|net|::ConnectedFlow,
+        command: |command_line_command|::CommandLineCommand
+    )
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        transition command {
+            |command_line_command|::CommandLineCommand::Privileged { command as priv_cmd } ->
+                blocks? dispatch_priv(this, engine, flow, priv_cmd),
+            _ -> blocks? bad_request(this, flow, "{\"success\":false,\"error\":\"HTTP IPC /command requires a privileged command.\"}")
+        }
+    }
+
+    machine dispatch_priv(
+        this: @mutable HttpIpcServer,
+        engine: @mutable |squalr_engine|::SqualrEngine,
+        flow: @|net|::ConnectedFlow,
+        priv_cmd: |privileged_command|::PrivilegedCommand
+    )
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        |squalr_engine|::squalr_engine_dispatch_invocation_into(engine, priv_cmd, @mutable this.mailbox);
+        let len: u64 = encode_privileged_response_json(@this.mailbox, @mutable this.body_buf);
+        _ = blocks? write_http_json_response(flow, @mutable this.resp_buf, 200, @this.body_buf[0..len]);
+    }
+}
+
+machine http_ipc_accept_loop(
+    this: @mutable HttpIpcServer,
+    engine: @mutable |squalr_engine|::SqualrEngine,
+    listener: @|net|::ListenerSocket
+)
+reaches |net_auth|::NetworkServe + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation + |wait_wake|::WaitWake
+blocks?
+terminates?
+crashes? Abort
+crashes? Trap
+{
+    let accepted: |net|::FlowOutcome = blocks? |net|::NetworkService::accept_flow(listener);
+    transition accepted {
+        |net|::FlowOutcome::Ok { flow } -> blocks? http_ipc_serve_one(this, engine, listener, flow),
+        |net|::FlowOutcome::Error { .. } -> {}
+    }
+}
+
+machine http_ipc_serve_one(
+    this: @mutable HttpIpcServer,
+    engine: @mutable |squalr_engine|::SqualrEngine,
+    listener: @|net|::ListenerSocket,
+    flow: |net|::ConnectedFlow
+)
+reaches |net_auth|::NetworkServe + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation + |wait_wake|::WaitWake
+blocks?
+terminates?
+crashes? Abort
+crashes? Trap
+{
+    blocks? handle_http_connection(this, engine, @flow);
+    _ = blocks? |net|::NetworkService::close_flow(flow);
+    transition { _ -> blocks? http_ipc_accept_loop(this, engine, listener) }
+}
+
+// Run the HTTP IPC TCP server on `bind_addr` (`host:port`). Returns `false` if
+// address parsing, resolution, or listener bind fails.
+public machine http_ipc_server_run(
+    this: @mutable HttpIpcServer,
+    engine: @mutable |squalr_engine|::SqualrEngine,
+    bind_addr: @[u8]
+) -> bool
+reaches |process_authority|::StandardOutput + |net_auth|::Network + |net_auth|::NetworkResolveName + |net_auth|::NetworkServe + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation + |wait_wake|::WaitWake
+blocks?
+terminates?
+crashes? Abort
+crashes? Trap
+{
+    let parsed: ParsedBindAddr = parse_bind_address(bind_addr);
+    transition parsed.ok && parsed.host_start < parsed.host_end && parsed.host_end <= bind_addr.length {
+        true -> blocks? resolve_and_bind(this, engine, bind_addr, parsed),
+        false -> fail_msg("Failed to parse --http-ipc bind address.")
+    }
+
+    machine fail_msg(msg: @[u8]) -> bool
+        reaches |process_authority|::StandardOutput
+    {
+        |console|::Console::write_line(msg);
+        (false)
+    }
+
+    machine resolve_and_bind(
+        this: @mutable HttpIpcServer,
+        engine: @mutable |squalr_engine|::SqualrEngine,
+        bind_addr: @[u8],
+        parsed: ParsedBindAddr
+    ) -> bool
+        requires parsed.host_start < parsed.host_end && parsed.host_end <= bind_addr.length
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        let family: |net|::AddressFamily = match parsed.is_ipv6 {
+            true -> |net|::AddressFamily::Ipv6,
+            false -> |net|::AddressFamily::Ipv4
+        };
+        let resolved: |net|::ResolveOutcome = blocks? |net|::NetworkService::resolve_name(
+            @bind_addr[parsed.host_start..parsed.host_end],
+            parsed.port,
+            family
+        );
+        transition resolved {
+            |net|::ResolveOutcome::Ok { address } -> blocks? do_bind(this, engine, bind_addr, address),
+            |net|::ResolveOutcome::Error { .. } -> fail_msg("Failed to resolve --http-ipc bind address.")
+        }
+    }
+
+    machine do_bind(
+        this: @mutable HttpIpcServer,
+        engine: @mutable |squalr_engine|::SqualrEngine,
+        bind_addr: @[u8],
+        address: |net|::EndpointAddress
+    ) -> bool
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        let bound: |net|::ListenerOutcome = blocks? |net|::NetworkService::bind_listener(address, 16);
+        transition bound {
+            |net|::ListenerOutcome::Ok { listener } -> blocks? serve_loop(this, engine, bind_addr, listener),
+            |net|::ListenerOutcome::Error { .. } -> fail_msg("Failed to bind HTTP IPC server listener.")
+        }
+    }
+
+    machine serve_loop(
+        this: @mutable HttpIpcServer,
+        engine: @mutable |squalr_engine|::SqualrEngine,
+        bind_addr: @[u8],
+        listener: |net|::ListenerSocket
+    ) -> bool
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        |console|::Console::write_line("HTTP IPC server listening.");
+        blocks? http_ipc_accept_loop(this, engine, @listener);
+        _ = blocks? |net|::NetworkService::close_listener(listener);
+        (true)
+    }
+}
