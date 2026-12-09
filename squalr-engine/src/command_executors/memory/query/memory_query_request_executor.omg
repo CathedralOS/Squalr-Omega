@@ -1,43 +1,55 @@
+use {omega}/language/core/authority/filesystem_authority.omg;
 use {omega}/language/core/math/nat.omg;
 use {squalr_engine_api}/src/commands/memory/query/memory_query_request.omg;
 use {squalr_engine_api}/src/commands/memory/query/memory_query_response.omg;
+use {squalr_engine_api}/src/plugins/memory_view/page_retrieval_mode.omg;
 use {squalr_engine_api}/src/structures/memory/normalized_module.omg;
 use {squalr_engine_api}/src/structures/memory/normalized_region.omg;
+use {squalr_engine_api}/src/structures/processes/opened_process_info.omg;
 use {squalr_engine_session}/src/engine_privileged_state.omg;
+use {squalr_engine_session}/src/os/engine_os_provider.omg;
 use {squalr_engine_session}/src/os/supplied_memory_source.omg;
+use {squalr_engine_targets}/src/target_providers.omg;
 
 // Port of command_executors/memory/query/memory_query_request_executor.rs:
-// an opened process enumerates the target's virtual pages and modules;
-// upstream sorts both (pages ascending, modules by base address) before
-// answering. No process answers the upstream default — an empty, failed
-// response.
-//
-// Named deviations:
-// - Upstream's `PageRetrievalMode` maps onto the session enum and the OS
-//   query selects page subsets by mode; the supplied memory source's page
-//   bounds enumerate its supplied regions in order — retrieval-mode
-//   filtering is a supplied-source decision, so the mode is carried on the
-//   request but not interpreted here.
-// - Upstream sorts pages and modules before answering; the port emits the
-//   supplied order (the adapter seeds regions/modules in order already).
+// an opened process enumerates the target's virtual pages and modules.
+// When a supplied test memory source is populated, emits its regions/modules;
+// otherwise streams live `/proc/<pid>/maps` pages via `EngineOsProviders`.
 public data MemoryQueryRequestExecutor {}
+
+machine mode_to_tag(mode: |page_retrieval_mode|::PageRetrievalMode) -> u8 {
+    transition mode {
+        |page_retrieval_mode|::PageRetrievalMode::FromUserMode -> (0u8),
+        |page_retrieval_mode|::PageRetrievalMode::FromSettings -> (1u8),
+        |page_retrieval_mode|::PageRetrievalMode::FromModules -> (2u8),
+        |page_retrieval_mode|::PageRetrievalMode::FromNonModules -> (3u8),
+        |page_retrieval_mode|::PageRetrievalMode::FromVirtualModules -> (4u8)
+    }
+}
 
 public machine memory_query_request_executor_execute(
     engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
     memory_query_request: @|memory_query_request|::MemoryQueryRequest
 ) -> |memory_query_response|::MemoryQueryResponse
+reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+terminates?
 crashes? Abort
 {
     let hoist1: bool = |engine_privileged_state|::engine_privileged_state_has_opened_process(engine_privileged_state);
     transition hoist1 {
-        true -> query(engine_privileged_state),
+        true -> query(engine_privileged_state, memory_query_request),
         false -> (|memory_query_response|::memory_query_response_new(false)),
         _ -> (|memory_query_response|::memory_query_response_new(false))
     }
 
     machine query(
-        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState
-    ) -> |memory_query_response|::MemoryQueryResponse crashes? Abort {
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        memory_query_request: @|memory_query_request|::MemoryQueryRequest
+    ) -> |memory_query_response|::MemoryQueryResponse
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
         mutable response: |memory_query_response|::MemoryQueryResponse = |memory_query_response|::memory_query_response_new(true);
         let empty_module_name: [u8; 1] = [0];
         mutable supplied_modules: [|normalized_module|::NormalizedModule; 8] = [
@@ -54,13 +66,109 @@ crashes? Abort
         let source: @|supplied_memory_source|::SuppliedMemorySource =
             |engine_privileged_state|::engine_privileged_state_get_supplied_memory_source(engine_privileged_state);
         let region_count: u64 = |supplied_memory_source|::supplied_memory_source_get_region_count(source);
-        transition { _ -> pages(
-            engine_privileged_state,
-            @mutable response,
-            @supplied_modules,
-            supplied_module_count,
-            region_count,
-            0) }
+        transition region_count > 0 {
+            true -> pages(
+                engine_privileged_state,
+                @mutable response,
+                @supplied_modules,
+                supplied_module_count,
+                region_count,
+                0),
+            false -> live_pages_open(
+                engine_privileged_state,
+                memory_query_request,
+                @mutable response,
+                @supplied_modules,
+                supplied_module_count)
+        }
+    }
+
+    machine live_pages_open(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        memory_query_request: @|memory_query_request|::MemoryQueryRequest,
+        response: @mutable |memory_query_response|::MemoryQueryResponse,
+        supplied_modules: @[|normalized_module|::NormalizedModule; 8],
+        module_count: u64
+    ) -> |memory_query_response|::MemoryQueryResponse
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        let mode: |page_retrieval_mode|::PageRetrievalMode =
+            |memory_query_request|::memory_query_request_get_page_retrieval_mode(memory_query_request);
+        let tag: u8 = mode_to_tag(mode);
+        let opened: |opened_process_info|::OpenedProcessInfo =
+            |engine_privileged_state|::engine_privileged_state_get_opened_process(engine_privileged_state);
+        let providers: @mutable |engine_os_provider|::EngineOsProviders =
+            |engine_privileged_state|::engine_privileged_state_get_os_providers(engine_privileged_state);
+        let open_res: |target_providers|::MemoryBoundsOpen =
+            |engine_os_provider|::engine_os_providers_open_page_bounds(providers, @opened, tag);
+        transition |target_providers|::memory_bounds_open_is_opened(@open_res) {
+            true -> live_pages_step(engine_privileged_state, response, supplied_modules, module_count, 0),
+            false -> modules(engine_privileged_state, response, supplied_modules, module_count, 0)
+        }
+    }
+
+    machine live_pages_step(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        response: @mutable |memory_query_response|::MemoryQueryResponse,
+        supplied_modules: @[|normalized_module|::NormalizedModule; 8],
+        module_count: u64,
+        pulled: u64
+    ) -> |memory_query_response|::MemoryQueryResponse
+        requires pulled <= 4096
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        transition pulled < 4096 {
+            true -> live_pages_pull(engine_privileged_state, response, supplied_modules, module_count, pulled),
+            false -> live_pages_close(engine_privileged_state, response, supplied_modules, module_count)
+        }
+    }
+
+    machine live_pages_pull(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        response: @mutable |memory_query_response|::MemoryQueryResponse,
+        supplied_modules: @[|normalized_module|::NormalizedModule; 8],
+        module_count: u64,
+        pulled: u64
+    ) -> |memory_query_response|::MemoryQueryResponse
+        requires pulled < 4096
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        mutable page: |normalized_region|::NormalizedRegion = |normalized_region|::normalized_region_new(0, 0);
+        let providers: @mutable |engine_os_provider|::EngineOsProviders =
+            |engine_privileged_state|::engine_privileged_state_get_os_providers(engine_privileged_state);
+        let step_res: |target_providers|::MemoryBoundsStep =
+            |engine_os_provider|::engine_os_providers_next_page_bounds_region(providers, @mutable page);
+        transition |target_providers|::memory_bounds_step_is_region(@step_res) {
+            true -> {
+                let pushed: bool = |memory_query_response|::memory_query_response_push_virtual_page(response, @page);
+                transition pushed {
+                    true -> live_pages_step(engine_privileged_state, response, supplied_modules, module_count, pulled + 1),
+                    false -> live_pages_close(engine_privileged_state, response, supplied_modules, module_count)
+                }
+            },
+            false -> live_pages_close(engine_privileged_state, response, supplied_modules, module_count)
+        }
+    }
+
+    machine live_pages_close(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        response: @mutable |memory_query_response|::MemoryQueryResponse,
+        supplied_modules: @[|normalized_module|::NormalizedModule; 8],
+        module_count: u64
+    ) -> |memory_query_response|::MemoryQueryResponse
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        crashes? Abort
+    {
+        let providers: @mutable |engine_os_provider|::EngineOsProviders =
+            |engine_privileged_state|::engine_privileged_state_get_os_providers(engine_privileged_state);
+        |engine_os_provider|::engine_os_providers_close_page_bounds(providers);
+        transition { _ -> modules(engine_privileged_state, response, supplied_modules, module_count, 0) }
     }
 
     machine pages(
