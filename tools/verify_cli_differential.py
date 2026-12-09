@@ -153,6 +153,58 @@ def verify_binary(label: str, binary: Path, subject_bin: Optional[Path]) -> List
         f"rc={r.returncode}",
     )
 
+    # 5b. one-shot settings list (general, memory, scan)
+    for sub, marker in [
+        ("general", "debug_engine_request_delay_ms"),
+        ("memory", "memory_type_private"),
+        ("scan", "results_page_size"),
+    ]:
+        r = run_cli(binary, ["settings", sub, "list"])
+        combined = r.stdout + "\n" + r.stderr
+        record(
+            f"settings_{sub}_list",
+            r.returncode == 0 and marker in combined,
+            f"rc={r.returncode}",
+        )
+
+    # 5c. Disk project lifecycle (create -> project.json -> open/save/close -> delete)
+    with tempfile.TemporaryDirectory(prefix="squalr_cli_proj_") as proj_tmp:
+        proj_dir = Path(proj_tmp) / "diff_project"
+        r_create = run_cli(binary, ["project", "create", "-p", str(proj_dir)])
+        created_json = (proj_dir / "project.json").is_file()
+        proj_repl = subprocess.Popen(
+            [str(binary)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            assert proj_repl.stdin is not None
+            for line, delay in [
+                (f"project open -p {proj_dir}\n", 0.25),
+                ("project save\n", 0.25),
+                ("project close\n", 0.25),
+                ("quit\n", 0.0),
+            ]:
+                proj_repl.stdin.write(line)
+                proj_repl.stdin.flush()
+                if delay > 0.0:
+                    time.sleep(delay)
+            proj_repl.communicate(timeout=15.0)
+            repl_rc = proj_repl.returncode
+        finally:
+            if proj_repl.poll() is None:
+                proj_repl.kill()
+                proj_repl.wait()
+        r_delete = run_cli(binary, ["project", "delete", "-p", str(proj_dir)])
+        deleted_ok = not proj_dir.exists()
+        record(
+            "project_disk_lifecycle",
+            r_create.returncode == 0 and created_json and repl_rc == 0 and r_delete.returncode == 0 and deleted_ok,
+            f"create_rc={r_create.returncode} json={created_json} repl_rc={repl_rc} delete_rc={r_delete.returncode} deleted={deleted_ok}",
+        )
+
     # 6. live TCP --http-ipc (/health, /events, /unknown 404, /command)
     port = pick_free_port()
     srv = subprocess.Popen(
@@ -219,7 +271,7 @@ def verify_binary(label: str, binary: Path, subject_bin: Optional[Path]) -> List
             srv.kill()
             srv.wait()
 
-    # 7. Live child-process attach + /proc/<pid>/maps query + /proc/<pid>/mem scan & results list
+    # 7. Live child-process attach + /proc/<pid>/maps query + /proc/<pid>/mem scan, write & rescan
     if subject_bin is not None:
         subject = subprocess.Popen(
             [str(subject_bin)],
@@ -275,7 +327,7 @@ def verify_binary(label: str, binary: Path, subject_bin: Optional[Path]) -> List
                         repl_proc.kill()
                         repl_proc.wait()
 
-                # 7b. Synchronous --http-ipc live child workflow via serde PrivilegedCommand JSON
+                # 7b. Synchronous --http-ipc live child workflow: initial scan -> write (+5) -> delta rescan -> relative unchanged rescan
                 ipc_port = pick_free_port()
                 ipc_srv = subprocess.Popen(
                     [str(binary), "--http-ipc", f"127.0.0.1:{ipc_port}"],
@@ -296,7 +348,7 @@ def verify_binary(label: str, binary: Path, subject_bin: Optional[Path]) -> List
                             body=json.dumps(payload).encode("utf-8"),
                         )
 
-                    st_open, b_open = post_cmd(
+                    st_open, _ = post_cmd(
                         {
                             "Process": {
                                 "Open": {
@@ -309,7 +361,7 @@ def verify_binary(label: str, binary: Path, subject_bin: Optional[Path]) -> List
                             }
                         }
                     )
-                    st_query, b_query = post_cmd(
+                    st_query, _ = post_cmd(
                         {
                             "Memory": {
                                 "Query": {
@@ -320,8 +372,8 @@ def verify_binary(label: str, binary: Path, subject_bin: Optional[Path]) -> List
                             }
                         }
                     )
-                    st_new, b_new = post_cmd({"Scan": {"New": {"scan_new_request": {}}}})
-                    st_scan, b_scan = post_cmd(
+                    st_new, _ = post_cmd({"Scan": {"New": {"scan_new_request": {}}}})
+                    st_scan, _ = post_cmd(
                         {
                             "Scan": {
                                 "ElementScan": {
@@ -365,7 +417,86 @@ def verify_binary(label: str, binary: Path, subject_bin: Optional[Path]) -> List
                     record(
                         "live_child_http_ipc_scan",
                         all_ok,
-                        f"statuses={(st_open, st_query, st_new, st_scan, st_list)} page=0x{page_hex} body={b_list[:160]}",
+                        f"statuses={(st_open, st_query, st_new, st_scan, st_list)} page=0x{page_hex} body={b_list[:140]}",
+                    )
+
+                    # Mutate live child memory (+5) and verify Delta (+5) + Relative (Unchanged) rescans
+                    bumped_bytes = list(struct.pack("<Q", MAGIC_U64_LE + 5))
+                    st_write, b_write = post_cmd(
+                        {
+                            "Memory": {
+                                "Write": {
+                                    "memory_write_request": {
+                                        "address": page_addr_int,
+                                        "module_name": "",
+                                        "value": bumped_bytes,
+                                        "write_mode": "Raw",
+                                    }
+                                }
+                            }
+                        }
+                    )
+                    st_delta, _ = post_cmd(
+                        {
+                            "Scan": {
+                                "ElementScan": {
+                                    "element_scan_request": {
+                                        "scan_constraints": [
+                                            {
+                                                "scan_compare_type": {"Delta": "IncreasedByX"},
+                                                "anonymous_value_string": {
+                                                    "anonymous_value_string": "5",
+                                                    "anonymous_value_string_format": "Decimal",
+                                                    "container_type": "None",
+                                                },
+                                            }
+                                        ],
+                                        "data_type_refs": [{"data_type_id": "u64"}],
+                                    }
+                                }
+                            }
+                        }
+                    )
+                    st_unchanged, _ = post_cmd(
+                        {
+                            "Scan": {
+                                "ElementScan": {
+                                    "element_scan_request": {
+                                        "scan_constraints": [
+                                            {
+                                                "scan_compare_type": {"Relative": "Unchanged"},
+                                                "anonymous_value_string": None,
+                                            }
+                                        ],
+                                        "data_type_refs": [{"data_type_id": "u64"}],
+                                    }
+                                }
+                            }
+                        }
+                    )
+                    st_list2, b_list2 = post_cmd(
+                        {
+                            "Results": {
+                                "List": {
+                                    "results_list_request": {
+                                        "page_index": 0,
+                                        "data_type_filters": None,
+                                    }
+                                }
+                            }
+                        }
+                    )
+                    rescan_ok = (
+                        st_write == 200
+                        and st_delta == 200
+                        and st_unchanged == 200
+                        and st_list2 == 200
+                        and ((page_hex.lower() in b_list2.lower()) or (page_addr_dec in b_list2))
+                    )
+                    record(
+                        "live_child_http_ipc_write_and_rescan",
+                        rescan_ok,
+                        f"statuses={(st_write, st_delta, st_unchanged, st_list2)} page=0x{page_hex} body={b_list2[:140]}",
                     )
                 except Exception as exc:
                     record("live_child_http_ipc_scan", False, f"exception: {exc}")
