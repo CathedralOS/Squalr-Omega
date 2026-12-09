@@ -1,0 +1,237 @@
+use {omega}/language/core/authority/filesystem_authority.omg as filesystem_authority;
+use {squalr_engine_api}/src/commands/project_symbols/update/project_symbols_update_request.omg;
+use {squalr_engine_api}/src/commands/project_symbols/update/project_symbols_update_response.omg;
+use {squalr_engine_api}/src/structures/projects/project.omg;
+use {squalr_engine_api}/src/structures/projects/project_info.omg;
+use {squalr_engine_api}/src/structures/projects/project_symbol_catalog.omg;
+use {squalr_engine_api}/src/structures/projects/project_symbol_claim.omg;
+use {squalr_engine_api}/src/structures/projects/project_symbol_module.omg;
+use {squalr_engine_api}/src/structures/projects/project_symbol_module_field.omg;
+use {squalr_engine_session}/src/engine_privileged_state.omg;
+use {squalr_engine_session}/src/engine_unprivileged_state.omg;
+use {squalr_engine_session}/src/projects/project_manager.omg;
+use src/command_executors/project_symbols/project_symbol_catalog_persistence.omg;
+
+// Port of command_executors/project_symbols/update/project_symbols_update_request_executor.rs —
+// updates display name and/or struct layout id on a matching symbol claim or
+// module field, saves to disk, and syncs the privileged registry.
+public data ProjectSymbolsUpdateRequestExecutor {}
+
+public machine project_symbols_update_request_executor_execute(
+    engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+    engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+    request: @|project_symbols_update_request|::ProjectSymbolsUpdateRequest
+) -> |project_symbols_update_response|::ProjectSymbolsUpdateResponse
+reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+{
+    let has_proj: bool = |project_manager|::project_manager_get_has_opened_project(
+        |engine_unprivileged_state|::engine_unprivileged_state_get_project_manager(engine_unprivileged_state)
+    );
+    let locator_key: @[u8] = |project_symbols_update_request|::project_symbols_update_request_get_symbol_locator_key(request);
+    let has_name: bool = |project_symbols_update_request|::project_symbols_update_request_has_display_name(request);
+    let name_slice: @[u8] = |project_symbol_catalog_persistence|::sym_trim_slice(
+        |project_symbols_update_request|::project_symbols_update_request_get_display_name(request)
+    );
+    let has_layout: bool = |project_symbols_update_request|::project_symbols_update_request_has_struct_layout_id(request);
+    let layout_slice: @[u8] = |project_symbol_catalog_persistence|::sym_trim_slice(
+        |project_symbols_update_request|::project_symbols_update_request_get_struct_layout_id(request)
+    );
+    let apply_name: bool = has_name && name_slice.length > 0;
+    let apply_layout: bool = has_layout && layout_slice.length > 0;
+    transition has_proj && locator_key.length > 0 && (apply_name || apply_layout) {
+        true -> run(engine_unprivileged_state, engine_privileged_state, locator_key, apply_name, name_slice, apply_layout, layout_slice),
+        false -> (|project_symbols_update_response|::project_symbols_update_response_default())
+    }
+
+    machine run(
+        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        locator_key: @[u8],
+        apply_name: bool,
+        name_slice: @[u8],
+        apply_layout: bool,
+        layout_slice: @[u8]
+    ) -> |project_symbols_update_response|::ProjectSymbolsUpdateResponse
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    {
+        let did_update: bool = apply_update(engine_unprivileged_state, locator_key, apply_name, name_slice, apply_layout, layout_slice);
+        transition did_update {
+            true -> persist(engine_unprivileged_state, engine_privileged_state, locator_key),
+            false -> (|project_symbols_update_response|::project_symbols_update_response_default())
+        }
+    }
+
+    machine apply_update(
+        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+        locator_key: @[u8],
+        apply_name: bool,
+        name_slice: @[u8],
+        apply_layout: bool,
+        layout_slice: @[u8]
+    ) -> bool {
+        let proj: @mutable |project|::Project = |project_manager|::project_manager_borrow_opened_project_mut(
+            |engine_unprivileged_state|::engine_unprivileged_state_borrow_project_manager_mut(engine_unprivileged_state)
+        );
+        let info: @mutable |project_info|::ProjectInfo = |project|::project_borrow_project_info_mut(proj);
+        let cat: @mutable |project_symbol_catalog|::ProjectSymbolCatalog = |project_info|::project_info_borrow_project_symbol_catalog_mut(info);
+        let claim_pos: u64 = |project_symbol_catalog|::project_symbol_catalog_find_symbol_claim_position(cat, locator_key);
+        transition claim_pos < cat.symbol_claim_count && claim_pos < 128 {
+            true -> update_claim(cat, claim_pos, apply_name, name_slice, apply_layout, layout_slice),
+            false -> try_module_field(cat, locator_key, apply_name, name_slice, apply_layout, layout_slice)
+        }
+    }
+
+    machine update_claim(
+        cat: @mutable |project_symbol_catalog|::ProjectSymbolCatalog,
+        claim_pos: u64,
+        apply_name: bool,
+        name_slice: @[u8],
+        apply_layout: bool,
+        layout_slice: @[u8]
+    ) -> bool
+        requires claim_pos < cat.symbol_claim_count && claim_pos < 128
+    {
+        let claim: @mutable |project_symbol_claim|::ProjectSymbolClaim =
+            |project_symbol_catalog|::project_symbol_catalog_get_symbol_claim_mut(cat, claim_pos);
+        maybe_set_claim_name(claim, apply_name, name_slice);
+        maybe_set_claim_layout(claim, apply_layout, layout_slice);
+        (true)
+    }
+
+    machine maybe_set_claim_name(claim: @mutable |project_symbol_claim|::ProjectSymbolClaim, apply: bool, val: @[u8]) {
+        transition apply {
+            true -> set_it(claim, val),
+            false -> done()
+        }
+        machine set_it(claim: @mutable |project_symbol_claim|::ProjectSymbolClaim, val: @[u8]) {
+            |project_symbol_claim|::project_symbol_claim_set_display_name(claim, val);
+        }
+        machine done() {}
+    }
+
+    machine maybe_set_claim_layout(claim: @mutable |project_symbol_claim|::ProjectSymbolClaim, apply: bool, val: @[u8]) {
+        transition apply {
+            true -> set_it(claim, val),
+            false -> done()
+        }
+        machine set_it(claim: @mutable |project_symbol_claim|::ProjectSymbolClaim, val: @[u8]) {
+            |project_symbol_claim|::project_symbol_claim_set_struct_layout_id(claim, val);
+        }
+        machine done() {}
+    }
+
+    machine try_module_field(
+        cat: @mutable |project_symbol_catalog|::ProjectSymbolCatalog,
+        locator_key: @[u8],
+        apply_name: bool,
+        name_slice: @[u8],
+        apply_layout: bool,
+        layout_slice: @[u8]
+    ) -> bool {
+        let matched: |project_symbol_catalog|::ProjectModuleFieldMatch =
+            |project_symbol_catalog|::project_symbol_catalog_find_module_field(cat, locator_key);
+        transition matched.found && matched.module_position < cat.symbol_module_count && matched.module_position < 64 {
+            true -> update_field_in_module(cat, matched.module_position, matched.field_position, apply_name, name_slice, apply_layout, layout_slice),
+            false -> (false)
+        }
+    }
+
+    machine update_field_in_module(
+        cat: @mutable |project_symbol_catalog|::ProjectSymbolCatalog,
+        mod_pos: u64,
+        field_pos: u64,
+        apply_name: bool,
+        name_slice: @[u8],
+        apply_layout: bool,
+        layout_slice: @[u8]
+    ) -> bool
+        requires mod_pos < cat.symbol_module_count && mod_pos < 64
+    {
+        update_in_module(
+            |project_symbol_catalog|::project_symbol_catalog_get_symbol_module_mut(cat, mod_pos),
+            field_pos,
+            apply_name,
+            name_slice,
+            apply_layout,
+            layout_slice
+        )
+    }
+
+    machine update_in_module(
+        m: @mutable |project_symbol_module|::ProjectSymbolModule,
+        field_pos: u64,
+        apply_name: bool,
+        name_slice: @[u8],
+        apply_layout: bool,
+        layout_slice: @[u8]
+    ) -> bool {
+        transition field_pos < m.field_count && field_pos < 64 {
+            true -> set_field_values(m, field_pos, apply_name, name_slice, apply_layout, layout_slice),
+            false -> (false)
+        }
+    }
+
+    machine set_field_values(
+        m: @mutable |project_symbol_module|::ProjectSymbolModule,
+        field_pos: u64,
+        apply_name: bool,
+        name_slice: @[u8],
+        apply_layout: bool,
+        layout_slice: @[u8]
+    ) -> bool
+        requires field_pos < m.field_count && field_pos < 64
+    {
+        let f: @mutable |project_symbol_module_field|::ProjectSymbolModuleField =
+            |project_symbol_module|::project_symbol_module_get_field_mut(m, field_pos);
+        maybe_set_field_name(f, apply_name, name_slice);
+        maybe_set_field_layout(f, apply_layout, layout_slice);
+        (true)
+    }
+
+    machine maybe_set_field_name(f: @mutable |project_symbol_module_field|::ProjectSymbolModuleField, apply: bool, val: @[u8]) {
+        transition apply {
+            true -> set_it(f, val),
+            false -> done()
+        }
+        machine set_it(f: @mutable |project_symbol_module_field|::ProjectSymbolModuleField, val: @[u8]) {
+            |project_symbol_module_field|::project_symbol_module_field_set_display_name(f, val);
+        }
+        machine done() {}
+    }
+
+    machine maybe_set_field_layout(f: @mutable |project_symbol_module_field|::ProjectSymbolModuleField, apply: bool, val: @[u8]) {
+        transition apply {
+            true -> set_it(f, val),
+            false -> done()
+        }
+        machine set_it(f: @mutable |project_symbol_module_field|::ProjectSymbolModuleField, val: @[u8]) {
+            |project_symbol_module_field|::project_symbol_module_field_set_struct_layout_id(f, val);
+        }
+        machine done() {}
+    }
+
+    machine persist(
+        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        locator_key: @[u8]
+    ) -> |project_symbols_update_response|::ProjectSymbolsUpdateResponse
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    {
+        let ok: bool = |project_symbol_catalog_persistence|::save_and_sync_opened_project_symbols(
+            engine_unprivileged_state,
+            engine_privileged_state
+        );
+        transition ok {
+            true -> succeed(locator_key),
+            false -> (|project_symbols_update_response|::project_symbols_update_response_default())
+        }
+    }
+
+    machine succeed(locator_key: @[u8]) -> |project_symbols_update_response|::ProjectSymbolsUpdateResponse {
+        mutable res: |project_symbols_update_response|::ProjectSymbolsUpdateResponse =
+            |project_symbols_update_response|::project_symbols_update_response_new();
+        |project_symbols_update_response|::project_symbols_update_response_set_success(@mutable res, true);
+        |project_symbols_update_response|::project_symbols_update_response_set_symbol_locator_key(@mutable res, locator_key);
+        (res)
+    }
+}
