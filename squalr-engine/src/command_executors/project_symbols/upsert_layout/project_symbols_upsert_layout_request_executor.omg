@@ -1,0 +1,655 @@
+use {omega}/language/core/authority/filesystem_authority.omg as filesystem_authority;
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/numeric/numeric_policy.omg;
+use {squalr_engine_api}/src/commands/project_symbols/upsert_layout/project_symbols_upsert_layout_request.omg;
+use {squalr_engine_api}/src/commands/project_symbols/upsert_layout/project_symbols_upsert_layout_response.omg;
+use {squalr_engine_api}/src/registries/symbols/struct_layout_descriptor.omg;
+use {squalr_engine_api}/src/structures/data_types/data_type_ref.omg;
+use {squalr_engine_api}/src/structures/data_values/container_type.omg;
+use {squalr_engine_api}/src/structures/projects/project.omg;
+use {squalr_engine_api}/src/structures/projects/project_info.omg;
+use {squalr_engine_api}/src/structures/projects/project_string_list.omg;
+use {squalr_engine_api}/src/structures/projects/project_symbol_catalog.omg;
+use {squalr_engine_api}/src/structures/projects/project_symbol_claim.omg;
+use {squalr_engine_api}/src/structures/projects/project_symbol_module.omg;
+use {squalr_engine_api}/src/structures/projects/project_symbol_module_field.omg;
+use {squalr_engine_api}/src/structures/structs/symbolic_field_definition.omg;
+use {squalr_engine_api}/src/structures/structs/symbolic_struct_definition.omg;
+use {squalr_engine_session}/src/engine_privileged_state.omg;
+use {squalr_engine_session}/src/engine_unprivileged_state.omg;
+use {squalr_engine_session}/src/projects/project_manager.omg;
+use src/command_executors/project_symbols/project_symbol_catalog_persistence.omg;
+
+// Port of command_executors/project_symbols/upsert_layout/project_symbols_upsert_layout_request_executor.rs —
+// parses the layout descriptor (kind, declared size, field definitions),
+// checks for rename conflicts, inserts/replaces the descriptor in the opened
+// project's symbol catalog, retargets claims and module fields on rename,
+// saves to disk, and syncs the privileged symbol registry.
+public data ProjectSymbolsUpsertLayoutRequestExecutor {}
+
+data ParsedLayoutKind [copy] {
+    ok: bool;
+    kind: |symbolic_struct_definition|::SymbolicLayoutKind;
+}
+
+data ParsedUint [copy] {
+    ok: bool;
+    value: u64;
+}
+
+data ParsedFieldResult {
+    ok: bool;
+    field: |symbolic_field_definition|::SymbolicFieldDefinition;
+}
+
+public machine project_symbols_upsert_layout_request_executor_execute(
+    engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+    engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+    request: @|project_symbols_upsert_layout_request|::ProjectSymbolsUpsertLayoutRequest
+) -> |project_symbols_upsert_layout_response|::ProjectSymbolsUpsertLayoutResponse
+reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+{
+    let raw_id: @[u8] = |project_symbols_upsert_layout_request|::project_symbols_upsert_layout_request_get_struct_layout_id(request);
+    let trimmed_id: @[u8] = |project_symbol_catalog_persistence|::sym_trim_slice(raw_id);
+    transition trimmed_id.length > 0 {
+        true -> check_kind(engine_unprivileged_state, engine_privileged_state, request, trimmed_id),
+        false -> fail(raw_id, "Symbol layout id is required.")
+    }
+
+    machine fail(layout_id: @[u8], msg: @[u8]) -> |project_symbols_upsert_layout_response|::ProjectSymbolsUpsertLayoutResponse {
+        mutable res: |project_symbols_upsert_layout_response|::ProjectSymbolsUpsertLayoutResponse =
+            |project_symbols_upsert_layout_response|::project_symbols_upsert_layout_response_new();
+        |project_symbols_upsert_layout_response|::project_symbols_upsert_layout_response_set_struct_layout_id(@mutable res, layout_id);
+        |project_symbols_upsert_layout_response|::project_symbols_upsert_layout_response_set_error(@mutable res, msg);
+        (res)
+    }
+
+    machine succeed(layout_id: @[u8]) -> |project_symbols_upsert_layout_response|::ProjectSymbolsUpsertLayoutResponse {
+        mutable res: |project_symbols_upsert_layout_response|::ProjectSymbolsUpsertLayoutResponse =
+            |project_symbols_upsert_layout_response|::project_symbols_upsert_layout_response_new();
+        |project_symbols_upsert_layout_response|::project_symbols_upsert_layout_response_set_success(@mutable res, true);
+        |project_symbols_upsert_layout_response|::project_symbols_upsert_layout_response_set_struct_layout_id(@mutable res, layout_id);
+        (res)
+    }
+
+    machine check_kind(
+        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        request: @|project_symbols_upsert_layout_request|::ProjectSymbolsUpsertLayoutRequest,
+        layout_id: @[u8]
+    ) -> |project_symbols_upsert_layout_response|::ProjectSymbolsUpsertLayoutResponse
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    {
+        let raw_kind: @[u8] = |project_symbols_upsert_layout_request|::project_symbols_upsert_layout_request_get_layout_kind(request);
+        let parsed_kind: ParsedLayoutKind = parse_layout_kind(raw_kind);
+        transition parsed_kind.ok {
+            true -> build_struct_def(engine_unprivileged_state, engine_privileged_state, request, layout_id, parsed_kind.kind),
+            false -> fail(layout_id, "Unsupported symbol layout kind.")
+        }
+    }
+
+    machine build_struct_def(
+        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        request: @|project_symbols_upsert_layout_request|::ProjectSymbolsUpsertLayoutRequest,
+        layout_id: @[u8],
+        layout_kind: |symbolic_struct_definition|::SymbolicLayoutKind
+    ) -> |project_symbols_upsert_layout_response|::ProjectSymbolsUpsertLayoutResponse
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    {
+        let empty_fields: [|symbolic_field_definition|::SymbolicFieldDefinition; 1] = [
+            |symbolic_field_definition|::symbolic_field_definition_new_unassigned(0)
+        ];
+        mutable def: |symbolic_struct_definition|::SymbolicStructDefinition =
+            |symbolic_struct_definition|::symbolic_struct_definition_new_with_layout_kind(layout_id, layout_kind, @empty_fields[0..0]);
+        transition |project_symbols_upsert_layout_request|::project_symbols_upsert_layout_request_has_size_in_bytes(request) {
+            true -> set_size_and_fields(engine_unprivileged_state, engine_privileged_state, request, layout_id, @mutable def),
+            false -> fill_fields_entry(engine_unprivileged_state, engine_privileged_state, request, layout_id, @mutable def)
+        }
+    }
+
+    machine set_size_and_fields(
+        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        request: @|project_symbols_upsert_layout_request|::ProjectSymbolsUpsertLayoutRequest,
+        layout_id: @[u8],
+        def: @mutable |symbolic_struct_definition|::SymbolicStructDefinition
+    ) -> |project_symbols_upsert_layout_response|::ProjectSymbolsUpsertLayoutResponse
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    {
+        def.has_declared_size = true;
+        def.declared_size_in_bytes = |project_symbols_upsert_layout_request|::project_symbols_upsert_layout_request_get_size_in_bytes(request);
+        fill_fields_entry(engine_unprivileged_state, engine_privileged_state, request, layout_id, def)
+    }
+
+    machine fill_fields_entry(
+        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        request: @|project_symbols_upsert_layout_request|::ProjectSymbolsUpsertLayoutRequest,
+        layout_id: @[u8],
+        def: @mutable |symbolic_struct_definition|::SymbolicStructDefinition
+    ) -> |project_symbols_upsert_layout_response|::ProjectSymbolsUpsertLayoutResponse
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    {
+        let fields_list: @|project_string_list|::ProjectStringList =
+            |project_symbols_upsert_layout_request|::project_symbols_upsert_layout_request_get_field_definitions(request);
+        let parsed_ok: bool = parse_all_fields(fields_list, def, 0);
+        transition parsed_ok {
+            true -> check_opened_project(engine_unprivileged_state, engine_privileged_state, request, layout_id, def),
+            false -> fail(layout_id, "Failed to parse symbol layout field definition.")
+        }
+    }
+
+    machine parse_all_fields(
+        fields_list: @|project_string_list|::ProjectStringList,
+        def: @mutable |symbolic_struct_definition|::SymbolicStructDefinition,
+        pos: u64
+    ) -> bool
+        terminates by (pos, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        let count: u64 = |project_string_list|::project_string_list_get_string_count(fields_list);
+        transition pos < count && pos < 64 {
+            true -> step_field(fields_list, def, pos),
+            false -> (true)
+        }
+        machine step_field(
+            fields_list: @|project_string_list|::ProjectStringList,
+            def: @mutable |symbolic_struct_definition|::SymbolicStructDefinition,
+            pos: u64
+        ) -> bool
+            requires pos < 64
+            terminates by (pos, 64u64) -> |nat|::Nat::BoundedDistance
+        {
+            let text: @[u8] = |project_string_list|::project_string_list_get_string(fields_list, pos);
+            let parsed: ParsedFieldResult = parse_single_field(text);
+            transition parsed.ok {
+                true -> append_and_next(fields_list, def, pos, parsed.field),
+                false -> (false)
+            }
+        }
+        machine append_and_next(
+            fields_list: @|project_string_list|::ProjectStringList,
+            def: @mutable |symbolic_struct_definition|::SymbolicStructDefinition,
+            pos: u64,
+            field: |symbolic_field_definition|::SymbolicFieldDefinition
+        ) -> bool
+            requires pos < 64
+            terminates by (pos, 64u64) -> |nat|::Nat::BoundedDistance
+        {
+            let added: bool = |symbolic_struct_definition|::symbolic_struct_definition_add_field(def, @field);
+            transition added {
+                true -> parse_all_fields(fields_list, def, pos + 1),
+                false -> (false)
+            }
+        }
+    }
+
+    machine check_opened_project(
+        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        request: @|project_symbols_upsert_layout_request|::ProjectSymbolsUpsertLayoutRequest,
+        layout_id: @[u8],
+        def: @|symbolic_struct_definition|::SymbolicStructDefinition
+    ) -> |project_symbols_upsert_layout_response|::ProjectSymbolsUpsertLayoutResponse
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    {
+        let has_proj: bool = |project_manager|::project_manager_get_has_opened_project(
+            |engine_unprivileged_state|::engine_unprivileged_state_get_project_manager(engine_unprivileged_state)
+        );
+        transition has_proj {
+            true -> apply_and_persist(engine_unprivileged_state, engine_privileged_state, request, layout_id, def),
+            false -> fail(layout_id, "Cannot upsert symbol layout without an opened project.")
+        }
+    }
+
+    machine apply_and_persist(
+        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        request: @|project_symbols_upsert_layout_request|::ProjectSymbolsUpsertLayoutRequest,
+        layout_id: @[u8],
+        def: @|symbolic_struct_definition|::SymbolicStructDefinition
+    ) -> |project_symbols_upsert_layout_response|::ProjectSymbolsUpsertLayoutResponse
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    {
+        let descriptor: |struct_layout_descriptor|::StructLayoutDescriptor =
+            |struct_layout_descriptor|::struct_layout_descriptor_new(layout_id, def);
+        let has_orig: bool = |project_symbols_upsert_layout_request|::project_symbols_upsert_layout_request_has_original_struct_layout_id(request);
+        let orig_id: @[u8] = |project_symbols_upsert_layout_request|::project_symbols_upsert_layout_request_get_original_struct_layout_id(request);
+        let status: u64 = upsert_in_catalog(engine_unprivileged_state, has_orig, orig_id, layout_id, @descriptor);
+        transition status {
+            0 -> persist(engine_unprivileged_state, engine_privileged_state, layout_id),
+            1 -> fail(layout_id, "Symbol layout id is already used."),
+            _ -> fail(layout_id, "Project symbol catalog struct layout capacity exceeded.")
+        }
+    }
+
+    // Returns 0 = ok, 1 = rename target already exists, 2 = catalog full.
+    machine upsert_in_catalog(
+        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+        has_orig: bool,
+        orig_id: @[u8],
+        new_id: @[u8],
+        descriptor: @|struct_layout_descriptor|::StructLayoutDescriptor
+    ) -> u64 {
+        let proj: @mutable |project|::Project = |project_manager|::project_manager_borrow_opened_project_mut(
+            |engine_unprivileged_state|::engine_unprivileged_state_borrow_project_manager_mut(engine_unprivileged_state)
+        );
+        let info: @mutable |project_info|::ProjectInfo = |project|::project_borrow_project_info_mut(proj);
+        let cat: @mutable |project_symbol_catalog|::ProjectSymbolCatalog = |project_info|::project_info_borrow_project_symbol_catalog_mut(info);
+        let renamed: bool = has_orig && orig_id.length > 0 && !|project_symbol_catalog_persistence|::sym_bytes_equal(orig_id, new_id);
+        let new_pos: u64 = |project_symbol_catalog|::project_symbol_catalog_find_struct_layout_descriptor_position(cat, new_id);
+        let new_exists: bool = new_pos < cat.struct_layout_descriptor_count && new_pos < 128;
+        transition renamed && new_exists {
+            true -> (1),
+            false -> remove_old_and_insert(cat, renamed, orig_id, new_id, descriptor)
+        }
+    }
+
+    machine remove_old_and_insert(
+        cat: @mutable |project_symbol_catalog|::ProjectSymbolCatalog,
+        renamed: bool,
+        orig_id: @[u8],
+        new_id: @[u8],
+        descriptor: @|struct_layout_descriptor|::StructLayoutDescriptor
+    ) -> u64 {
+        remove_by_id(cat, new_id);
+        transition renamed {
+            true -> remove_orig_and_add(cat, orig_id, new_id, descriptor),
+            false -> add_only(cat, descriptor)
+        }
+    }
+
+    machine remove_by_id(cat: @mutable |project_symbol_catalog|::ProjectSymbolCatalog, target_id: @[u8]) {
+        let pos: u64 = |project_symbol_catalog|::project_symbol_catalog_find_struct_layout_descriptor_position(cat, target_id);
+        let count: u64 = cat.struct_layout_descriptor_count;
+        transition pos < count && pos < 128 {
+            true -> do_rm(cat, pos),
+            false -> done()
+        }
+        machine do_rm(cat: @mutable |project_symbol_catalog|::ProjectSymbolCatalog, pos: u64) {
+            _ = |project_symbol_catalog|::project_symbol_catalog_remove_struct_layout_descriptor(cat, pos);
+        }
+        machine done() {}
+    }
+
+    machine remove_orig_and_add(
+        cat: @mutable |project_symbol_catalog|::ProjectSymbolCatalog,
+        orig_id: @[u8],
+        new_id: @[u8],
+        descriptor: @|struct_layout_descriptor|::StructLayoutDescriptor
+    ) -> u64 {
+        remove_by_id(cat, orig_id);
+        let added: bool = |project_symbol_catalog|::project_symbol_catalog_add_struct_layout_descriptor(cat, descriptor);
+        transition added {
+            true -> retarget_renamed(cat, orig_id, new_id),
+            false -> (2)
+        }
+    }
+
+    machine add_only(
+        cat: @mutable |project_symbol_catalog|::ProjectSymbolCatalog,
+        descriptor: @|struct_layout_descriptor|::StructLayoutDescriptor
+    ) -> u64 {
+        transition |project_symbol_catalog|::project_symbol_catalog_add_struct_layout_descriptor(cat, descriptor) {
+            true -> (0),
+            false -> (2)
+        }
+    }
+
+    machine retarget_renamed(
+        cat: @mutable |project_symbol_catalog|::ProjectSymbolCatalog,
+        old_id: @[u8],
+        new_id: @[u8]
+    ) -> u64 {
+        retarget_claims(cat, old_id, new_id, 0);
+        retarget_modules(cat, old_id, new_id, 0);
+        (0)
+    }
+
+    machine retarget_claims(
+        cat: @mutable |project_symbol_catalog|::ProjectSymbolCatalog,
+        old_id: @[u8],
+        new_id: @[u8],
+        idx: u64
+    )
+        terminates by (idx, 128u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition idx < cat.symbol_claim_count && idx < 128 {
+            true -> step_claim(cat, old_id, new_id, idx),
+            false -> done()
+        }
+        machine step_claim(
+            cat: @mutable |project_symbol_catalog|::ProjectSymbolCatalog,
+            old_id: @[u8],
+            new_id: @[u8],
+            idx: u64
+        )
+            requires idx < cat.symbol_claim_count && idx < 128
+            terminates by (idx, 128u64) -> |nat|::Nat::BoundedDistance
+        {
+            retarget_one_claim(|project_symbol_catalog|::project_symbol_catalog_get_symbol_claim_mut(cat, idx), old_id, new_id);
+            retarget_claims(cat, old_id, new_id, idx + 1)
+        }
+        machine retarget_one_claim(claim: @mutable |project_symbol_claim|::ProjectSymbolClaim, old_id: @[u8], new_id: @[u8]) {
+            let cur: @[u8] = |project_symbol_claim|::project_symbol_claim_get_struct_layout_id(claim);
+            transition |project_symbol_catalog_persistence|::sym_bytes_equal(cur, old_id) {
+                true -> set_c(claim, new_id),
+                false -> done()
+            }
+            machine set_c(claim: @mutable |project_symbol_claim|::ProjectSymbolClaim, new_id: @[u8]) {
+                |project_symbol_claim|::project_symbol_claim_set_struct_layout_id(claim, new_id);
+            }
+        }
+        machine done() {}
+    }
+
+    machine retarget_modules(
+        cat: @mutable |project_symbol_catalog|::ProjectSymbolCatalog,
+        old_id: @[u8],
+        new_id: @[u8],
+        mod_idx: u64
+    )
+        terminates by (mod_idx, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition mod_idx < cat.symbol_module_count && mod_idx < 64 {
+            true -> step_mod(cat, old_id, new_id, mod_idx),
+            false -> done()
+        }
+        machine step_mod(
+            cat: @mutable |project_symbol_catalog|::ProjectSymbolCatalog,
+            old_id: @[u8],
+            new_id: @[u8],
+            mod_idx: u64
+        )
+            requires mod_idx < cat.symbol_module_count && mod_idx < 64
+            terminates by (mod_idx, 64u64) -> |nat|::Nat::BoundedDistance
+        {
+            retarget_mod_fields(|project_symbol_catalog|::project_symbol_catalog_get_symbol_module_mut(cat, mod_idx), old_id, new_id, 0);
+            retarget_modules(cat, old_id, new_id, mod_idx + 1)
+        }
+        machine retarget_mod_fields(
+            m: @mutable |project_symbol_module|::ProjectSymbolModule,
+            old_id: @[u8],
+            new_id: @[u8],
+            fidx: u64
+        )
+            terminates by (fidx, 64u64) -> |nat|::Nat::BoundedDistance
+        {
+            transition fidx < m.field_count && fidx < 64 {
+                true -> step_field(m, old_id, new_id, fidx),
+                false -> done()
+            }
+            machine step_field(
+                m: @mutable |project_symbol_module|::ProjectSymbolModule,
+                old_id: @[u8],
+                new_id: @[u8],
+                fidx: u64
+            )
+                requires fidx < m.field_count && fidx < 64
+                terminates by (fidx, 64u64) -> |nat|::Nat::BoundedDistance
+            {
+                retarget_one_field(|project_symbol_module|::project_symbol_module_get_field_mut(m, fidx), old_id, new_id);
+                retarget_mod_fields(m, old_id, new_id, fidx + 1)
+            }
+            machine retarget_one_field(f: @mutable |project_symbol_module_field|::ProjectSymbolModuleField, old_id: @[u8], new_id: @[u8]) {
+                let cur: @[u8] = |project_symbol_module_field|::project_symbol_module_field_get_struct_layout_id(f);
+                transition |project_symbol_catalog_persistence|::sym_bytes_equal(cur, old_id) {
+                    true -> set_f(f, new_id),
+                    false -> done()
+                }
+                machine set_f(f: @mutable |project_symbol_module_field|::ProjectSymbolModuleField, new_id: @[u8]) {
+                    |project_symbol_module_field|::project_symbol_module_field_set_struct_layout_id(f, new_id);
+                }
+            }
+        }
+        machine done() {}
+    }
+
+    machine persist(
+        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        layout_id: @[u8]
+    ) -> |project_symbols_upsert_layout_response|::ProjectSymbolsUpsertLayoutResponse
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    {
+        transition |project_symbol_catalog_persistence|::save_and_sync_opened_project_symbols(engine_unprivileged_state, engine_privileged_state) {
+            true -> succeed(layout_id),
+            false -> fail(layout_id, "Failed to save and sync project symbol catalog.")
+        }
+    }
+
+    machine parse_layout_kind(raw: @[u8]) -> ParsedLayoutKind {
+        let trimmed: @[u8] = |project_symbol_catalog_persistence|::sym_trim_slice(raw);
+        transition trimmed.length == 0 || eq_ascii_ci(trimmed, "struct") {
+            true -> (ParsedLayoutKind { ok: true, kind: |symbolic_struct_definition|::SymbolicLayoutKind::Struct }),
+            false -> check_union(trimmed)
+        }
+        machine check_union(trimmed: @[u8]) -> ParsedLayoutKind {
+            transition eq_ascii_ci(trimmed, "union") {
+                true -> (ParsedLayoutKind { ok: true, kind: |symbolic_struct_definition|::SymbolicLayoutKind::Union }),
+                false -> (ParsedLayoutKind { ok: false, kind: |symbolic_struct_definition|::SymbolicLayoutKind::Struct })
+            }
+        }
+    }
+
+    machine eq_ascii_ci(a: @[u8], b: @[u8]) -> bool {
+        transition a.length == b.length {
+            true -> cmp(a, b, 0),
+            false -> (false)
+        }
+        machine to_lower(c: u8) -> u8 {
+            transition c >= 65 && c <= 90 {
+                true -> (c + 32),
+                false -> (c)
+            }
+        }
+        machine cmp(a: @[u8], b: @[u8], pos: u64) -> bool
+            terminates by (pos, a.length) -> |nat|::Nat::BoundedDistance
+        {
+            transition pos < a.length && pos < b.length {
+                true -> step(a, b, pos),
+                false -> (true)
+            }
+        }
+        machine step(a: @[u8], b: @[u8], pos: u64) -> bool
+            requires pos < a.length && pos < b.length
+            terminates by (pos, a.length) -> |nat|::Nat::BoundedDistance
+        {
+            transition to_lower(a[pos]) == to_lower(b[pos]) {
+                true -> cmp(a, b, pos + 1),
+                false -> (false)
+            }
+        }
+    }
+
+    // Parses "unassigned[N]", "name:type[N]", "name:type", "type[N]", or "type".
+    machine parse_single_field(raw: @[u8]) -> ParsedFieldResult {
+        let trimmed: @[u8] = |project_symbol_catalog_persistence|::sym_trim_slice(raw);
+        transition trimmed.length == 0 {
+            true -> bad_field(),
+            false -> check_unassigned(trimmed)
+        }
+
+        machine bad_field() -> ParsedFieldResult {
+            (ParsedFieldResult {
+                ok: false,
+                field: |symbolic_field_definition|::symbolic_field_definition_new_unassigned(0),
+            })
+        }
+
+        machine check_unassigned(text: @[u8]) -> ParsedFieldResult {
+            transition eq_ascii_ci(text, "unassigned") {
+                true -> (ParsedFieldResult {
+                    ok: true,
+                    field: |symbolic_field_definition|::symbolic_field_definition_new_unassigned(1),
+                }),
+                false -> check_unassigned_bracket(text)
+            }
+        }
+
+        machine check_unassigned_bracket(text: @[u8]) -> ParsedFieldResult {
+            transition text.length >= 13 && eq_ascii_ci(@text[0..11], "unassigned[") && text[text.length - 1] == 93 {
+                true -> parse_unassigned_len(@text[11..(text.length - 1)]),
+                false -> parse_named_or_anon(text)
+            }
+        }
+
+        machine parse_unassigned_len(inner: @[u8]) -> ParsedFieldResult {
+            let n: ParsedUint = parse_uint_slice(|project_symbol_catalog_persistence|::sym_trim_slice(inner));
+            transition n.ok && n.value > 0 {
+                true -> (ParsedFieldResult {
+                    ok: true,
+                    field: |symbolic_field_definition|::symbolic_field_definition_new_unassigned(n.value),
+                }),
+                false -> bad_field()
+            }
+        }
+
+        machine parse_named_or_anon(text: @[u8]) -> ParsedFieldResult {
+            let colon: u64 = find_byte(text, 58, 0);
+            transition colon < text.length {
+                true -> parse_type_expr(
+                    |project_symbol_catalog_persistence|::sym_trim_slice(@text[0..colon]),
+                    |project_symbol_catalog_persistence|::sym_trim_slice(@text[(colon + 1)..text.length])
+                ),
+                false -> parse_type_expr(@text[0..0], text)
+            }
+        }
+
+        machine parse_type_expr(field_name: @[u8], type_expr: @[u8]) -> ParsedFieldResult {
+            transition type_expr.length == 0 {
+                true -> bad_field(),
+                false -> check_array(field_name, type_expr)
+            }
+        }
+
+        machine check_array(field_name: @[u8], type_expr: @[u8]) -> ParsedFieldResult {
+            let lb: u64 = find_byte(type_expr, 91, 0);
+            transition lb < type_expr.length && type_expr[type_expr.length - 1] == 93 && lb + 1 <= type_expr.length - 1 {
+                true -> parse_array_field(
+                    field_name,
+                    |project_symbol_catalog_persistence|::sym_trim_slice(@type_expr[0..lb]),
+                    |project_symbol_catalog_persistence|::sym_trim_slice(@type_expr[(lb + 1)..(type_expr.length - 1)])
+                ),
+                false -> make_scalar_field(field_name, type_expr)
+            }
+        }
+
+        machine parse_array_field(field_name: @[u8], dt_name: @[u8], count_text: @[u8]) -> ParsedFieldResult {
+            transition dt_name.length == 0 {
+                true -> bad_field(),
+                false -> parse_array_len(field_name, dt_name, count_text)
+            }
+        }
+
+        machine parse_array_len(field_name: @[u8], dt_name: @[u8], count_text: @[u8]) -> ParsedFieldResult {
+            let n: ParsedUint = parse_uint_slice(count_text);
+            transition n.ok && n.value > 0 {
+                true -> make_field(field_name, dt_name, |container_type|::ContainerType::ArrayFixed { length: n.value }),
+                false -> bad_field()
+            }
+        }
+
+        machine make_scalar_field(field_name: @[u8], dt_name: @[u8]) -> ParsedFieldResult {
+            make_field(field_name, dt_name, |container_type|::ContainerType::None)
+        }
+
+        machine make_field(field_name: @[u8], dt_name: @[u8], container: |container_type|::ContainerType) -> ParsedFieldResult {
+            let dt: |data_type_ref|::DataTypeRef = |data_type_ref|::data_type_ref_new(dt_name);
+            (ParsedFieldResult {
+                ok: true,
+                field: |symbolic_field_definition|::symbolic_field_definition_new_defined(field_name, @dt, container),
+            })
+        }
+
+        machine find_byte(text: @[u8], needle: u8, pos: u64) -> u64
+            terminates by (pos, text.length) -> |nat|::Nat::BoundedDistance
+        {
+            transition pos < text.length {
+                true -> step_find(text, needle, pos),
+                false -> (text.length)
+            }
+            machine step_find(text: @[u8], needle: u8, pos: u64) -> u64
+                requires pos < text.length
+                terminates by (pos, text.length) -> |nat|::Nat::BoundedDistance
+            {
+                transition text[pos] == needle {
+                    true -> (pos),
+                    false -> find_byte(text, needle, pos + 1)
+                }
+            }
+        }
+    }
+
+    machine parse_uint_slice(text: @[u8]) -> ParsedUint {
+        transition text.length >= 3 && text[0] == 48 && (text[1] == 120 || text[1] == 88) {
+            true -> parse_hex(text, 2, 0, 0),
+            false -> parse_dec(text, 0, 0, 0)
+        }
+        machine parse_hex(text: @[u8], pos: u64, acc: u64, digits: u64) -> ParsedUint
+            terminates by (pos, text.length) -> |nat|::Nat::BoundedDistance
+        {
+            transition pos < text.length {
+                true -> step_hex(text, pos, acc, digits),
+                false -> (ParsedUint { ok: digits > 0, value: acc })
+            }
+        }
+        machine step_hex(text: @[u8], pos: u64, acc: u64, digits: u64) -> ParsedUint
+            requires pos < text.length
+            terminates by (pos, text.length) -> |nat|::Nat::BoundedDistance
+        {
+            let d: u64 = hex_val(text[pos]);
+            let next_acc: u64 = (((acc as u64 + |numeric_policy|::Wrapping) * (16 as u64 + |numeric_policy|::Wrapping)) + (d as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
+            let next_digits: u64 = ((digits as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
+            transition d < 16 {
+                true -> parse_hex(text, pos + 1, next_acc, next_digits),
+                false -> (ParsedUint { ok: false, value: 0 })
+            }
+        }
+        machine hex_val(b: u8) -> u64 {
+            let w: u64 = (b as u64);
+            transition w >= 48 && w <= 57 {
+                true -> (w - 48),
+                false -> check_u(w)
+            }
+            machine check_u(w: u64) -> u64 {
+                transition w >= 65 && w <= 70 {
+                    true -> (w - 55),
+                    false -> check_l(w)
+                }
+            }
+            machine check_l(w: u64) -> u64 {
+                transition w >= 97 && w <= 102 {
+                    true -> (w - 87),
+                    false -> (16)
+                }
+            }
+        }
+        machine parse_dec(text: @[u8], pos: u64, acc: u64, digits: u64) -> ParsedUint
+            terminates by (pos, text.length) -> |nat|::Nat::BoundedDistance
+        {
+            transition pos < text.length {
+                true -> step_dec(text, pos, acc, digits),
+                false -> (ParsedUint { ok: digits > 0, value: acc })
+            }
+        }
+        machine step_dec(text: @[u8], pos: u64, acc: u64, digits: u64) -> ParsedUint
+            requires pos < text.length
+            terminates by (pos, text.length) -> |nat|::Nat::BoundedDistance
+        {
+            let w: u64 = (text[pos] as u64);
+            transition w >= 48 && w <= 57 {
+                true -> acc_dec(text, pos, acc, digits, w - 48),
+                false -> (ParsedUint { ok: false, value: 0 })
+            }
+        }
+        machine acc_dec(text: @[u8], pos: u64, acc: u64, digits: u64, d: u64) -> ParsedUint
+            requires pos < text.length
+            terminates by (pos, text.length) -> |nat|::Nat::BoundedDistance
+        {
+            let next_acc: u64 = (((acc as u64 + |numeric_policy|::Wrapping) * (10 as u64 + |numeric_policy|::Wrapping)) + (d as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
+            let next_digits: u64 = ((digits as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
+            parse_dec(text, pos + 1, next_acc, next_digits)
+        }
+    }
+}
