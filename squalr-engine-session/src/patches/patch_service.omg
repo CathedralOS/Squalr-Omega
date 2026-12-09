@@ -246,6 +246,12 @@ public data PatchAddressResult {
     case Err(error: PatchServiceError);
 }
 
+// `Result<(), String>` — upstream's Ok(()) / Err text for checked code writes.
+public data PatchVoidResult {
+    case Ok;
+    case Err(error: PatchServiceError);
+}
+
 // `Result<Option<PatchDescriptor>, String>` — lock errors gone headless.
 public data PatchOverlapOutcome {
     case Found(patch: |patch_descriptor|::PatchDescriptor);
@@ -1105,6 +1111,131 @@ terminates?
 public machine patch_service_list_patches(this: @mutable PatchService, opened_process_info: @|opened_process_info|::OpenedProcessInfo) {
     patch_service_ensure_process_scope(this, opened_process_info);
     patch_service_sort_patches(this);
+}
+
+// Upstream `write_code_bytes_checked`: reject empty payloads, resolve
+// absolute address, enforce process scope, reject overlaps with active
+// `SoftwareBreakpoint` patches, then write bytes via `EngineOsProviders`.
+public machine patch_service_write_code_bytes_checked(
+    this: @mutable PatchService,
+    opened_process_info: @|opened_process_info|::OpenedProcessInfo,
+    providers: @mutable |engine_os_provider|::EngineOsProviders,
+    address: u64,
+    module_name: @[u8],
+    code_bytes: @[u8]
+) -> PatchVoidResult
+reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+terminates?
+{
+    transition code_bytes.length == 0 {
+        true -> fail_empty(),
+        false -> resolve(this, opened_process_info, providers, address, module_name, code_bytes)
+    }
+
+    machine fail_empty() -> PatchVoidResult {
+        mutable error: PatchServiceError = patch_service_error_empty();
+        patch_service_error_put(@mutable error, "Code write bytes cannot be empty.");
+        (PatchVoidResult::Err { error: error })
+    }
+
+    machine resolve(
+        this: @mutable PatchService,
+        opened_process_info: @|opened_process_info|::OpenedProcessInfo,
+        providers: @mutable |engine_os_provider|::EngineOsProviders,
+        address: u64,
+        module_name: @[u8],
+        code_bytes: @[u8]
+    ) -> PatchVoidResult
+        terminates?
+    {
+        let resolved: PatchAddressResult = patch_service_resolve_absolute_address(
+            this, opened_process_info, providers, address, module_name);
+        transition resolved {
+            PatchAddressResult::Resolved { address as resolved_address } -> check_overlap(
+                this, opened_process_info, providers, resolved_address, code_bytes),
+            PatchAddressResult::Err { error } -> (PatchVoidResult::Err { error: error })
+        }
+    }
+
+    machine check_overlap(
+        this: @mutable PatchService,
+        opened_process_info: @|opened_process_info|::OpenedProcessInfo,
+        providers: @mutable |engine_os_provider|::EngineOsProviders,
+        absolute_address: u64,
+        code_bytes: @[u8]
+    ) -> PatchVoidResult {
+        let write_region: |normalized_region|::NormalizedRegion =
+            |normalized_region|::normalized_region_new(absolute_address, code_bytes.length);
+        patch_service_ensure_process_scope(this, opened_process_info);
+        let overlap_pos: u64 = patch_service_find_active_overlap_with_kind_position(
+            this, @write_region, |patch_kind|::PatchKind::SoftwareBreakpoint);
+        transition overlap_pos < this.patch_count && overlap_pos < 64 {
+            true -> fail_overlap(this, overlap_pos, @write_region),
+            false -> do_write(opened_process_info, providers, absolute_address, code_bytes)
+        }
+    }
+
+    machine fail_overlap(
+        this: @mutable PatchService,
+        overlap_pos: u64,
+        write_region: @|normalized_region|::NormalizedRegion
+    ) -> PatchVoidResult
+        requires overlap_pos < 64
+    {
+        mutable error: PatchServiceError = patch_service_error_empty();
+        patch_service_error_put(@mutable error, "Code write 0x");
+        patch_service_error_put_hex16(@mutable error, |normalized_region|::normalized_region_get_base_address(write_region));
+        patch_service_error_put(@mutable error, "-0x");
+        patch_service_error_put_hex16(@mutable error, |normalized_region|::normalized_region_get_end_address(write_region));
+        patch_service_error_put(@mutable error, " overlaps active software breakpoint patch '");
+        patch_service_error_put(@mutable error, |patch_descriptor|::patch_descriptor_get_patch_id(@this.patches[overlap_pos]));
+        patch_service_error_put(@mutable error, "'.");
+        (PatchVoidResult::Err { error: error })
+    }
+
+    machine do_write(
+        opened_process_info: @|opened_process_info|::OpenedProcessInfo,
+        providers: @mutable |engine_os_provider|::EngineOsProviders,
+        absolute_address: u64,
+        code_bytes: @[u8]
+    ) -> PatchVoidResult {
+        let write_result: |target_providers|::MemoryWriteResult =
+            |engine_os_provider|::engine_os_providers_write_bytes(providers, opened_process_info, absolute_address, code_bytes);
+        transition |target_providers|::memory_write_result_is_complete(@write_result) {
+            true -> (PatchVoidResult::Ok),
+            false -> fail_write(absolute_address)
+        }
+    }
+
+    machine fail_write(absolute_address: u64) -> PatchVoidResult {
+        mutable error: PatchServiceError = patch_service_error_empty();
+        patch_service_error_put(@mutable error, "Failed to write code bytes at 0x");
+        patch_service_error_put_hex16(@mutable error, absolute_address);
+        patch_service_error_put(@mutable error, ".");
+        (PatchVoidResult::Err { error: error })
+    }
+}
+
+// Upstream `find_active_overlap`: scope check then return the first active
+// patch overlapping `region`, if any.
+public machine patch_service_find_active_overlap(
+    this: @mutable PatchService,
+    opened_process_info: @|opened_process_info|::OpenedProcessInfo,
+    region: @|normalized_region|::NormalizedRegion
+) -> PatchOverlapOutcome {
+    patch_service_ensure_process_scope(this, opened_process_info);
+    let pos: u64 = patch_service_find_active_overlap_position(this, region);
+    transition pos < this.patch_count && pos < 64 {
+        true -> found(this, pos),
+        false -> (PatchOverlapOutcome::Miss)
+    }
+
+    machine found(this: @mutable PatchService, pos: u64) -> PatchOverlapOutcome
+        requires pos < 64
+    {
+        let cloned: |patch_descriptor|::PatchDescriptor = |patch_descriptor|::patch_descriptor_clone(@this.patches[pos]);
+        (PatchOverlapOutcome::Found { patch: cloned })
+    }
 }
 
 // `sort_by(|a,b| base then patch_id)` — insertion sort over the bounded
