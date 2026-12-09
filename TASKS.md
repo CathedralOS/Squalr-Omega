@@ -32,4 +32,3 @@ remaining unfinished work only. See PORTING.md and upstream.json.
     ICE on standalone `squalr-engine-projects/build.omg` and
     `squalr-engine-api/build.omg` (`squalr-engine` and `squalr-cli` check clean).
   - Psi interpreter `VerifiedValueMissing(ValueId(8))` on `squalr-tests`.
-  - Upstream `CoreNetworkAuthority` operand-bounded service fix (Omega PR #10593).
