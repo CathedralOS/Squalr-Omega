@@ -1,0 +1,499 @@
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/numeric/numeric_policy.omg;
+use {system}/strip_pool_state.omg as strip_state;
+use {squalr_engine_api}/src/structures/scanning/comparisons/scan_compare_type.omg;
+use {squalr_engine_api}/src/structures/scanning/comparisons/scan_compare_type_immediate.omg;
+use {squalr_engine_api}/src/structures/scanning/comparisons/scan_compare_type_relative.omg;
+use src/scanners/vector/simd_lanes_wide.omg;
+
+// Concrete `StripWorkerTask` provider executing real 256-bit hardware SIMD
+// element scans (`u8x32`, `u16x16`, `u32x8`, `u64x4`, `f32x8`, `f64x4`) across
+// disjoint OS worker threads in `{system}/strip_pool.omg` (`pthread_create` /
+// `CreateThread`) with inline run-length-encoded filter emission.
+//
+// Job kinds:
+//   1: Immediate scan (`in_stride = 32` raw current bytes per work unit).
+//   2: Relative scan (`in_stride = 64`: 32-byte current + 32-byte previous per unit).
+//
+// Parameters (`slot.params`):
+//   params[0] = region base address
+//   params[1] = element unit size in bytes (1, 2, 4, or 8)
+//   params[2] = encoded ScanCompareType (0..5 immediate, 10..13 relative)
+//   params[3] = immediate operand raw u64 bits
+//   params[4] = floating-point flag (0 = integer, 1 = IEEE f32/f64)
+//
+// Output (`slot.out_buf[0..slot.result_len]`):
+//   Packed 16-byte little-endian `(filter_base_address: u64, filter_region_size: u64)`
+//   pairs representing run-length-encoded matching ranges in address order.
+
+public data StripRunState [copy] {
+    has_run: bool;
+    run_base: u64;
+    run_len: u64;
+    out_pos: u64;
+}
+
+public machine strip_compare_type_encode(compare_type: |scan_compare_type|::ScanCompareType) -> u64 {
+    transition compare_type {
+        |scan_compare_type|::ScanCompareType::Immediate { compare_type as imm } -> enc_imm(imm),
+        |scan_compare_type|::ScanCompareType::Relative { compare_type as rel } -> enc_rel(rel),
+        _ -> (255u64)
+    }
+
+    machine enc_imm(imm: |scan_compare_type_immediate|::ScanCompareTypeImmediate) -> u64 {
+        transition imm {
+            |scan_compare_type_immediate|::ScanCompareTypeImmediate::Equal -> (0u64),
+            |scan_compare_type_immediate|::ScanCompareTypeImmediate::NotEqual -> (1u64),
+            |scan_compare_type_immediate|::ScanCompareTypeImmediate::GreaterThan -> (2u64),
+            |scan_compare_type_immediate|::ScanCompareTypeImmediate::GreaterThanOrEqual -> (3u64),
+            |scan_compare_type_immediate|::ScanCompareTypeImmediate::LessThan -> (4u64),
+            |scan_compare_type_immediate|::ScanCompareTypeImmediate::LessThanOrEqual -> (5u64)
+        }
+    }
+
+    machine enc_rel(rel: |scan_compare_type_relative|::ScanCompareTypeRelative) -> u64 {
+        transition rel {
+            |scan_compare_type_relative|::ScanCompareTypeRelative::Changed -> (10u64),
+            |scan_compare_type_relative|::ScanCompareTypeRelative::Unchanged -> (11u64),
+            |scan_compare_type_relative|::ScanCompareTypeRelative::Increased -> (12u64),
+            |scan_compare_type_relative|::ScanCompareTypeRelative::Decreased -> (13u64)
+        }
+    }
+}
+
+public machine strip_compare_type_decode(code: u64) -> |scan_compare_type|::ScanCompareType {
+    transition code {
+        0u64 -> (|scan_compare_type|::ScanCompareType::Immediate { compare_type: |scan_compare_type_immediate|::ScanCompareTypeImmediate::Equal }),
+        1u64 -> (|scan_compare_type|::ScanCompareType::Immediate { compare_type: |scan_compare_type_immediate|::ScanCompareTypeImmediate::NotEqual }),
+        2u64 -> (|scan_compare_type|::ScanCompareType::Immediate { compare_type: |scan_compare_type_immediate|::ScanCompareTypeImmediate::GreaterThan }),
+        3u64 -> (|scan_compare_type|::ScanCompareType::Immediate { compare_type: |scan_compare_type_immediate|::ScanCompareTypeImmediate::GreaterThanOrEqual }),
+        4u64 -> (|scan_compare_type|::ScanCompareType::Immediate { compare_type: |scan_compare_type_immediate|::ScanCompareTypeImmediate::LessThan }),
+        5u64 -> (|scan_compare_type|::ScanCompareType::Immediate { compare_type: |scan_compare_type_immediate|::ScanCompareTypeImmediate::LessThanOrEqual }),
+        10u64 -> (|scan_compare_type|::ScanCompareType::Relative { compare_type: |scan_compare_type_relative|::ScanCompareTypeRelative::Changed }),
+        11u64 -> (|scan_compare_type|::ScanCompareType::Relative { compare_type: |scan_compare_type_relative|::ScanCompareTypeRelative::Unchanged }),
+        12u64 -> (|scan_compare_type|::ScanCompareType::Relative { compare_type: |scan_compare_type_relative|::ScanCompareTypeRelative::Increased }),
+        13u64 -> (|scan_compare_type|::ScanCompareType::Relative { compare_type: |scan_compare_type_relative|::ScanCompareTypeRelative::Decreased }),
+        _ -> (|scan_compare_type|::ScanCompareType::Immediate { compare_type: |scan_compare_type_immediate|::ScanCompareTypeImmediate::Equal })
+    }
+}
+
+machine wrap_add(a: u64, b: u64) -> u64 {
+    ((a as u64 + |numeric_policy|::Wrapping) + (b as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping
+}
+
+machine wrap_mul(a: u64, b: u64) -> u64 {
+    ((a as u64 + |numeric_policy|::Wrapping) * (b as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping
+}
+
+machine clamp_buf_len(n: u64) -> u64
+    ensures result <= 1048576u64
+{
+    transition n <= 1048576u64 {
+        true -> (n),
+        false -> (1048576u64)
+    }
+}
+
+machine write_u64_le(buf: @mutable [u8; 1048576], off: u64, val: u64)
+    requires off <= 1048568u64
+{
+    buf[off] = (val & 255u64) as u8;
+    buf[off + 1u64] = ((val >> 8u64) & 255u64) as u8;
+    buf[off + 2u64] = ((val >> 16u64) & 255u64) as u8;
+    buf[off + 3u64] = ((val >> 24u64) & 255u64) as u8;
+    buf[off + 4u64] = ((val >> 32u64) & 255u64) as u8;
+    buf[off + 5u64] = ((val >> 40u64) & 255u64) as u8;
+    buf[off + 6u64] = ((val >> 48u64) & 255u64) as u8;
+    buf[off + 7u64] = ((val >> 56u64) & 255u64) as u8;
+}
+
+machine emit_filter_record(
+    out_buf: @mutable [u8; 1048576],
+    out_cap: u64,
+    out_pos: u64,
+    base_addr: u64,
+    region_size: u64
+) -> u64
+    requires out_cap <= 1048576u64 && out_pos <= out_cap
+    ensures result <= out_cap
+{
+    transition out_cap - out_pos >= 16u64 && out_pos <= 1048560u64 {
+        true -> do_write(out_buf, out_cap, out_pos, base_addr, region_size),
+        false -> (out_pos)
+    }
+
+    machine do_write(
+        out_buf: @mutable [u8; 1048576],
+        out_cap: u64,
+        out_pos: u64,
+        base_addr: u64,
+        region_size: u64
+    ) -> u64
+        requires out_cap <= 1048576u64 && out_pos <= out_cap && out_cap - out_pos >= 16u64 && out_pos <= 1048560u64
+        ensures result <= out_cap
+    {
+        write_u64_le(out_buf, out_pos, base_addr);
+        write_u64_le(out_buf, out_pos + 8u64, region_size);
+        out_pos + 16u64
+    }
+}
+
+machine lanes_for_unit(unit_size: u64) -> u64
+    ensures result <= 32u64
+{
+    transition unit_size {
+        1u64 -> (32u64),
+        2u64 -> (16u64),
+        4u64 -> (8u64),
+        8u64 -> (4u64),
+        _ -> (0u64)
+    }
+}
+
+machine record_chunk_mask(
+    out_buf: @mutable [u8; 1048576],
+    out_cap: u64,
+    state: StripRunState,
+    chunk_base: u64,
+    unit_size: u64,
+    lane_count: u64,
+    mask: u64
+) -> StripRunState
+    requires out_cap <= 1048576u64 && state.out_pos <= out_cap && lane_count <= 32u64
+    ensures result.out_pos <= out_cap
+{
+    walk_lanes(out_buf, out_cap, state, chunk_base, unit_size, lane_count, mask, 0u64)
+
+    machine walk_lanes(
+        out_buf: @mutable [u8; 1048576],
+        out_cap: u64,
+        st: StripRunState,
+        chunk_base: u64,
+        unit_size: u64,
+        lane_count: u64,
+        mask: u64,
+        lane: u64
+    ) -> StripRunState
+        requires out_cap <= 1048576u64 && st.out_pos <= out_cap && lane <= lane_count && lane_count <= 32u64
+        ensures result.out_pos <= out_cap
+        terminates by (lane, lane_count) -> |nat|::Nat::BoundedDistance
+    {
+        transition lane < lane_count {
+            true -> step_lane(out_buf, out_cap, st, chunk_base, unit_size, lane_count, mask, lane),
+            false -> (st)
+        }
+    }
+
+    machine step_lane(
+        out_buf: @mutable [u8; 1048576],
+        out_cap: u64,
+        st: StripRunState,
+        chunk_base: u64,
+        unit_size: u64,
+        lane_count: u64,
+        mask: u64,
+        lane: u64
+    ) -> StripRunState
+        requires out_cap <= 1048576u64 && st.out_pos <= out_cap && lane < lane_count && lane_count <= 32u64
+        ensures result.out_pos <= out_cap
+        terminates by (lane, lane_count) -> |nat|::Nat::BoundedDistance
+    {
+        let bit_on: bool = ((mask >> lane) & 1u64) != 0u64;
+        let elem_addr: u64 = wrap_add(chunk_base, wrap_mul(lane, unit_size));
+        let next_st: StripRunState = match bit_on {
+            true -> on_match(out_buf, out_cap, st, elem_addr, unit_size),
+            false -> on_miss(out_buf, out_cap, st)
+        };
+        transition { _ -> walk_lanes(out_buf, out_cap, next_st, chunk_base, unit_size, lane_count, mask, lane + 1u64) }
+    }
+
+    machine on_match(
+        out_buf: @mutable [u8; 1048576],
+        out_cap: u64,
+        st: StripRunState,
+        elem_addr: u64,
+        unit_size: u64
+    ) -> StripRunState
+        requires out_cap <= 1048576u64 && st.out_pos <= out_cap
+        ensures result.out_pos <= out_cap
+    {
+        transition st.has_run && wrap_add(st.run_base, st.run_len) == elem_addr {
+            true -> (StripRunState {
+                has_run: true,
+                run_base: st.run_base,
+                run_len: wrap_add(st.run_len, unit_size),
+                out_pos: st.out_pos,
+            }),
+            false -> start_new_run(out_buf, out_cap, st, elem_addr, unit_size)
+        }
+    }
+
+    machine start_new_run(
+        out_buf: @mutable [u8; 1048576],
+        out_cap: u64,
+        st: StripRunState,
+        elem_addr: u64,
+        unit_size: u64
+    ) -> StripRunState
+        requires out_cap <= 1048576u64 && st.out_pos <= out_cap
+        ensures result.out_pos <= out_cap
+    {
+        let flushed_pos: u64 = match st.has_run {
+            true -> emit_filter_record(out_buf, out_cap, st.out_pos, st.run_base, st.run_len),
+            false -> st.out_pos
+        };
+        StripRunState {
+            has_run: true,
+            run_base: elem_addr,
+            run_len: unit_size,
+            out_pos: flushed_pos,
+        }
+    }
+
+    machine on_miss(
+        out_buf: @mutable [u8; 1048576],
+        out_cap: u64,
+        st: StripRunState
+    ) -> StripRunState
+        requires out_cap <= 1048576u64 && st.out_pos <= out_cap
+        ensures result.out_pos <= out_cap
+    {
+        transition st.has_run {
+            true -> {
+                let flushed_pos: u64 = emit_filter_record(out_buf, out_cap, st.out_pos, st.run_base, st.run_len);
+                (StripRunState {
+                    has_run: false,
+                    run_base: 0u64,
+                    run_len: 0u64,
+                    out_pos: flushed_pos,
+                })
+            },
+            false -> (st)
+        }
+    }
+}
+
+machine eval_32_chunk_mask(
+    cur_chunk: @[u8],
+    prev_chunk: @[u8],
+    unit_size: u64,
+    operand: u64,
+    compare_type: |scan_compare_type|::ScanCompareType,
+    is_float: bool,
+    is_relative: bool
+) -> u64
+    requires cur_chunk.length >= 32u64
+{
+    transition is_float {
+        true -> |simd_lanes_wide|::simd_compare_slice_float_32_bitmask(
+            cur_chunk, prev_chunk, 0u64, unit_size, operand, compare_type, is_relative),
+        false -> |simd_lanes_wide|::simd_compare_slice_32_bitmask(
+            cur_chunk, prev_chunk, 0u64, unit_size, operand, compare_type, is_relative)
+    }
+}
+
+public machine execute_scan_strip_slot(slot: @mutable |strip_state|::StripWorkerSlot)
+reaches none
+terminates?
+{
+    let job_kind: u64 = slot.job_kind;
+    let in_len: u64 = clamp_buf_len(slot.in_len);
+    let out_cap: u64 = clamp_buf_len(slot.out_cap);
+    let region_base: u64 = slot.params[0u64];
+    let unit_size: u64 = slot.params[1u64];
+    let compare_code: u64 = slot.params[2u64];
+    let operand: u64 = slot.params[3u64];
+    let is_float: bool = slot.params[4u64] != 0u64;
+    let lane_count: u64 = lanes_for_unit(unit_size);
+    let compare_type: |scan_compare_type|::ScanCompareType = strip_compare_type_decode(compare_code);
+    let strip_base: u64 = wrap_add(region_base, wrap_mul(slot.strip_start, 32u64));
+    let init_st: StripRunState = StripRunState {
+        has_run: false,
+        run_base: 0u64,
+        run_len: 0u64,
+        out_pos: 0u64,
+    };
+    transition lane_count == 0u64 {
+        true -> {
+            slot.result_len = 0u64;
+            slot.status = 1u64;
+        },
+        false -> dispatch_kind(
+            slot, job_kind, in_len, out_cap, strip_base, unit_size, lane_count,
+            operand, compare_type, is_float, init_st)
+    }
+
+    machine dispatch_kind(
+        slot: @mutable |strip_state|::StripWorkerSlot,
+        job_kind: u64,
+        in_len: u64,
+        out_cap: u64,
+        strip_base: u64,
+        unit_size: u64,
+        lane_count: u64,
+        operand: u64,
+        compare_type: |scan_compare_type|::ScanCompareType,
+        is_float: bool,
+        init_st: StripRunState
+    )
+        requires in_len <= 1048576u64 && out_cap <= 1048576u64 && init_st.out_pos <= out_cap && lane_count <= 32u64
+        reaches none
+        terminates?
+    {
+        transition job_kind {
+            1u64 -> {
+                let final_st: StripRunState = run_immediate_loop(
+                    @slot.in_buf, @mutable slot.out_buf, in_len, out_cap,
+                    0u64, in_len, strip_base, unit_size, lane_count, operand, compare_type, is_float, init_st);
+                finish_slot(@mutable slot.out_buf, out_cap, final_st, @mutable slot.result_len, @mutable slot.status);
+            },
+            2u64 -> {
+                let final_st: StripRunState = run_relative_loop(
+                    @slot.in_buf, @mutable slot.out_buf, in_len, out_cap,
+                    0u64, in_len, strip_base, unit_size, lane_count, operand, compare_type, is_float, init_st);
+                finish_slot(@mutable slot.out_buf, out_cap, final_st, @mutable slot.result_len, @mutable slot.status);
+            },
+            _ -> {
+                slot.result_len = 0u64;
+                slot.status = 2u64;
+            }
+        }
+    }
+
+    machine finish_slot(
+        out_buf: @mutable [u8; 1048576],
+        out_cap: u64,
+        st: StripRunState,
+        result_len_out: @mutable u64,
+        status_out: @mutable u64
+    )
+        requires out_cap <= 1048576u64 && st.out_pos <= out_cap
+        reaches none
+    {
+        let total: u64 = match st.has_run {
+            true -> emit_filter_record(out_buf, out_cap, st.out_pos, st.run_base, st.run_len),
+            false -> st.out_pos
+        };
+        $result_len_out = total;
+        $status_out = 0u64;
+    }
+
+    machine run_immediate_loop(
+        in_buf: @[u8; 1048576],
+        out_buf: @mutable [u8; 1048576],
+        in_len: u64,
+        out_cap: u64,
+        off: u64,
+        rem: u64,
+        chunk_base: u64,
+        unit_size: u64,
+        lane_count: u64,
+        operand: u64,
+        compare_type: |scan_compare_type|::ScanCompareType,
+        is_float: bool,
+        st: StripRunState
+    ) -> StripRunState
+        requires in_len <= 1048576u64 && out_cap <= 1048576u64 && off <= in_len && rem <= in_len && st.out_pos <= out_cap && lane_count <= 32u64
+        ensures result.out_pos <= out_cap
+        terminates by rem
+    {
+        transition rem >= 32u64 && off <= 1048544u64 && in_len - off >= 32u64 {
+            true -> step_imm(in_buf, out_buf, in_len, out_cap, off, rem, chunk_base, unit_size, lane_count, operand, compare_type, is_float, st),
+            false -> (st)
+        }
+    }
+
+    machine step_imm(
+        in_buf: @[u8; 1048576],
+        out_buf: @mutable [u8; 1048576],
+        in_len: u64,
+        out_cap: u64,
+        off: u64,
+        rem: u64,
+        chunk_base: u64,
+        unit_size: u64,
+        lane_count: u64,
+        operand: u64,
+        compare_type: |scan_compare_type|::ScanCompareType,
+        is_float: bool,
+        st: StripRunState
+    ) -> StripRunState
+        requires in_len <= 1048576u64 && out_cap <= 1048576u64 && off <= in_len && off <= 1048544u64 && in_len - off >= 32u64 && rem >= 32u64 && rem <= in_len && st.out_pos <= out_cap && lane_count <= 32u64
+        ensures result.out_pos <= out_cap
+        terminates by rem
+    {
+        let chunk: @[u8] = @in_buf[off..off + 32u64];
+        let mask: u64 = eval_32_chunk_mask(chunk, chunk, unit_size, operand, compare_type, is_float, false);
+        let next_st: StripRunState = record_chunk_mask(out_buf, out_cap, st, chunk_base, unit_size, lane_count, mask);
+        transition {
+            _ -> run_immediate_loop(
+                in_buf, out_buf, in_len, out_cap,
+                off + 32u64, rem - 32u64, wrap_add(chunk_base, 32u64),
+                unit_size, lane_count, operand, compare_type, is_float, next_st)
+        }
+    }
+
+    machine run_relative_loop(
+        in_buf: @[u8; 1048576],
+        out_buf: @mutable [u8; 1048576],
+        in_len: u64,
+        out_cap: u64,
+        off: u64,
+        rem: u64,
+        chunk_base: u64,
+        unit_size: u64,
+        lane_count: u64,
+        operand: u64,
+        compare_type: |scan_compare_type|::ScanCompareType,
+        is_float: bool,
+        st: StripRunState
+    ) -> StripRunState
+        requires in_len <= 1048576u64 && out_cap <= 1048576u64 && off <= in_len && rem <= in_len && st.out_pos <= out_cap && lane_count <= 32u64
+        ensures result.out_pos <= out_cap
+        terminates by rem
+    {
+        transition rem >= 64u64 && off <= 1048512u64 && in_len - off >= 64u64 {
+            true -> step_rel(in_buf, out_buf, in_len, out_cap, off, rem, chunk_base, unit_size, lane_count, operand, compare_type, is_float, st),
+            false -> (st)
+        }
+    }
+
+    machine step_rel(
+        in_buf: @[u8; 1048576],
+        out_buf: @mutable [u8; 1048576],
+        in_len: u64,
+        out_cap: u64,
+        off: u64,
+        rem: u64,
+        chunk_base: u64,
+        unit_size: u64,
+        lane_count: u64,
+        operand: u64,
+        compare_type: |scan_compare_type|::ScanCompareType,
+        is_float: bool,
+        st: StripRunState
+    ) -> StripRunState
+        requires in_len <= 1048576u64 && out_cap <= 1048576u64 && off <= in_len && off <= 1048512u64 && in_len - off >= 64u64 && rem >= 64u64 && rem <= in_len && st.out_pos <= out_cap && lane_count <= 32u64
+        ensures result.out_pos <= out_cap
+        terminates by rem
+    {
+        let cur_chunk: @[u8] = @in_buf[off..off + 32u64];
+        let prev_chunk: @[u8] = @in_buf[off + 32u64..off + 64u64];
+        let mask: u64 = eval_32_chunk_mask(cur_chunk, prev_chunk, unit_size, operand, compare_type, is_float, true);
+        let next_st: StripRunState = record_chunk_mask(out_buf, out_cap, st, chunk_base, unit_size, lane_count, mask);
+        transition {
+            _ -> run_relative_loop(
+                in_buf, out_buf, in_len, out_cap,
+                off + 64u64, rem - 64u64, wrap_add(chunk_base, 32u64),
+                unit_size, lane_count, operand, compare_type, is_float, next_st)
+        }
+    }
+}
+
+public SqualrScanStripWorkerTask satisfies |strip_state|::StripWorkerTask {
+    machine run(slot: @mutable |strip_state|::StripWorkerSlot)
+    reaches none
+    terminates? {
+        execute_scan_strip_slot(slot);
+    }
+}
