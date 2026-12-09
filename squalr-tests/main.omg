@@ -1,5 +1,7 @@
 use {omega}/language/core/authority/process_authority.omg;
 use {omega}/language/core/concurrency/wait_wake.omg as wait_wake;
+use {omega}/language/core/memory/extent.omg as extent;
+use {omega}/language/core/memory/run.omg as run;
 use {omega}/language/core/process/process_exit.omg;
 use {system}/console.omg;
 use {system}/strip_pool.omg as strip_pool;
@@ -9,6 +11,9 @@ use {squalr_engine_api}/src/structures/data_values/anonymous_value_string.omg as
 use {squalr_engine_api}/src/structures/data_values/pointer_scan_pointer_size.omg as ptr_size;
 use {squalr_engine_api}/src/structures/memory/memory_alignment.omg;
 use {squalr_engine_api}/src/structures/memory/normalized_region.omg;
+use {squalr_engine_api}/src/structures/results/snapshot_region_scan_results.omg as srsr;
+use {squalr_engine_api}/src/structures/scan_results/scan_result_base.omg as srb;
+use {squalr_engine_api}/src/structures/scan_results/scan_result_valued.omg as srv;
 use {squalr_engine_api}/src/structures/scanning/comparisons/scan_compare_type.omg as cmp_type;
 use {squalr_engine_api}/src/structures/scanning/comparisons/scan_compare_type_delta.omg as cmp_delta;
 use {squalr_engine_api}/src/structures/scanning/comparisons/scan_compare_type_immediate.omg as cmp_imm;
@@ -18,11 +23,16 @@ use {squalr_engine_api}/src/structures/scanning/constraints/anonymous_scan_const
 use {squalr_engine_api}/src/structures/scanning/filters/snapshot_region_filter.omg;
 use {squalr_engine_api}/src/structures/scanning/filters/snapshot_region_filter_collection.omg as filter_col;
 use {squalr_engine_api}/src/structures/scanning/plans/element_scan/snapshot_filter_element_scan_plan.omg as scan_plan;
+use {squalr_engine_api}/src/structures/scanning/plans/plan_types/planned_scan_type.omg as pscan_type;
+use {squalr_engine_api}/src/structures/scanning/plans/plan_types/planned_scan_type_vector.omg as pscan_vec;
 use {squalr_engine_api}/src/structures/scanning/plans/plan_types/planned_scan_vectorization_size.omg as vec_size;
+use {squalr_engine_api}/src/structures/snapshots/snapshot.omg as snap_mod;
+use {squalr_engine_api}/src/structures/snapshots/snapshot_region.omg as snap_reg;
 use {squalr_engine_scanning}/src/scanners/scalar/scanner_scalar_byte_array_booyer_moore.omg as bm;
 use {squalr_engine_scanning}/src/scanners/scalar/scanner_scalar_iterative.omg as iter_scan;
 use {squalr_engine_scanning}/src/scanners/vector/scanner_vector_aligned.omg as vec_scan;
 use {squalr_engine_scanning}/src/scanners/vector/simd_lanes_wide.omg as simd_wide;
+use {squalr_engine_scanning}/src/scanners/vector/virtual_memory_byte_buffer.omg as vm_buf;
 use {squalr_engine_scanning}/src/scanners/vector/worker_pool_coordinator.omg as wpc;
 use {squalr_engine_scanning}/src/scanners/structures/snapshot_region_filter_run_length_encoder.omg as rle;
 use {squalr_engine_scanning}/src/pointer_scans/structures/pointer_scan_target_ranges.omg as tranges;
@@ -53,8 +63,31 @@ crashes? Abort
 {
     let pool_ok: bool = blocks? run_parallel_strip_pool_tests();
     transition pool_ok {
-        true -> run_core(),
-        false -> fail_pool()
+        true -> run_vm_and_snapshot(),
+        false -> fail_msg("FAIL: parallel StripPool SIMD")
+    }
+
+    machine run_vm_and_snapshot()
+    reaches |process_authority|::StandardOutput + |process_exit|::ProcessExit + |vm|::OsPageMemory
+    crashes? Trap
+    crashes? Abort
+    {
+        let vm_ok: bool = run_vm_byte_buffer_test();
+        transition vm_ok {
+            true -> run_snapshot_paging(),
+            false -> fail_msg("FAIL: VirtualMemoryByteBuffer cross-page SIMD")
+        }
+    }
+
+    machine run_snapshot_paging()
+    reaches |process_authority|::StandardOutput + |process_exit|::ProcessExit
+    crashes? Abort
+    {
+        let snap_ok: bool = run_snapshot_paging_and_tombstone_test();
+        transition snap_ok {
+            true -> run_core(),
+            false -> fail_msg("FAIL: Snapshot paging and tombstones")
+        }
     }
 
     machine run_core()
@@ -65,11 +98,161 @@ crashes? Abort
         main_main(@mutable entry_storage);
     }
 
-    machine fail_pool()
+    machine fail_msg(msg: @[u8])
     reaches |process_authority|::StandardOutput + |process_exit|::ProcessExit
     {
-        |console|::Console::write_line("FAIL: parallel StripPool SIMD");
+        |console|::Console::write_line(msg);
         |process_exit|::ProcessExit::exit_process(1);
+    }
+}
+
+machine write_squalr42_4k(buf: @mutable [u8; 4096], off: u64)
+requires off <= 4088u64
+{
+    buf[off] = 83u8;
+    buf[off + 1u64] = 81u8;
+    buf[off + 2u64] = 85u8;
+    buf[off + 3u64] = 65u8;
+    buf[off + 4u64] = 76u8;
+    buf[off + 5u64] = 82u8;
+    buf[off + 6u64] = 52u8;
+    buf[off + 7u64] = 50u8;
+}
+
+// Exercises OS virtual-memory-backed `VirtualMemoryByteBuffer` (`mmap`/`munmap`),
+// 4 KiB page read/write round-trip, and direct 256-bit SIMD scanning with
+// cross-4KiB-page-boundary run coalescing.
+machine run_vm_byte_buffer_test() -> bool
+reaches |vm|::OsPageMemory
+crashes? Trap
+crashes? Abort
+{
+    transition |vm|::VirtualMemoryHost::try_allocate(8192u64) {
+        |vm|::VirtualMemoryResult::Ok { extent } -> test_allocated(move extent),
+        |vm|::VirtualMemoryResult::Failed { code as _ } -> (false)
+    }
+
+    machine test_allocated(
+        storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant
+    ) -> bool
+    reaches |vm|::OsPageMemory
+    crashes? Trap
+    crashes? Abort
+    {
+        let live: |run|::Run<u8 in |vm_buf|::ScanPagePlacement, u8> in |run|::Run::Live<u8 in |vm_buf|::ScanPagePlacement, u8> =
+            |run|::Run::initialize_zeroed_bytes::<u8 in |vm_buf|::ScanPagePlacement>(move storage);
+        mutable buf: |vm_buf|::VirtualMemoryByteBuffer = |vm_buf|::VirtualMemoryByteBuffer {
+            storage: move live,
+            logical_length: 8192u64,
+        };
+        let len_ok: bool = |vm_buf|::vm_byte_buffer_logical_length(@buf) == 8192u64
+            && |vm_buf|::vm_byte_buffer_page_count(@buf) == 2u64;
+
+        mutable p0: [u8; 4096];
+        mutable p1: [u8; 4096];
+        // Straddle the 4 KiB OS page boundary: offset 4088 of page 0 + offset 0 of page 1.
+        write_squalr42_4k(@mutable p0, 4088u64);
+        write_squalr42_4k(@mutable p1, 0u64);
+        write_squalr42_4k(@mutable p1, 64u64);
+
+        let w0: u64 = |vm_buf|::vm_byte_buffer_write_page(@mutable buf, 0u64, @p0[..]);
+        let w1: u64 = |vm_buf|::vm_byte_buffer_write_page(@mutable buf, 1u64, @p1[..]);
+        mutable rb: [u8; 128];
+        let r1: u64 = |vm_buf|::vm_byte_buffer_read_page(@buf, 1u64, @mutable rb[..]);
+        let full_len: u64 = |vm_buf|::vm_byte_buffer_byte_length(@buf);
+        let rw_ok: bool = w0 == 4096u64 && w1 == 4096u64 && r1 == 128u64
+            && full_len == 8192u64
+            && rb[0u64] == 83u8 && rb[7u64] == 50u8
+            && rb[64u64] == 83u8 && rb[71u64] == 50u8;
+
+        mutable plan: |scan_plan|::SnapshotFilterElementScanPlan = |scan_plan|::snapshot_filter_element_scan_plan_new(
+            |cmp_type|::ScanCompareType::Immediate { compare_type: |cmp_imm|::ScanCompareTypeImmediate::Equal },
+            3617606888152453459u64,
+            8u64,
+            true,
+            |fn_scalar|::ScanFunctionScalar::Immediate,
+            |memory_alignment|::MemoryAlignment::Alignment8
+        );
+        |scan_plan|::snapshot_filter_element_scan_plan_set_planned_scan_type(
+            @mutable plan,
+            |pscan_type|::PlannedScanType::Vector {
+                scan_type: |pscan_vec|::PlannedScanTypeVector::Aligned,
+                vectorization_size: |vec_size|::PlannedScanVectorizationSize::Vector32
+            }
+        );
+        let u64_ref: |dtr|::DataTypeRef = |dtr|::data_type_ref_new("u64");
+        mutable collected: |filter_col|::SnapshotRegionFilterCollection =
+            |filter_col|::snapshot_region_filter_collection_empty(
+                |dtr|::data_type_ref_clone(@u64_ref),
+                |memory_alignment|::MemoryAlignment::Alignment8,
+                8u64
+            );
+        _ = |vm_buf|::vm_byte_buffer_scan_page_into(
+            @buf, @buf, 0u64, 65536u64, 4096u64, @plan, @u64_ref, @mutable collected
+        );
+        _ = |vm_buf|::vm_byte_buffer_scan_page_into(
+            @buf, @buf, 1u64, 69632u64, 4096u64, @plan, @u64_ref, @mutable collected
+        );
+        let fcount: u64 = |filter_col|::snapshot_region_filter_collection_get_filter_count(@collected);
+        let f0: |snapshot_region_filter|::SnapshotRegionFilter =
+            |filter_col|::snapshot_region_filter_collection_get_filter(@collected, 0u64);
+        let f1: |snapshot_region_filter|::SnapshotRegionFilter =
+            |filter_col|::snapshot_region_filter_collection_get_filter(@collected, 1u64);
+        let scan_ok: bool = fcount == 2u64
+            && |snapshot_region_filter|::snapshot_region_filter_get_base_address(@f0) == 69624u64
+            && |snapshot_region_filter|::snapshot_region_filter_get_region_size(@f0) == 16u64
+            && |snapshot_region_filter|::snapshot_region_filter_get_base_address(@f1) == 69696u64
+            && |snapshot_region_filter|::snapshot_region_filter_get_region_size(@f1) == 8u64;
+
+        let retired: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant =
+            |run|::Run::retire_byte_run(move buf.storage);
+        |vm|::VirtualMemoryHost::deallocate(move retired);
+        (len_ok && rw_ok && scan_ok)
+    }
+}
+
+// Exercises `Snapshot` result paging, global index deletion tombstones,
+// re-paging with skipped tombstones, and tombstone clearing natively.
+machine run_snapshot_paging_and_tombstone_test() -> bool
+crashes? Abort
+{
+    mutable snap: |snap_mod|::Snapshot = |snap_mod|::snapshot_new();
+    let region: |snap_reg|::SnapshotRegion = |snap_reg|::snapshot_region_new(4096u64, 32u64);
+    let pushed_r: bool = |snap_mod|::snapshot_push_region(@mutable snap, region);
+    let u64_ref: |dtr|::DataTypeRef = |dtr|::data_type_ref_new("u64");
+    let seed_f: |snapshot_region_filter|::SnapshotRegionFilter =
+        |snapshot_region_filter|::snapshot_region_filter_new(4096u64, 32u64);
+    let col: |filter_col|::SnapshotRegionFilterCollection =
+        |filter_col|::snapshot_region_filter_collection_from_single_filter(
+            @seed_f, @u64_ref, |memory_alignment|::MemoryAlignment::Alignment8, 8u64
+        );
+    let pushed_c: bool = |snap_mod|::snapshot_push_region_scan_result_collection(@mutable snap, 0u64, col);
+
+    let empty_filters: |snap_reg|::DataTypeRefSet = |snap_reg|::data_type_ref_set_empty();
+    let p0: |srsr|::ScanResultsPage = |snap_mod|::snapshot_get_scan_results_page(@snap, @empty_filters, 0u64, 64u64);
+    let before_ok: bool = |srsr|::scan_result_valued_list_get_result_count(@p0.results) == 4u64
+        && page_addr(@p0, 0u64) == 4096u64
+        && page_addr(@p0, 1u64) == 4104u64
+        && page_addr(@p0, 2u64) == 4112u64
+        && page_addr(@p0, 3u64) == 4120u64;
+
+    // Tombstone global index 1 (address 4104) and re-page.
+    let del_ok: bool = |snap_mod|::snapshot_delete_scan_result(@mutable snap, 1u64);
+    let p1: |srsr|::ScanResultsPage = |snap_mod|::snapshot_get_scan_results_page(@snap, @empty_filters, 0u64, 64u64);
+    let after_del_ok: bool = |srsr|::scan_result_valued_list_get_result_count(@p1.results) == 3u64
+        && page_addr(@p1, 0u64) == 4096u64
+        && page_addr(@p1, 1u64) == 4112u64
+        && page_addr(@p1, 2u64) == 4120u64;
+
+    // Clear tombstones and confirm full count restores.
+    |snap_mod|::snapshot_clear_deleted_scan_result_indices(@mutable snap);
+    let restored_ok: bool = |snap_mod|::snapshot_get_number_of_results(@snap) == 4u64;
+
+    (pushed_r && pushed_c && before_ok && del_ok && after_del_ok && restored_ok)
+
+    machine page_addr(page: @|srsr|::ScanResultsPage, idx: u64) -> u64 {
+        let elem: |srv|::ScanResultValued = |srsr|::scan_result_valued_list_get(@page.results, idx);
+        (|srb|::scan_result_base_get_address(@elem.scan_result_base))
     }
 }
 
