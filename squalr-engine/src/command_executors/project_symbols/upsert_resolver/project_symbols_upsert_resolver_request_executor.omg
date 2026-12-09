@@ -1,0 +1,1072 @@
+use {omega}/language/core/authority/filesystem_authority.omg as filesystem_authority;
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/numeric/numeric_policy.omg;
+use {squalr_engine_api}/src/commands/project_symbols/upsert_resolver/project_symbols_upsert_resolver_request.omg;
+use {squalr_engine_api}/src/commands/project_symbols/upsert_resolver/project_symbols_upsert_resolver_response.omg;
+use {squalr_engine_api}/src/registries/symbols/symbolic_resolver_descriptor.omg;
+use {squalr_engine_api}/src/structures/data_types/data_type_ref.omg;
+use {squalr_engine_api}/src/structures/projects/project.omg;
+use {squalr_engine_api}/src/structures/projects/project_info.omg;
+use {squalr_engine_api}/src/structures/projects/project_symbol_catalog.omg;
+use {squalr_engine_api}/src/structures/structs/symbolic_resolver_binary_operator.omg;
+use {squalr_engine_api}/src/structures/structs/symbolic_resolver_definition.omg;
+use {squalr_engine_api}/src/structures/structs/symbolic_resolver_node.omg;
+use {squalr_engine_session}/src/engine_privileged_state.omg;
+use {squalr_engine_session}/src/engine_unprivileged_state.omg;
+use {squalr_engine_session}/src/projects/project_manager.omg;
+use src/command_executors/project_symbols/project_symbol_catalog_persistence.omg;
+
+// Port of command_executors/project_symbols/upsert_resolver/project_symbols_upsert_resolver_request_executor.rs —
+// parses a JSON SymbolicResolverDefinition (Literal, LocalField, TypeSize,
+// Binary, Conditional), validates rename conflicts, upserts into the opened
+// project's symbol catalog, saves to disk, and syncs the privileged registry.
+public data ProjectSymbolsUpsertResolverRequestExecutor {}
+
+data ParserFrame [copy] {
+    // 0 = ExpectRootClose
+    // 1 = ExpectBinaryKey
+    // 2 = StoreBinaryLeft
+    // 3 = StoreBinaryRight
+    // 4 = ExpectCondKey
+    // 5 = StoreCondC
+    // 6 = StoreCondT
+    // 7 = StoreCondF
+    kind: u64;
+    has_op: bool;
+    op: |symbolic_resolver_binary_operator|::SymbolicResolverBinaryOperator;
+    has_a: bool;
+    a_idx: u64;
+    has_b: bool;
+    b_idx: u64;
+    has_c: bool;
+    c_idx: u64;
+}
+
+data StepOut [copy] {
+    // status: 0 = Failed, 1 = Continue, 2 = DoneOk
+    // mode:   0 = ExpectNode, 1 = DeliverNode, 2 = ResumeCompound
+    status: u64;
+    mode: u64;
+    pos: u64;
+    sp: u64;
+    node_idx: u64;
+}
+
+data JsonStringSlice [copy] {
+    ok: bool;
+    start: u64;
+    end: u64;
+    next_pos: u64;
+}
+
+data JsonIntParse [copy] {
+    ok: bool;
+    lo: u64;
+    hi: u64;
+    next_pos: u64;
+}
+
+public machine project_symbols_upsert_resolver_request_executor_execute(
+    engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+    engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+    request: @|project_symbols_upsert_resolver_request|::ProjectSymbolsUpsertResolverRequest
+) -> |project_symbols_upsert_resolver_response|::ProjectSymbolsUpsertResolverResponse
+reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+{
+    let raw_id: @[u8] = |project_symbols_upsert_resolver_request|::project_symbols_upsert_resolver_request_get_resolver_id(request);
+    let trimmed_id: @[u8] = |project_symbol_catalog_persistence|::sym_trim_slice(raw_id);
+    transition trimmed_id.length > 0 {
+        true -> parse_and_apply(engine_unprivileged_state, engine_privileged_state, request, trimmed_id),
+        false -> fail(raw_id, "Resolver id is required.")
+    }
+
+    machine fail(resolver_id: @[u8], msg: @[u8]) -> |project_symbols_upsert_resolver_response|::ProjectSymbolsUpsertResolverResponse {
+        mutable res: |project_symbols_upsert_resolver_response|::ProjectSymbolsUpsertResolverResponse =
+            |project_symbols_upsert_resolver_response|::project_symbols_upsert_resolver_response_new();
+        |project_symbols_upsert_resolver_response|::project_symbols_upsert_resolver_response_set_resolver_id(@mutable res, resolver_id);
+        |project_symbols_upsert_resolver_response|::project_symbols_upsert_resolver_response_set_error(@mutable res, msg);
+        (res)
+    }
+
+    machine succeed(resolver_id: @[u8]) -> |project_symbols_upsert_resolver_response|::ProjectSymbolsUpsertResolverResponse {
+        mutable res: |project_symbols_upsert_resolver_response|::ProjectSymbolsUpsertResolverResponse =
+            |project_symbols_upsert_resolver_response|::project_symbols_upsert_resolver_response_new();
+        |project_symbols_upsert_resolver_response|::project_symbols_upsert_resolver_response_set_success(@mutable res, true);
+        |project_symbols_upsert_resolver_response|::project_symbols_upsert_resolver_response_set_resolver_id(@mutable res, resolver_id);
+        (res)
+    }
+
+    machine parse_and_apply(
+        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        request: @|project_symbols_upsert_resolver_request|::ProjectSymbolsUpsertResolverRequest,
+        resolver_id: @[u8]
+    ) -> |project_symbols_upsert_resolver_response|::ProjectSymbolsUpsertResolverResponse
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    {
+        let json_bytes: @[u8] = |project_symbols_upsert_resolver_request|::project_symbols_upsert_resolver_request_get_resolver_definition_json(request);
+        mutable def: |symbolic_resolver_definition|::SymbolicResolverDefinition =
+            |symbolic_resolver_definition|::symbolic_resolver_definition_new_empty();
+        let ok: bool = parse_resolver_definition_json(json_bytes, @mutable def);
+        transition ok {
+            true -> check_project(engine_unprivileged_state, engine_privileged_state, request, resolver_id, @def),
+            false -> fail(resolver_id, "Failed to parse resolver definition JSON.")
+        }
+    }
+
+    machine check_project(
+        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        request: @|project_symbols_upsert_resolver_request|::ProjectSymbolsUpsertResolverRequest,
+        resolver_id: @[u8],
+        def: @|symbolic_resolver_definition|::SymbolicResolverDefinition
+    ) -> |project_symbols_upsert_resolver_response|::ProjectSymbolsUpsertResolverResponse
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    {
+        let has_proj: bool = |project_manager|::project_manager_get_has_opened_project(
+            |engine_unprivileged_state|::engine_unprivileged_state_get_project_manager(engine_unprivileged_state)
+        );
+        transition has_proj {
+            true -> upsert_and_persist(engine_unprivileged_state, engine_privileged_state, request, resolver_id, def),
+            false -> fail(resolver_id, "Cannot upsert symbol resolver without an opened project.")
+        }
+    }
+
+    machine upsert_and_persist(
+        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        request: @|project_symbols_upsert_resolver_request|::ProjectSymbolsUpsertResolverRequest,
+        resolver_id: @[u8],
+        def: @|symbolic_resolver_definition|::SymbolicResolverDefinition
+    ) -> |project_symbols_upsert_resolver_response|::ProjectSymbolsUpsertResolverResponse
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    {
+        let descriptor: |symbolic_resolver_descriptor|::SymbolicResolverDescriptor =
+            |symbolic_resolver_descriptor|::symbolic_resolver_descriptor_new(resolver_id, def);
+        let has_orig: bool = |project_symbols_upsert_resolver_request|::project_symbols_upsert_resolver_request_has_original_resolver_id(request);
+        let orig_id: @[u8] = |project_symbols_upsert_resolver_request|::project_symbols_upsert_resolver_request_get_original_resolver_id(request);
+        let status: u64 = upsert_in_catalog(engine_unprivileged_state, has_orig, orig_id, resolver_id, @descriptor);
+        transition status {
+            0 -> persist(engine_unprivileged_state, engine_privileged_state, resolver_id),
+            1 -> fail(resolver_id, "Resolver id is already used."),
+            _ -> fail(resolver_id, "Project symbol catalog resolver capacity exceeded.")
+        }
+    }
+
+    machine upsert_in_catalog(
+        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+        has_orig: bool,
+        orig_id: @[u8],
+        new_id: @[u8],
+        descriptor: @|symbolic_resolver_descriptor|::SymbolicResolverDescriptor
+    ) -> u64 {
+        let proj: @mutable |project|::Project = |project_manager|::project_manager_borrow_opened_project_mut(
+            |engine_unprivileged_state|::engine_unprivileged_state_borrow_project_manager_mut(engine_unprivileged_state)
+        );
+        let info: @mutable |project_info|::ProjectInfo = |project|::project_borrow_project_info_mut(proj);
+        let cat: @mutable |project_symbol_catalog|::ProjectSymbolCatalog = |project_info|::project_info_borrow_project_symbol_catalog_mut(info);
+        let renamed: bool = has_orig && orig_id.length > 0 && !|project_symbol_catalog_persistence|::sym_bytes_equal(orig_id, new_id);
+        let new_pos: u64 = |project_symbol_catalog|::project_symbol_catalog_find_symbolic_resolver_descriptor_position(cat, new_id);
+        let new_exists: bool = new_pos < cat.symbolic_resolver_descriptor_count && new_pos < 64;
+        transition renamed && new_exists {
+            true -> (1),
+            false -> remove_old_and_insert(cat, renamed, orig_id, new_id, descriptor)
+        }
+    }
+
+    machine remove_old_and_insert(
+        cat: @mutable |project_symbol_catalog|::ProjectSymbolCatalog,
+        renamed: bool,
+        orig_id: @[u8],
+        new_id: @[u8],
+        descriptor: @|symbolic_resolver_descriptor|::SymbolicResolverDescriptor
+    ) -> u64 {
+        remove_by_id(cat, new_id);
+        transition renamed {
+            true -> rm_orig_then_add(cat, orig_id, descriptor),
+            false -> add_only(cat, descriptor)
+        }
+    }
+
+    machine remove_by_id(cat: @mutable |project_symbol_catalog|::ProjectSymbolCatalog, target_id: @[u8]) {
+        let pos: u64 = |project_symbol_catalog|::project_symbol_catalog_find_symbolic_resolver_descriptor_position(cat, target_id);
+        let count: u64 = cat.symbolic_resolver_descriptor_count;
+        transition pos < count && pos < 64 {
+            true -> do_rm(cat, pos),
+            false -> done()
+        }
+        machine do_rm(cat: @mutable |project_symbol_catalog|::ProjectSymbolCatalog, pos: u64) {
+            _ = |project_symbol_catalog|::project_symbol_catalog_remove_symbolic_resolver_descriptor(cat, pos);
+        }
+        machine done() {}
+    }
+
+    machine rm_orig_then_add(
+        cat: @mutable |project_symbol_catalog|::ProjectSymbolCatalog,
+        orig_id: @[u8],
+        descriptor: @|symbolic_resolver_descriptor|::SymbolicResolverDescriptor
+    ) -> u64 {
+        remove_by_id(cat, orig_id);
+        add_only(cat, descriptor)
+    }
+
+    machine add_only(
+        cat: @mutable |project_symbol_catalog|::ProjectSymbolCatalog,
+        descriptor: @|symbolic_resolver_descriptor|::SymbolicResolverDescriptor
+    ) -> u64 {
+        transition |project_symbol_catalog|::project_symbol_catalog_add_symbolic_resolver_descriptor(cat, descriptor) {
+            true -> (0),
+            false -> (2)
+        }
+    }
+
+    machine persist(
+        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        resolver_id: @[u8]
+    ) -> |project_symbols_upsert_resolver_response|::ProjectSymbolsUpsertResolverResponse
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    {
+        transition |project_symbol_catalog_persistence|::save_and_sync_opened_project_symbols(engine_unprivileged_state, engine_privileged_state) {
+            true -> succeed(resolver_id),
+            false -> fail(resolver_id, "Failed to save and sync project symbol catalog.")
+        }
+    }
+
+    // Iterative stack-based JSON parser for `{"root_node": <node>}`.
+    // Supports Literal, LocalField, TypeSize, Binary, and Conditional nodes
+    // with zero non-tail recursion so Stage 06 verifies totality cleanly.
+    machine empty_frame(kind: u64) -> ParserFrame {
+        (ParserFrame {
+            kind: kind,
+            has_op: false,
+            op: |symbolic_resolver_binary_operator|::SymbolicResolverBinaryOperator::Add,
+            has_a: false,
+            a_idx: 0,
+            has_b: false,
+            b_idx: 0,
+            has_c: false,
+            c_idx: 0,
+        })
+    }
+
+    machine parse_resolver_definition_json(
+        text: @[u8],
+        def: @mutable |symbolic_resolver_definition|::SymbolicResolverDefinition
+    ) -> bool {
+        let p0: u64 = skip_ws(text, 0);
+        transition p0 < text.length && text[p0] == 123 {
+            true -> parse_root_key(text, p0 + 1, def),
+            false -> (false)
+        }
+
+        machine parse_root_key(
+            text: @[u8],
+            pos: u64,
+            def: @mutable |symbolic_resolver_definition|::SymbolicResolverDefinition
+        ) -> bool {
+            let p1: u64 = skip_ws(text, pos);
+            let key: JsonStringSlice = parse_json_string(text, p1);
+            transition key.ok && key.start <= key.end && key.end <= text.length {
+                true -> check_root_key(text, key, def),
+                false -> (false)
+            }
+        }
+
+        machine check_root_key(
+            text: @[u8],
+            key: JsonStringSlice,
+            def: @mutable |symbolic_resolver_definition|::SymbolicResolverDefinition
+        ) -> bool
+            requires key.start <= key.end && key.end <= text.length
+        {
+            let p_colon: u64 = skip_ws(text, key.next_pos);
+            transition |project_symbol_catalog_persistence|::sym_bytes_equal(@text[key.start..key.end], "root_node")
+                && p_colon < text.length && text[p_colon] == 58
+            {
+                true -> run_stack(text, p_colon + 1, def),
+                false -> (false)
+            }
+        }
+
+        machine run_stack(
+            text: @[u8],
+            start_pos: u64,
+            def: @mutable |symbolic_resolver_definition|::SymbolicResolverDefinition
+        ) -> bool {
+            mutable frames: [ParserFrame; 32];
+            frames[0] = empty_frame(0);
+            let init: StepOut = StepOut { status: 1, mode: 0, pos: start_pos, sp: 1, node_idx: 0 };
+            parser_loop(text, def, @mutable frames, init, 256)
+        }
+
+        machine parser_loop(
+            text: @[u8],
+            def: @mutable |symbolic_resolver_definition|::SymbolicResolverDefinition,
+            frames: @mutable [ParserFrame; 32],
+            st: StepOut,
+            budget: u64
+        ) -> bool
+            terminates by budget
+        {
+            transition st.status == 1 && budget > 0 && st.sp <= 32 {
+                true -> step_loop(text, def, frames, st, budget),
+                false -> (st.status == 2)
+            }
+        }
+
+        machine step_loop(
+            text: @[u8],
+            def: @mutable |symbolic_resolver_definition|::SymbolicResolverDefinition,
+            frames: @mutable [ParserFrame; 32],
+            st: StepOut,
+            budget: u64
+        ) -> bool
+            requires st.sp <= 32 && budget > 0
+            terminates by budget
+        {
+            let next: StepOut = step_once(text, def, frames, st);
+            parser_loop(text, def, frames, next, budget - 1)
+        }
+
+        machine step_fail() -> StepOut {
+            (StepOut { status: 0, mode: 0, pos: 0, sp: 0, node_idx: 0 })
+        }
+
+        machine step_done() -> StepOut {
+            (StepOut { status: 2, mode: 0, pos: 0, sp: 0, node_idx: 0 })
+        }
+
+        machine step_cont(mode: u64, pos: u64, sp: u64, node_idx: u64) -> StepOut {
+            (StepOut { status: 1, mode: mode, pos: pos, sp: sp, node_idx: node_idx })
+        }
+
+        // Acyclic single step of the resolver JSON parser.
+        machine step_once(
+            text: @[u8],
+            def: @mutable |symbolic_resolver_definition|::SymbolicResolverDefinition,
+            frames: @mutable [ParserFrame; 32],
+            st: StepOut
+        ) -> StepOut
+            requires st.sp <= 32
+        {
+            transition st.mode {
+                0 -> step_expect_node(text, st.pos, def, frames, st.sp),
+                1 -> step_deliver_node(text, st.pos, st.node_idx, def, frames, st.sp),
+                2 -> step_resume_compound(text, st.pos, def, frames, st.sp),
+                _ -> step_fail()
+            }
+        }
+
+        machine step_expect_node(
+            text: @[u8],
+            pos: u64,
+            def: @mutable |symbolic_resolver_definition|::SymbolicResolverDefinition,
+            frames: @mutable [ParserFrame; 32],
+            sp: u64
+        ) -> StepOut
+            requires sp <= 32
+        {
+            let p0: u64 = skip_ws(text, pos);
+            transition p0 < text.length && text[p0] == 123 {
+                true -> read_tag(text, p0 + 1, def, frames, sp),
+                false -> step_fail()
+            }
+        }
+
+        machine read_tag(
+            text: @[u8],
+            pos: u64,
+            def: @mutable |symbolic_resolver_definition|::SymbolicResolverDefinition,
+            frames: @mutable [ParserFrame; 32],
+            sp: u64
+        ) -> StepOut
+            requires sp <= 32
+        {
+            let tag: JsonStringSlice = parse_json_string(text, skip_ws(text, pos));
+            transition tag.ok && tag.start <= tag.end && tag.end <= text.length {
+                true -> check_tag_colon(text, tag, def, frames, sp),
+                false -> step_fail()
+            }
+        }
+
+        machine classify_node_tag(tag: @[u8]) -> u64 {
+            transition |project_symbol_catalog_persistence|::sym_bytes_equal(tag, "Literal") {
+                true -> (1),
+                false -> c2(tag)
+            }
+            machine c2(tag: @[u8]) -> u64 {
+                transition |project_symbol_catalog_persistence|::sym_bytes_equal(tag, "LocalField") {
+                    true -> (2),
+                    false -> c3(tag)
+                }
+            }
+            machine c3(tag: @[u8]) -> u64 {
+                transition |project_symbol_catalog_persistence|::sym_bytes_equal(tag, "TypeSize") {
+                    true -> (3),
+                    false -> c4(tag)
+                }
+            }
+            machine c4(tag: @[u8]) -> u64 {
+                transition |project_symbol_catalog_persistence|::sym_bytes_equal(tag, "Binary") {
+                    true -> (4),
+                    false -> c5(tag)
+                }
+            }
+            machine c5(tag: @[u8]) -> u64 {
+                transition |project_symbol_catalog_persistence|::sym_bytes_equal(tag, "Conditional") {
+                    true -> (5),
+                    false -> (0)
+                }
+            }
+        }
+
+        machine check_tag_colon(
+            text: @[u8],
+            tag: JsonStringSlice,
+            def: @mutable |symbolic_resolver_definition|::SymbolicResolverDefinition,
+            frames: @mutable [ParserFrame; 32],
+            sp: u64
+        ) -> StepOut
+            requires sp <= 32 && tag.start <= tag.end && tag.end <= text.length
+        {
+            let p_colon: u64 = skip_ws(text, tag.next_pos);
+            let tag_id: u64 = classify_node_tag(@text[tag.start..tag.end]);
+            transition p_colon < text.length && text[p_colon] == 58 {
+                true -> dispatch_tag_id(text, tag_id, p_colon + 1, def, frames, sp),
+                false -> step_fail()
+            }
+        }
+
+        machine dispatch_tag_id(
+            text: @[u8],
+            tag_id: u64,
+            val_pos: u64,
+            def: @mutable |symbolic_resolver_definition|::SymbolicResolverDefinition,
+            frames: @mutable [ParserFrame; 32],
+            sp: u64
+        ) -> StepOut
+            requires sp <= 32
+        {
+            transition tag_id {
+                1 -> leaf_literal(text, val_pos, def, sp),
+                2 -> leaf_local(text, val_pos, def, sp),
+                3 -> leaf_typesize(text, val_pos, def, sp),
+                4 -> enter_compound(text, val_pos, 1, frames, sp),
+                5 -> enter_compound(text, val_pos, 4, frames, sp),
+                _ -> step_fail()
+            }
+        }
+
+        machine enter_compound(
+            text: @[u8],
+            val_pos: u64,
+            frame_kind: u64,
+            frames: @mutable [ParserFrame; 32],
+            sp: u64
+        ) -> StepOut
+            requires sp <= 32
+        {
+            let p0: u64 = skip_ws(text, val_pos);
+            transition sp < 32 && p0 < text.length && text[p0] == 123 {
+                true -> push_compound(p0 + 1, frame_kind, frames, sp),
+                false -> step_fail()
+            }
+        }
+
+        machine push_compound(
+            pos: u64,
+            frame_kind: u64,
+            frames: @mutable [ParserFrame; 32],
+            sp: u64
+        ) -> StepOut
+            requires sp < 32
+        {
+            frames[sp] = empty_frame(frame_kind);
+            step_cont(2, pos, sp + 1, 0)
+        }
+
+        machine leaf_literal(
+            text: @[u8],
+            val_pos: u64,
+            def: @mutable |symbolic_resolver_definition|::SymbolicResolverDefinition,
+            sp: u64
+        ) -> StepOut {
+            let parsed: JsonIntParse = parse_json_int(text, skip_ws(text, val_pos));
+            transition parsed.ok {
+                true -> close_and_emit(
+                    text,
+                    parsed.next_pos,
+                    |symbolic_resolver_node|::symbolic_resolver_node_new_literal(parsed.lo, parsed.hi),
+                    def,
+                    sp
+                ),
+                false -> step_fail()
+            }
+        }
+
+        machine leaf_local(
+            text: @[u8],
+            val_pos: u64,
+            def: @mutable |symbolic_resolver_definition|::SymbolicResolverDefinition,
+            sp: u64
+        ) -> StepOut {
+            let s: JsonStringSlice = parse_json_string(text, skip_ws(text, val_pos));
+            transition s.ok && s.start <= s.end && s.end <= text.length {
+                true -> emit_local(text, s, def, sp),
+                false -> step_fail()
+            }
+            machine emit_local(
+                text: @[u8],
+                s: JsonStringSlice,
+                def: @mutable |symbolic_resolver_definition|::SymbolicResolverDefinition,
+                sp: u64
+            ) -> StepOut
+                requires s.start <= s.end && s.end <= text.length
+            {
+                close_and_emit(
+                    text,
+                    s.next_pos,
+                    |symbolic_resolver_node|::symbolic_resolver_node_new_local_field(@text[s.start..s.end]),
+                    def,
+                    sp
+                )
+            }
+        }
+
+        machine leaf_typesize(
+            text: @[u8],
+            val_pos: u64,
+            def: @mutable |symbolic_resolver_definition|::SymbolicResolverDefinition,
+            sp: u64
+        ) -> StepOut {
+            let s: JsonStringSlice = parse_json_string(text, skip_ws(text, val_pos));
+            transition s.ok && s.start <= s.end && s.end <= text.length {
+                true -> emit_ts(text, s, def, sp),
+                false -> step_fail()
+            }
+            machine emit_ts(
+                text: @[u8],
+                s: JsonStringSlice,
+                def: @mutable |symbolic_resolver_definition|::SymbolicResolverDefinition,
+                sp: u64
+            ) -> StepOut
+                requires s.start <= s.end && s.end <= text.length
+            {
+                let dt: |data_type_ref|::DataTypeRef = |data_type_ref|::data_type_ref_new(@text[s.start..s.end]);
+                close_and_emit(
+                    text,
+                    s.next_pos,
+                    |symbolic_resolver_node|::symbolic_resolver_node_new_type_size(@dt),
+                    def,
+                    sp
+                )
+            }
+        }
+
+        machine close_and_emit(
+            text: @[u8],
+            after_val: u64,
+            node: |symbolic_resolver_node|::SymbolicResolverNode,
+            def: @mutable |symbolic_resolver_definition|::SymbolicResolverDefinition,
+            sp: u64
+        ) -> StepOut {
+            let p_close: u64 = skip_ws(text, after_val);
+            transition p_close < text.length && text[p_close] == 125 {
+                true -> push_node_out(p_close + 1, node, def, sp),
+                false -> step_fail()
+            }
+        }
+
+        machine push_node_out(
+            next_pos: u64,
+            node: |symbolic_resolver_node|::SymbolicResolverNode,
+            def: @mutable |symbolic_resolver_definition|::SymbolicResolverDefinition,
+            sp: u64
+        ) -> StepOut {
+            let before: u64 = |symbolic_resolver_definition|::symbolic_resolver_definition_get_node_count(def);
+            let idx: u64 = |symbolic_resolver_definition|::symbolic_resolver_definition_add_node(def, node);
+            let after: u64 = |symbolic_resolver_definition|::symbolic_resolver_definition_get_node_count(def);
+            transition after > before {
+                true -> step_cont(1, next_pos, sp, idx),
+                false -> step_fail()
+            }
+        }
+
+        machine step_deliver_node(
+            text: @[u8],
+            pos: u64,
+            node_idx: u64,
+            def: @mutable |symbolic_resolver_definition|::SymbolicResolverDefinition,
+            frames: @mutable [ParserFrame; 32],
+            sp: u64
+        ) -> StepOut
+            requires sp <= 32
+        {
+            transition sp > 0 {
+                true -> handle_top(text, pos, node_idx, def, frames, sp - 1),
+                false -> step_fail()
+            }
+        }
+
+        machine handle_top(
+            text: @[u8],
+            pos: u64,
+            node_idx: u64,
+            def: @mutable |symbolic_resolver_definition|::SymbolicResolverDefinition,
+            frames: @mutable [ParserFrame; 32],
+            top: u64
+        ) -> StepOut
+            requires top < 32
+        {
+            let f: ParserFrame = frames[top];
+            transition f.kind {
+                0 -> finish_root(text, pos, node_idx, def),
+                2 -> store_bin_l(pos, node_idx, frames, top),
+                3 -> store_bin_r(pos, node_idx, frames, top),
+                5 -> store_cond_c(pos, node_idx, frames, top),
+                6 -> store_cond_t(pos, node_idx, frames, top),
+                7 -> store_cond_f(pos, node_idx, frames, top),
+                _ -> step_fail()
+            }
+        }
+
+        machine finish_root(
+            text: @[u8],
+            pos: u64,
+            root_idx: u64,
+            def: @mutable |symbolic_resolver_definition|::SymbolicResolverDefinition
+        ) -> StepOut {
+            let p_close: u64 = skip_ws(text, pos);
+            transition p_close < text.length && text[p_close] == 125 && root_idx < def.node_count && root_idx < 128 {
+                true -> commit_root(text, p_close + 1, root_idx, def),
+                false -> step_fail()
+            }
+            machine commit_root(
+                text: @[u8],
+                after_close: u64,
+                root_idx: u64,
+                def: @mutable |symbolic_resolver_definition|::SymbolicResolverDefinition
+            ) -> StepOut
+                requires root_idx < def.node_count && root_idx < 128
+            {
+                |symbolic_resolver_definition|::symbolic_resolver_definition_set_root_node_index(def, root_idx);
+                let p_end: u64 = skip_ws(text, after_close);
+                transition p_end == text.length {
+                    true -> step_done(),
+                    false -> step_fail()
+                }
+            }
+        }
+
+        machine store_bin_l(pos: u64, node_idx: u64, frames: @mutable [ParserFrame; 32], top: u64) -> StepOut
+            requires top < 32
+        {
+            frames[top].kind = 1;
+            frames[top].has_a = true;
+            frames[top].a_idx = node_idx;
+            step_cont(2, pos, top + 1, 0)
+        }
+
+        machine store_bin_r(pos: u64, node_idx: u64, frames: @mutable [ParserFrame; 32], top: u64) -> StepOut
+            requires top < 32
+        {
+            frames[top].kind = 1;
+            frames[top].has_b = true;
+            frames[top].b_idx = node_idx;
+            step_cont(2, pos, top + 1, 0)
+        }
+
+        machine store_cond_c(pos: u64, node_idx: u64, frames: @mutable [ParserFrame; 32], top: u64) -> StepOut
+            requires top < 32
+        {
+            frames[top].kind = 4;
+            frames[top].has_a = true;
+            frames[top].a_idx = node_idx;
+            step_cont(2, pos, top + 1, 0)
+        }
+
+        machine store_cond_t(pos: u64, node_idx: u64, frames: @mutable [ParserFrame; 32], top: u64) -> StepOut
+            requires top < 32
+        {
+            frames[top].kind = 4;
+            frames[top].has_b = true;
+            frames[top].b_idx = node_idx;
+            step_cont(2, pos, top + 1, 0)
+        }
+
+        machine store_cond_f(pos: u64, node_idx: u64, frames: @mutable [ParserFrame; 32], top: u64) -> StepOut
+            requires top < 32
+        {
+            frames[top].kind = 4;
+            frames[top].has_c = true;
+            frames[top].c_idx = node_idx;
+            step_cont(2, pos, top + 1, 0)
+        }
+
+        machine step_resume_compound(
+            text: @[u8],
+            pos: u64,
+            def: @mutable |symbolic_resolver_definition|::SymbolicResolverDefinition,
+            frames: @mutable [ParserFrame; 32],
+            sp: u64
+        ) -> StepOut
+            requires sp <= 32
+        {
+            let p: u64 = skip_ws(text, pos);
+            transition sp > 0 && p < text.length {
+                true -> step_compound(text, p, def, frames, sp - 1),
+                false -> step_fail()
+            }
+        }
+
+        machine step_compound(
+            text: @[u8],
+            p: u64,
+            def: @mutable |symbolic_resolver_definition|::SymbolicResolverDefinition,
+            frames: @mutable [ParserFrame; 32],
+            top: u64
+        ) -> StepOut
+            requires top < 32 && p < text.length
+        {
+            transition text[p] == 125 {
+                true -> close_compound(text, p + 1, def, frames, top),
+                false -> read_compound_kv(text, p, frames, top)
+            }
+        }
+
+        machine close_compound(
+            text: @[u8],
+            after_obj: u64,
+            def: @mutable |symbolic_resolver_definition|::SymbolicResolverDefinition,
+            frames: @mutable [ParserFrame; 32],
+            top: u64
+        ) -> StepOut
+            requires top < 32
+        {
+            let f: ParserFrame = frames[top];
+            transition f.kind == 1 {
+                true -> close_binary(text, after_obj, f, def, top),
+                false -> close_cond(text, after_obj, f, def, top)
+            }
+        }
+
+        machine close_binary(
+            text: @[u8],
+            after_obj: u64,
+            f: ParserFrame,
+            def: @mutable |symbolic_resolver_definition|::SymbolicResolverDefinition,
+            top: u64
+        ) -> StepOut {
+            transition f.has_op && f.has_a && f.has_b {
+                true -> close_and_emit(
+                    text,
+                    after_obj,
+                    |symbolic_resolver_node|::symbolic_resolver_node_new_binary(f.op, f.a_idx, f.b_idx),
+                    def,
+                    top
+                ),
+                false -> step_fail()
+            }
+        }
+
+        machine close_cond(
+            text: @[u8],
+            after_obj: u64,
+            f: ParserFrame,
+            def: @mutable |symbolic_resolver_definition|::SymbolicResolverDefinition,
+            top: u64
+        ) -> StepOut {
+            transition f.has_a && f.has_b && f.has_c {
+                true -> close_and_emit(
+                    text,
+                    after_obj,
+                    |symbolic_resolver_node|::symbolic_resolver_node_new_conditional(f.a_idx, f.b_idx, f.c_idx),
+                    def,
+                    top
+                ),
+                false -> step_fail()
+            }
+        }
+
+        machine classify_compound_key(k: @[u8]) -> u64 {
+            transition |project_symbol_catalog_persistence|::sym_bytes_equal(k, "operator") {
+                true -> (1),
+                false -> k2(k)
+            }
+            machine k2(k: @[u8]) -> u64 {
+                transition |project_symbol_catalog_persistence|::sym_bytes_equal(k, "left_node") {
+                    true -> (2),
+                    false -> k3(k)
+                }
+            }
+            machine k3(k: @[u8]) -> u64 {
+                transition |project_symbol_catalog_persistence|::sym_bytes_equal(k, "right_node") {
+                    true -> (3),
+                    false -> k4(k)
+                }
+            }
+            machine k4(k: @[u8]) -> u64 {
+                transition |project_symbol_catalog_persistence|::sym_bytes_equal(k, "condition_node") {
+                    true -> (4),
+                    false -> k5(k)
+                }
+            }
+            machine k5(k: @[u8]) -> u64 {
+                transition |project_symbol_catalog_persistence|::sym_bytes_equal(k, "true_node") {
+                    true -> (5),
+                    false -> k6(k)
+                }
+            }
+            machine k6(k: @[u8]) -> u64 {
+                transition |project_symbol_catalog_persistence|::sym_bytes_equal(k, "false_node") {
+                    true -> (6),
+                    false -> (0)
+                }
+            }
+        }
+
+        machine read_compound_kv(
+            text: @[u8],
+            p: u64,
+            frames: @mutable [ParserFrame; 32],
+            top: u64
+        ) -> StepOut
+            requires top < 32 && p < text.length
+        {
+            let p_key: u64 = skip_optional_comma(text, p);
+            let key: JsonStringSlice = parse_json_string(text, p_key);
+            transition key.ok && key.start <= key.end && key.end <= text.length {
+                true -> compound_kv_colon(text, key, frames, top),
+                false -> step_fail()
+            }
+        }
+
+        machine compound_kv_colon(
+            text: @[u8],
+            key: JsonStringSlice,
+            frames: @mutable [ParserFrame; 32],
+            top: u64
+        ) -> StepOut
+            requires top < 32 && key.start <= key.end && key.end <= text.length
+        {
+            let p_colon: u64 = skip_ws(text, key.next_pos);
+            let key_id: u64 = classify_compound_key(@text[key.start..key.end]);
+            transition p_colon < text.length && text[p_colon] == 58 {
+                true -> dispatch_compound_key_id(text, key_id, p_colon + 1, frames, top),
+                false -> step_fail()
+            }
+        }
+
+        machine dispatch_compound_key_id(
+            text: @[u8],
+            key_id: u64,
+            val_pos: u64,
+            frames: @mutable [ParserFrame; 32],
+            top: u64
+        ) -> StepOut
+            requires top < 32
+        {
+            transition frames[top].kind == 1 {
+                true -> dispatch_bin_key_id(text, key_id, val_pos, frames, top),
+                false -> dispatch_cond_key_id(key_id, val_pos, frames, top)
+            }
+        }
+
+        machine dispatch_bin_key_id(
+            text: @[u8],
+            key_id: u64,
+            val_pos: u64,
+            frames: @mutable [ParserFrame; 32],
+            top: u64
+        ) -> StepOut
+            requires top < 32
+        {
+            transition key_id {
+                1 -> parse_op_val(text, val_pos, frames, top),
+                2 -> expect_child(val_pos, 2, frames, top),
+                3 -> expect_child(val_pos, 3, frames, top),
+                _ -> step_fail()
+            }
+        }
+
+        machine dispatch_cond_key_id(
+            key_id: u64,
+            val_pos: u64,
+            frames: @mutable [ParserFrame; 32],
+            top: u64
+        ) -> StepOut
+            requires top < 32
+        {
+            transition key_id {
+                4 -> expect_child(val_pos, 5, frames, top),
+                5 -> expect_child(val_pos, 6, frames, top),
+                6 -> expect_child(val_pos, 7, frames, top),
+                _ -> step_fail()
+            }
+        }
+
+        machine parse_op_val(
+            text: @[u8],
+            val_pos: u64,
+            frames: @mutable [ParserFrame; 32],
+            top: u64
+        ) -> StepOut
+            requires top < 32
+        {
+            let s: JsonStringSlice = parse_json_string(text, skip_ws(text, val_pos));
+            transition s.ok && s.start <= s.end && s.end <= text.length {
+                true -> decode_op_val(text, s, frames, top),
+                false -> step_fail()
+            }
+            machine decode_op_val(
+                text: @[u8],
+                s: JsonStringSlice,
+                frames: @mutable [ParserFrame; 32],
+                top: u64
+            ) -> StepOut
+                requires top < 32 && s.start <= s.end && s.end <= text.length
+            {
+                let m: |symbolic_resolver_binary_operator|::SymbolicResolverBinaryOperatorMatch =
+                    |symbolic_resolver_binary_operator|::symbolic_resolver_binary_operator_from_key(@text[s.start..s.end]);
+                transition m.found {
+                    true -> store_op(s.next_pos, m.operator, frames, top),
+                    false -> step_fail()
+                }
+            }
+            machine store_op(
+                next_pos: u64,
+                op: |symbolic_resolver_binary_operator|::SymbolicResolverBinaryOperator,
+                frames: @mutable [ParserFrame; 32],
+                top: u64
+            ) -> StepOut
+                requires top < 32
+            {
+                frames[top].has_op = true;
+                frames[top].op = op;
+                step_cont(2, next_pos, top + 1, 0)
+            }
+        }
+
+        machine expect_child(
+            val_pos: u64,
+            return_kind: u64,
+            frames: @mutable [ParserFrame; 32],
+            top: u64
+        ) -> StepOut
+            requires top < 32
+        {
+            frames[top].kind = return_kind;
+            step_cont(0, val_pos, top + 1, 0)
+        }
+    }
+
+    machine skip_ws(text: @[u8], pos: u64) -> u64
+        terminates by (pos, text.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition pos < text.length {
+            true -> check_ws(text, pos),
+            false -> (pos)
+        }
+        machine check_ws(text: @[u8], pos: u64) -> u64
+            requires pos < text.length
+            terminates by (pos, text.length) -> |nat|::Nat::BoundedDistance
+        {
+            let b: u8 = text[pos];
+            transition b == 32 || b == 9 || b == 10 || b == 13 {
+                true -> skip_ws(text, pos + 1),
+                false -> (pos)
+            }
+        }
+    }
+
+    machine skip_optional_comma(text: @[u8], pos: u64) -> u64 {
+        transition pos < text.length && text[pos] == 44 {
+            true -> skip_ws(text, pos + 1),
+            false -> (pos)
+        }
+    }
+
+    machine parse_json_string(text: @[u8], pos: u64) -> JsonStringSlice {
+        transition pos < text.length && text[pos] == 34 {
+            true -> scan_str(text, pos + 1, pos + 1),
+            false -> (JsonStringSlice { ok: false, start: 0, end: 0, next_pos: pos })
+        }
+        machine scan_str(text: @[u8], start: u64, pos: u64) -> JsonStringSlice
+            terminates by (pos, text.length) -> |nat|::Nat::BoundedDistance
+        {
+            transition pos < text.length {
+                true -> step_str(text, start, pos),
+                false -> (JsonStringSlice { ok: false, start: 0, end: 0, next_pos: pos })
+            }
+        }
+        machine step_str(text: @[u8], start: u64, pos: u64) -> JsonStringSlice
+            requires pos < text.length
+            terminates by (pos, text.length) -> |nat|::Nat::BoundedDistance
+        {
+            transition text[pos] == 34 {
+                true -> (JsonStringSlice { ok: true, start: start, end: pos, next_pos: pos + 1 }),
+                false -> check_escape(text, start, pos)
+            }
+        }
+        machine check_escape(text: @[u8], start: u64, pos: u64) -> JsonStringSlice
+            requires pos < text.length
+            terminates by (pos, text.length) -> |nat|::Nat::BoundedDistance
+        {
+            transition text[pos] == 92 && pos + 1 < text.length {
+                true -> scan_str(text, start, pos + 2),
+                false -> scan_str(text, start, pos + 1)
+            }
+        }
+    }
+
+    machine parse_json_int(text: @[u8], pos: u64) -> JsonIntParse {
+        transition pos < text.length && text[pos] == 45 {
+            true -> parse_digits(text, pos + 1, true, 0, 0),
+            false -> parse_digits(text, pos, false, 0, 0)
+        }
+        machine parse_digits(text: @[u8], pos: u64, neg: bool, acc: u64, count: u64) -> JsonIntParse
+            terminates by (pos, text.length) -> |nat|::Nat::BoundedDistance
+        {
+            transition pos < text.length {
+                true -> step_digit(text, pos, neg, acc, count),
+                false -> finish_int(pos, neg, acc, count)
+            }
+        }
+        machine step_digit(text: @[u8], pos: u64, neg: bool, acc: u64, count: u64) -> JsonIntParse
+            requires pos < text.length
+            terminates by (pos, text.length) -> |nat|::Nat::BoundedDistance
+        {
+            let w: u64 = (text[pos] as u64);
+            transition w >= 48 && w <= 57 {
+                true -> acc_digit(text, pos, neg, acc, count, w - 48),
+                false -> finish_int(pos, neg, acc, count)
+            }
+        }
+        machine acc_digit(text: @[u8], pos: u64, neg: bool, acc: u64, count: u64, d: u64) -> JsonIntParse
+            requires pos < text.length
+            terminates by (pos, text.length) -> |nat|::Nat::BoundedDistance
+        {
+            let next_acc: u64 = (((acc as u64 + |numeric_policy|::Wrapping) * (10 as u64 + |numeric_policy|::Wrapping)) + (d as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
+            let next_count: u64 = ((count as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
+            parse_digits(text, pos + 1, neg, next_acc, next_count)
+        }
+        machine finish_int(pos: u64, neg: bool, acc: u64, count: u64) -> JsonIntParse {
+            transition count > 0 {
+                true -> encode_signed(pos, neg, acc),
+                false -> (JsonIntParse { ok: false, lo: 0, hi: 0, next_pos: pos })
+            }
+        }
+        machine encode_signed(pos: u64, neg: bool, acc: u64) -> JsonIntParse {
+            transition neg && acc > 0 {
+                true -> (JsonIntParse {
+                    ok: true,
+                    lo: ((0 as u64 + |numeric_policy|::Wrapping) - (acc as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping,
+                    hi: 18446744073709551615u64,
+                    next_pos: pos,
+                }),
+                false -> (JsonIntParse { ok: true, lo: acc, hi: 0, next_pos: pos })
+            }
+        }
+    }
+}
