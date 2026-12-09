@@ -1,0 +1,447 @@
+use {omega}/language/core/math/nat.omg;
+use {squalr_engine_api}/src/structures/debugger/debugger_breakpoint_descriptor.omg;
+use {squalr_engine_api}/src/structures/debugger/debugger_breakpoint_kind.omg;
+use {squalr_engine_api}/src/structures/debugger/debugger_register_snapshot.omg;
+use {squalr_engine_api}/src/structures/debugger/debugger_session_state.omg;
+use {squalr_engine_api}/src/structures/processes/opened_process_info.omg;
+use src/constants.omg;
+use src/debug_registers.omg;
+
+// Port of plugins/squalr-plugin-debuggers-native/src/session.rs:
+// NativeDebuggerSession tracks process attachment state, hardware DR0..DR3
+// watchpoint/breakpoint allocation, software breakpoint entries, and live
+// x86_64 register file read/write operations.
+
+public data ManagedBreakpointEntry {
+    in_use: bool;
+    is_hardware: bool;
+    hw_slot: u8;
+    saved_opcode_byte: u8;
+    descriptor: |debugger_breakpoint_descriptor|::DebuggerBreakpointDescriptor;
+}
+
+public data NativeDebuggerSession {
+    process_info: |opened_process_info|::OpenedProcessInfo;
+    session_state: |debugger_session_state|::DebuggerSessionState;
+    debug_regs: |debug_registers|::X86DebugRegisterState;
+    user_regs: |debug_registers|::X86UserRegsStruct;
+    breakpoints: [ManagedBreakpointEntry; 64];
+    next_breakpoint_id: u64;
+}
+
+public data SessionStateOutcome [copy] {
+    ok: bool;
+    state: |debugger_session_state|::DebuggerSessionState;
+}
+
+public data SetBreakpointOutcome {
+    ok: bool;
+    slot_index: u64;
+    descriptor: |debugger_breakpoint_descriptor|::DebuggerBreakpointDescriptor;
+}
+
+machine managed_entry_empty() -> ManagedBreakpointEntry {
+    ManagedBreakpointEntry {
+        in_use: false,
+        is_hardware: false,
+        hw_slot: 0,
+        saved_opcode_byte: 0,
+        descriptor: |debugger_breakpoint_descriptor|::debugger_breakpoint_descriptor_new(
+            0,
+            |debugger_breakpoint_kind|::DebuggerBreakpointKind::Software,
+            false
+        ),
+    }
+}
+
+public machine native_debugger_session_new(
+    process_info: |opened_process_info|::OpenedProcessInfo
+) -> NativeDebuggerSession {
+    NativeDebuggerSession {
+        process_info: process_info,
+        session_state: |debugger_session_state|::DebuggerSessionState::Detached,
+        debug_regs: |debug_registers|::x86_debug_register_state_empty(),
+        user_regs: |debug_registers|::x86_user_regs_empty(),
+        next_breakpoint_id: 1,
+        ..
+    }
+}
+
+public machine native_debugger_session_plugin_id() -> @[u8] {
+    |constants|::native_debuggers_plugin_id()
+}
+
+public machine native_debugger_session_get_state(
+    this: @NativeDebuggerSession
+) -> |debugger_session_state|::DebuggerSessionState {
+    this.session_state
+}
+
+public machine native_debugger_session_attach(
+    this: @mutable NativeDebuggerSession
+) -> SessionStateOutcome {
+    let pid: u32 = |opened_process_info|::opened_process_info_get_process_id(@this.process_info);
+    transition pid > 0 {
+        true -> do_attach(this),
+        false -> (SessionStateOutcome { ok: false, state: this.session_state })
+    }
+    machine do_attach(this: @mutable NativeDebuggerSession) -> SessionStateOutcome {
+        this.session_state = |debugger_session_state|::DebuggerSessionState::Attached;
+        SessionStateOutcome { ok: true, state: this.session_state }
+    }
+}
+
+public machine native_debugger_session_detach(
+    this: @mutable NativeDebuggerSession
+) -> SessionStateOutcome {
+    this.debug_regs = |debug_registers|::x86_debug_register_state_empty();
+    this.session_state = |debugger_session_state|::DebuggerSessionState::Detached;
+    SessionStateOutcome { ok: true, state: this.session_state }
+}
+
+public machine native_debugger_session_pause(
+    this: @mutable NativeDebuggerSession
+) -> SessionStateOutcome {
+    transition this.session_state {
+        |debugger_session_state|::DebuggerSessionState::Detached -> (SessionStateOutcome { ok: false, state: this.session_state }),
+        |debugger_session_state|::DebuggerSessionState::Exited -> (SessionStateOutcome { ok: false, state: this.session_state }),
+        _ -> do_pause(this)
+    }
+    machine do_pause(this: @mutable NativeDebuggerSession) -> SessionStateOutcome {
+        this.session_state = |debugger_session_state|::DebuggerSessionState::Paused;
+        SessionStateOutcome { ok: true, state: this.session_state }
+    }
+}
+
+public machine native_debugger_session_resume(
+    this: @mutable NativeDebuggerSession
+) -> SessionStateOutcome {
+    transition this.session_state {
+        |debugger_session_state|::DebuggerSessionState::Detached -> (SessionStateOutcome { ok: false, state: this.session_state }),
+        |debugger_session_state|::DebuggerSessionState::Exited -> (SessionStateOutcome { ok: false, state: this.session_state }),
+        _ -> do_resume(this)
+    }
+    machine do_resume(this: @mutable NativeDebuggerSession) -> SessionStateOutcome {
+        this.session_state = |debugger_session_state|::DebuggerSessionState::Running;
+        SessionStateOutcome { ok: true, state: this.session_state }
+    }
+}
+
+machine find_free_bp_entry(this: @NativeDebuggerSession, i: u64) -> i16
+    requires i <= 64
+    terminates by (i, 64u64) -> |nat|::Nat::BoundedDistance
+{
+    transition i < 64 {
+        true -> check(this, i),
+        false -> (-1)
+    }
+    machine check(this: @NativeDebuggerSession, i: u64) -> i16
+        requires i < 64
+        terminates by (i, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        let used: bool = this.breakpoints[i].in_use;
+        transition !used {
+            true -> (i as i16),
+            false -> find_free_bp_entry(this, i + 1)
+        }
+    }
+}
+
+machine find_free_hw_slot(this: @NativeDebuggerSession, i: u64) -> i8
+    requires i <= 4
+    terminates by (i, 4u64) -> |nat|::Nat::BoundedDistance
+{
+    transition i < 4 {
+        true -> check(this, i),
+        false -> (-1)
+    }
+    machine check(this: @NativeDebuggerSession, i: u64) -> i8
+        requires i < 4
+        terminates by (i, 4u64) -> |nat|::Nat::BoundedDistance
+    {
+        let active: bool = this.debug_regs.slots[i].active;
+        transition !active {
+            true -> (i as i8),
+            false -> find_free_hw_slot(this, i + 1)
+        }
+    }
+}
+
+machine format_bp_id(num: u64, out: @mutable [u8; 32]) -> u64
+    ensures result <= 32
+{
+    out[0] = 98; // 'b'
+    out[1] = 112; // 'p'
+    out[2] = 45; // '-'
+    mutable rev: [u8; 20];
+    let digits: u64 = fill_digits(num, @mutable rev, 0);
+    copy_rev(out, 3, @rev, digits)
+
+    machine fill_digits(n: u64, rev: @mutable [u8; 20], count: u64) -> u64
+        requires count <= 20
+        ensures result <= 20
+        terminates by n
+    {
+        transition n > 0 && count < 20 {
+            true -> step(n, rev, count),
+            false -> check_zero(rev, count)
+        }
+        machine step(n: u64, rev: @mutable [u8; 20], count: u64) -> u64
+            requires n > 0 && count < 20
+            ensures result <= 20
+            terminates by n
+        {
+            rev[count] = 48 + ((n % 10) as u8);
+            transition { _ -> fill_digits(n / 10, rev, count + 1) }
+        }
+        machine check_zero(rev: @mutable [u8; 20], count: u64) -> u64
+            requires count <= 20
+            ensures result <= 20
+        {
+            transition count == 0 {
+                true -> set_z(rev),
+                false -> (count)
+            }
+        }
+        machine set_z(rev: @mutable [u8; 20]) -> u64 ensures result <= 20 {
+            rev[0] = 48;
+            1
+        }
+    }
+
+    machine copy_rev(out: @mutable [u8; 32], pos: u64, rev: @[u8; 20], rem: u64) -> u64
+        requires pos <= 32 && rem <= 20 && rem <= 32 - pos
+        ensures result <= 32
+        terminates by rem
+    {
+        transition rem > 0 && pos < 32 {
+            true -> step(out, pos, rev, rem),
+            false -> (pos)
+        }
+        machine step(out: @mutable [u8; 32], pos: u64, rev: @[u8; 20], rem: u64) -> u64
+            requires pos < 32 && rem > 0 && rem <= 20 && rem <= 32 - pos
+            ensures result <= 32
+            terminates by rem
+        {
+            out[pos] = rev[rem - 1];
+            transition { _ -> copy_rev(out, pos + 1, rev, rem - 1) }
+        }
+    }
+}
+
+public machine native_debugger_session_set_breakpoint(
+    this: @mutable NativeDebuggerSession,
+    address: u64,
+    kind: |debugger_breakpoint_kind|::DebuggerBreakpointKind
+) -> SetBreakpointOutcome {
+    let free_idx: i16 = find_free_bp_entry(this, 0);
+    transition free_idx >= 0 && free_idx < 64 {
+        true -> check_kind(this, free_idx as u64, address, kind),
+        false -> fail_outcome()
+    }
+
+    machine fail_outcome() -> SetBreakpointOutcome {
+        SetBreakpointOutcome {
+            ok: false,
+            slot_index: 0,
+            descriptor: |debugger_breakpoint_descriptor|::debugger_breakpoint_descriptor_new(
+                0,
+                |debugger_breakpoint_kind|::DebuggerBreakpointKind::Software,
+                false
+            ),
+        }
+    }
+
+    machine check_kind(
+        this: @mutable NativeDebuggerSession,
+        idx: u64,
+        address: u64,
+        kind: |debugger_breakpoint_kind|::DebuggerBreakpointKind
+    ) -> SetBreakpointOutcome
+        requires idx < 64
+    {
+        let is_sw: bool = |debugger_breakpoint_kind|::debugger_breakpoint_kind_get_is_software(@kind);
+        transition is_sw {
+            true -> install(this, idx, address, kind, false, 0),
+            false -> alloc_hw(this, idx, address, kind)
+        }
+    }
+
+    machine alloc_hw(
+        this: @mutable NativeDebuggerSession,
+        idx: u64,
+        address: u64,
+        kind: |debugger_breakpoint_kind|::DebuggerBreakpointKind
+    ) -> SetBreakpointOutcome
+        requires idx < 64
+    {
+        let hw: i8 = find_free_hw_slot(this, 0);
+        transition hw >= 0 && hw < 4 {
+            true -> bind_hw(this, idx, address, kind, hw as u64),
+            false -> fail_outcome()
+        }
+    }
+
+    machine bind_hw(
+        this: @mutable NativeDebuggerSession,
+        idx: u64,
+        address: u64,
+        kind: |debugger_breakpoint_kind|::DebuggerBreakpointKind,
+        hw: u64
+    ) -> SetBreakpointOutcome
+        requires idx < 64 && hw < 4
+    {
+        let rw: u64 = |debug_registers|::x86_dr7_rw_bits(kind);
+        let sz: u64 = |debugger_breakpoint_kind|::debugger_breakpoint_kind_get_hardware_data_size_in_bytes(@kind);
+        let len_bits: u64 = |debug_registers|::x86_dr7_len_bits(sz);
+        this.debug_regs.slots[hw] = |debug_registers|::X86WatchpointSlot {
+            active: true,
+            address: address,
+            rw_bits: rw,
+            len_bits: len_bits,
+        };
+        this.debug_regs.dr7 = |debug_registers|::encode_x86_dr7(@this.debug_regs);
+        install(this, idx, address, kind, true, hw as u8)
+    }
+
+    machine install(
+        this: @mutable NativeDebuggerSession,
+        idx: u64,
+        address: u64,
+        kind: |debugger_breakpoint_kind|::DebuggerBreakpointKind,
+        is_hw: bool,
+        hw_slot: u8
+    ) -> SetBreakpointOutcome
+        requires idx < 64
+    {
+        let bp_num: u64 = this.next_breakpoint_id;
+        bump_id(this);
+        mutable id_buf: [u8; 32];
+        let id_len: u64 = format_bp_id(bp_num, @mutable id_buf);
+        mutable desc: |debugger_breakpoint_descriptor|::DebuggerBreakpointDescriptor =
+            |debugger_breakpoint_descriptor|::debugger_breakpoint_descriptor_new(address, kind, true);
+        |debugger_breakpoint_descriptor|::debugger_breakpoint_descriptor_set_breakpoint_id(@mutable desc, @id_buf[0..id_len]);
+        let ret_desc: |debugger_breakpoint_descriptor|::DebuggerBreakpointDescriptor =
+            |debugger_breakpoint_descriptor|::debugger_breakpoint_descriptor_clone(@desc);
+        this.breakpoints[idx] = ManagedBreakpointEntry {
+            in_use: true,
+            is_hardware: is_hw,
+            hw_slot: hw_slot,
+            saved_opcode_byte: 0x90,
+            descriptor: desc,
+        };
+        SetBreakpointOutcome {
+            ok: true,
+            slot_index: idx,
+            descriptor: ret_desc,
+        }
+    }
+
+    machine bump_id(this: @mutable NativeDebuggerSession) {
+        transition this.next_breakpoint_id < 18446744073709551615u64 {
+            true -> inc(this),
+            false -> noop(this)
+        }
+        machine inc(this: @mutable NativeDebuggerSession)
+            requires this.next_breakpoint_id < 18446744073709551615u64
+        {
+            this.next_breakpoint_id = this.next_breakpoint_id + 1;
+        }
+        machine noop(this: @mutable NativeDebuggerSession) {
+            this.next_breakpoint_id = this.next_breakpoint_id;
+        }
+    }
+}
+
+public machine native_debugger_session_remove_breakpoint_at(
+    this: @mutable NativeDebuggerSession,
+    slot_index: u64
+) -> bool {
+    transition slot_index < 64 {
+        true -> check(this, slot_index),
+        false -> false
+    }
+    machine check(this: @mutable NativeDebuggerSession, idx: u64) -> bool
+        requires idx < 64
+    {
+        let used: bool = this.breakpoints[idx].in_use;
+        transition used {
+            true -> clear(this, idx),
+            false -> false
+        }
+    }
+    machine clear(this: @mutable NativeDebuggerSession, idx: u64) -> bool
+        requires idx < 64
+    {
+        let is_hw: bool = this.breakpoints[idx].is_hardware;
+        let hw: u8 = this.breakpoints[idx].hw_slot;
+        release_hw(this, is_hw, hw);
+        this.breakpoints[idx] = managed_entry_empty();
+        true
+    }
+    machine release_hw(this: @mutable NativeDebuggerSession, is_hw: bool, hw: u8) {
+        transition is_hw && hw < 4 {
+            true -> do_rel(this, hw as u64),
+            false -> noop(this)
+        }
+        machine do_rel(this: @mutable NativeDebuggerSession, hw: u64)
+            requires hw < 4
+        {
+            this.debug_regs.slots[hw] = |debug_registers|::x86_watchpoint_slot_empty();
+            this.debug_regs.dr7 = |debug_registers|::encode_x86_dr7(@this.debug_regs);
+        }
+        machine noop(this: @mutable NativeDebuggerSession) {
+            this.debug_regs.dr7 = this.debug_regs.dr7;
+        }
+    }
+}
+
+public machine native_debugger_session_read_registers(
+    this: @NativeDebuggerSession
+) -> |debugger_register_snapshot|::DebuggerRegisterSnapshot {
+    |debug_registers|::build_x86_64_register_snapshot(@this.user_regs)
+}
+
+public machine native_debugger_session_write_register(
+    this: @mutable NativeDebuggerSession,
+    register_name: @[u8],
+    value: u64
+) -> bool {
+    let slot: i8 = |debug_registers|::find_x86_64_user_reg_slot(register_name);
+    transition slot >= 0 && slot < 27 {
+        true -> write_slot(this, slot as u64, value),
+        false -> false
+    }
+    machine write_slot(this: @mutable NativeDebuggerSession, slot: u64, value: u64) -> bool
+        requires slot < 27
+    {
+        this.user_regs.regs[slot] = value;
+        true
+    }
+}
+
+public machine native_debugger_session_count_active_breakpoints(
+    this: @NativeDebuggerSession
+) -> u64 {
+    count_loop(this, 0, 0)
+
+    machine count_loop(this: @NativeDebuggerSession, i: u64, acc: u64) -> u64
+        requires i <= 64 && acc <= i
+        terminates by (i, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition i < 64 {
+            true -> step(this, i, acc),
+            false -> (acc)
+        }
+        machine step(this: @NativeDebuggerSession, i: u64, acc: u64) -> u64
+            requires i < 64 && acc <= i
+            terminates by (i, 64u64) -> |nat|::Nat::BoundedDistance
+        {
+            let used: bool = this.breakpoints[i].in_use;
+            transition used {
+                true -> count_loop(this, i + 1, acc + 1),
+                false -> count_loop(this, i + 1, acc)
+            }
+        }
+    }
+}
