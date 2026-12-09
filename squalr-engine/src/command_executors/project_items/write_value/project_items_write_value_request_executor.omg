@@ -1,0 +1,337 @@
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/numeric/numeric_policy.omg;
+use {squalr_engine_api}/src/commands/memory/write/memory_write_request.omg;
+use {squalr_engine_api}/src/commands/memory/write/memory_write_response.omg;
+use {squalr_engine_api}/src/commands/project_items/write_value/project_items_write_value_request.omg;
+use {squalr_engine_api}/src/commands/project_items/write_value/project_items_write_value_response.omg;
+use {squalr_engine_api}/src/structures/data_values/anonymous_value_string.omg;
+use {squalr_engine_api}/src/structures/projects/project.omg;
+use {squalr_engine_api}/src/structures/projects/project_items/project_item.omg;
+use {squalr_engine_api}/src/structures/projects/project_items/project_item_pair.omg;
+use {squalr_engine_api}/src/structures/projects/project_items/project_item_ref.omg;
+use {squalr_engine_session}/src/engine_privileged_state.omg;
+use {squalr_engine_session}/src/engine_unprivileged_state.omg;
+use {squalr_engine_session}/src/projects/project_manager.omg;
+use src/command_executors/memory/write/memory_write_request_executor.omg;
+use src/command_executors/project/project_path_utils.omg;
+use src/command_executors/project_items/project_item_path_utils.omg;
+use src/command_executors/project_symbols/project_symbol_catalog_persistence.omg;
+
+// Port of command_executors/project_items/write_value/project_items_write_value_request_executor.rs —
+// resolves the target project item's address, module, and data type, parses
+// the requested AnonymousValueString into little-endian bytes, and dispatches
+// a MemoryWriteRequest through the privileged engine state.
+public data ProjectItemsWriteValueRequestExecutor {}
+
+data ParsedU64 [copy] {
+    ok: bool;
+    value: u64;
+}
+
+public machine project_items_write_value_request_executor_execute(
+    engine_unprivileged_state: @|engine_unprivileged_state|::EngineUnprivilegedState,
+    engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+    request: @|project_items_write_value_request|::ProjectItemsWriteValueRequest
+) -> |project_items_write_value_response|::ProjectItemsWriteValueResponse
+crashes? Abort
+{
+    let pm: @|project_manager|::ProjectManager =
+        |engine_unprivileged_state|::engine_unprivileged_state_get_project_manager(engine_unprivileged_state);
+    transition |project_manager|::project_manager_get_has_opened_project(pm) {
+        true -> resolve_item(|project_manager|::project_manager_get_opened_project(pm), engine_privileged_state, request),
+        false -> fail("Cannot write a project item value without an opened project.")
+    }
+
+    machine fail(msg: @[u8]) -> |project_items_write_value_response|::ProjectItemsWriteValueResponse {
+        mutable res: |project_items_write_value_response|::ProjectItemsWriteValueResponse =
+            |project_items_write_value_response|::project_items_write_value_response_new();
+        |project_items_write_value_response|::project_items_write_value_response_set_error(@mutable res, msg);
+        (res)
+    }
+
+    machine succeed() -> |project_items_write_value_response|::ProjectItemsWriteValueResponse {
+        mutable res: |project_items_write_value_response|::ProjectItemsWriteValueResponse =
+            |project_items_write_value_response|::project_items_write_value_response_new();
+        |project_items_write_value_response|::project_items_write_value_response_set_success(@mutable res, true);
+        (res)
+    }
+
+    machine resolve_item(
+        proj: @|project|::Project,
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        request: @|project_items_write_value_request|::ProjectItemsWriteValueRequest
+    ) -> |project_items_write_value_response|::ProjectItemsWriteValueResponse
+    crashes? Abort
+    {
+        mutable dir_buf: [u8; 512];
+        let dir_len: u64 = |project_item_path_utils|::copy_opened_project_directory(proj, @mutable dir_buf);
+        transition dir_len > 0 && dir_len <= 512 {
+            true -> lookup(proj, engine_privileged_state, request, @dir_buf[0..dir_len]),
+            false -> fail("Cannot write a project item value without an opened project directory.")
+        }
+    }
+
+    machine lookup(
+        proj: @|project|::Project,
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        request: @|project_items_write_value_request|::ProjectItemsWriteValueRequest,
+        proj_dir: @[u8]
+    ) -> |project_items_write_value_response|::ProjectItemsWriteValueResponse
+    crashes? Abort
+    {
+        mutable path_buf: [u8; 512];
+        let path_len: u64 = |project_item_path_utils|::resolve_project_item_path(
+            proj_dir,
+            |project_items_write_value_request|::project_items_write_value_request_get_project_item_path(request),
+            @mutable path_buf
+        );
+        transition path_len > 0 && path_len <= 512 {
+            true -> find_in_proj(proj, engine_privileged_state, request, @path_buf[0..path_len]),
+            false -> fail("Unable to resolve project item path.")
+        }
+    }
+
+    machine find_in_proj(
+        proj: @|project|::Project,
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        request: @|project_items_write_value_request|::ProjectItemsWriteValueRequest,
+        item_path: @[u8]
+    ) -> |project_items_write_value_response|::ProjectItemsWriteValueResponse
+    crashes? Abort
+    {
+        let item_ref: |project_item_ref|::ProjectItemRef = |project_item_ref|::project_item_ref_new(item_path);
+        let found: |project|::ProjectItemLookup = |project|::project_lookup_project_item_index(proj, @item_ref);
+        transition found {
+            |project|::ProjectItemLookup::Found { index } -> check_index(proj, index, engine_privileged_state, request),
+            _ -> fail("Unable to find project item.")
+        }
+    }
+
+    machine check_index(
+        proj: @|project|::Project,
+        index: u64,
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        request: @|project_items_write_value_request|::ProjectItemsWriteValueRequest
+    ) -> |project_items_write_value_response|::ProjectItemsWriteValueResponse
+    crashes? Abort
+    {
+        transition index < proj.project_items_len && index < 256 {
+            true -> write_for_item(
+                |project_item_pair|::project_item_pair_get_project_item(|project|::project_get_project_item_pair(proj, index)),
+                engine_privileged_state,
+                request
+            ),
+            false -> fail("Unable to find project item.")
+        }
+    }
+
+    machine write_for_item(
+        item: @|project_item|::ProjectItem,
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        request: @|project_items_write_value_request|::ProjectItemsWriteValueRequest
+    ) -> |project_items_write_value_response|::ProjectItemsWriteValueResponse
+    crashes? Abort
+    {
+        let address: u64 = |project_item_path_utils|::item_read_u64_prop(item, "address");
+        mutable mod_buf: [u8; 256];
+        let mod_len: u64 = |project_item_path_utils|::item_read_utf8_prop(item, "module", @mutable mod_buf);
+        mutable dt_buf: [u8; 256];
+        let dt_len: u64 = |project_item_path_utils|::item_read_utf8_prop(item, "symbolic_struct_definition_reference", @mutable dt_buf);
+        mutable text_buf: [u8; 256];
+        let avs: @|anonymous_value_string|::AnonymousValueString =
+            |project_items_write_value_request|::project_items_write_value_request_get_anonymous_value_string(request);
+        let text_len: u64 = copy_avs_256(avs, @mutable text_buf, 0);
+        transition mod_len <= 256 && dt_len <= 256 && text_len <= 256 {
+            true -> encode_and_dispatch(engine_privileged_state, address, @mod_buf[0..mod_len], @dt_buf[0..dt_len], @text_buf[0..text_len]),
+            false -> fail("Project item properties exceeded buffer limits.")
+        }
+    }
+
+    machine copy_avs_256(avs: @|anonymous_value_string|::AnonymousValueString, out_buf: @mutable [u8; 256], pos: u64) -> u64
+        terminates by (pos, 256u64) -> |nat|::Nat::BoundedDistance
+    {
+        let total: u64 = |anonymous_value_string|::anonymous_value_string_get_anonymous_value_string_len(avs);
+        transition pos < total && pos < 256 {
+            true -> store_byte(avs, out_buf, pos),
+            false -> (pos)
+        }
+        machine store_byte(avs: @|anonymous_value_string|::AnonymousValueString, out_buf: @mutable [u8; 256], pos: u64) -> u64
+            requires pos < 256
+            terminates by (pos, 256u64) -> |nat|::Nat::BoundedDistance
+        {
+            out_buf[pos] = |anonymous_value_string|::anonymous_value_string_get_anonymous_value_string_byte(avs, pos);
+            copy_avs_256(avs, out_buf, pos + 1)
+        }
+    }
+
+    machine encode_and_dispatch(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        address: u64,
+        mod_name: @[u8],
+        dt_id: @[u8],
+        raw_text: @[u8]
+    ) -> |project_items_write_value_response|::ProjectItemsWriteValueResponse
+    crashes? Abort
+    {
+        let trimmed: @[u8] = |project_symbol_catalog_persistence|::sym_trim_slice(raw_text);
+        transition |project_path_utils|::paths_equal(dt_id, "string_utf8") {
+            true -> dispatch_bytes(engine_privileged_state, address, mod_name, raw_text),
+            false -> encode_integer(engine_privileged_state, address, mod_name, dt_id, trimmed)
+        }
+    }
+
+    machine encode_integer(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        address: u64,
+        mod_name: @[u8],
+        dt_id: @[u8],
+        text: @[u8]
+    ) -> |project_items_write_value_response|::ProjectItemsWriteValueResponse
+    crashes? Abort
+    {
+        let parsed: ParsedU64 = parse_u64_text(text);
+        let width: u64 = data_type_byte_width(dt_id);
+        transition parsed.ok && width >= 1 && width <= 8 {
+            true -> emit_le(engine_privileged_state, address, mod_name, parsed.value, width),
+            false -> fail("Unable to parse project item write value.")
+        }
+    }
+
+    machine emit_le(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        address: u64,
+        mod_name: @[u8],
+        val: u64,
+        width: u64
+    ) -> |project_items_write_value_response|::ProjectItemsWriteValueResponse
+        requires width >= 1 && width <= 8
+        crashes? Abort
+    {
+        let bytes: [u8; 8] = [
+            ((val & 255) as u8 + |numeric_policy|::Wrapping) as - |numeric_policy|::Wrapping,
+            (((val / 256) & 255) as u8 + |numeric_policy|::Wrapping) as - |numeric_policy|::Wrapping,
+            (((val / 65536) & 255) as u8 + |numeric_policy|::Wrapping) as - |numeric_policy|::Wrapping,
+            (((val / 16777216) & 255) as u8 + |numeric_policy|::Wrapping) as - |numeric_policy|::Wrapping,
+            (((val / 4294967296) & 255) as u8 + |numeric_policy|::Wrapping) as - |numeric_policy|::Wrapping,
+            (((val / 1099511627776) & 255) as u8 + |numeric_policy|::Wrapping) as - |numeric_policy|::Wrapping,
+            (((val / 281474976710656) & 255) as u8 + |numeric_policy|::Wrapping) as - |numeric_policy|::Wrapping,
+            (((val / 72057594037927936) & 255) as u8 + |numeric_policy|::Wrapping) as - |numeric_policy|::Wrapping
+        ];
+        dispatch_bytes(engine_privileged_state, address, mod_name, @bytes[0..width])
+    }
+
+    machine dispatch_bytes(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        address: u64,
+        mod_name: @[u8],
+        bytes: @[u8]
+    ) -> |project_items_write_value_response|::ProjectItemsWriteValueResponse
+    crashes? Abort
+    {
+        let mem_req: |memory_write_request|::MemoryWriteRequest =
+            |memory_write_request|::memory_write_request_new(address, mod_name, bytes, |memory_write_request|::MemoryWriteMode::Raw);
+        let mem_res: |memory_write_response|::MemoryWriteResponse =
+            |memory_write_request_executor|::memory_write_request_executor_execute(engine_privileged_state, @mem_req);
+        transition |memory_write_response|::memory_write_response_get_success(@mem_res) {
+            true -> succeed(),
+            false -> fail("Privileged memory write command failed.")
+        }
+    }
+
+    machine data_type_byte_width(dt_id: @[u8]) -> u64 {
+        transition |project_path_utils|::paths_equal(dt_id, "u8") || |project_path_utils|::paths_equal(dt_id, "i8") {
+            true -> (1),
+            false -> check_2(dt_id)
+        }
+        machine check_2(dt_id: @[u8]) -> u64 {
+            transition |project_path_utils|::paths_equal(dt_id, "u16") || |project_path_utils|::paths_equal(dt_id, "i16") {
+                true -> (2),
+                false -> check_8(dt_id)
+            }
+        }
+        machine check_8(dt_id: @[u8]) -> u64 {
+            transition |project_path_utils|::paths_equal(dt_id, "u64") || |project_path_utils|::paths_equal(dt_id, "i64") {
+                true -> (8),
+                false -> (4)
+            }
+        }
+    }
+
+    machine parse_u64_text(text: @[u8]) -> ParsedU64 {
+        transition text.length >= 3 && text[0] == 48 && (text[1] == 120 || text[1] == 88) {
+            true -> parse_hex(text, 2, 0, 0),
+            false -> parse_dec(text, 0, 0, 0)
+        }
+
+        machine parse_hex(text: @[u8], pos: u64, acc: u64, digits: u64) -> ParsedU64
+            terminates by (pos, text.length) -> |nat|::Nat::BoundedDistance
+        {
+            transition pos < text.length {
+                true -> step_hex(text, pos, acc, digits),
+                false -> (ParsedU64 { ok: digits > 0, value: acc })
+            }
+        }
+
+        machine step_hex(text: @[u8], pos: u64, acc: u64, digits: u64) -> ParsedU64
+            requires pos < text.length
+            terminates by (pos, text.length) -> |nat|::Nat::BoundedDistance
+        {
+            let d: u64 = hex_val(text[pos]);
+            let next_acc: u64 = (((acc as u64 + |numeric_policy|::Wrapping) * (16 as u64 + |numeric_policy|::Wrapping)) + (d as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
+            let next_digits: u64 = ((digits as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
+            transition d < 16 {
+                true -> parse_hex(text, pos + 1, next_acc, next_digits),
+                false -> (ParsedU64 { ok: false, value: 0 })
+            }
+        }
+
+        machine hex_val(b: u8) -> u64 {
+            let w: u64 = (b as u64);
+            transition w >= 48 && w <= 57 {
+                true -> (w - 48),
+                false -> check_upper(w)
+            }
+            machine check_upper(w: u64) -> u64 {
+                transition w >= 65 && w <= 70 {
+                    true -> (w - 55),
+                    false -> check_lower(w)
+                }
+            }
+            machine check_lower(w: u64) -> u64 {
+                transition w >= 97 && w <= 102 {
+                    true -> (w - 87),
+                    false -> (16)
+                }
+            }
+        }
+
+        machine parse_dec(text: @[u8], pos: u64, acc: u64, digits: u64) -> ParsedU64
+            terminates by (pos, text.length) -> |nat|::Nat::BoundedDistance
+        {
+            transition pos < text.length {
+                true -> step_dec(text, pos, acc, digits),
+                false -> (ParsedU64 { ok: digits > 0, value: acc })
+            }
+        }
+
+        machine step_dec(text: @[u8], pos: u64, acc: u64, digits: u64) -> ParsedU64
+            requires pos < text.length
+            terminates by (pos, text.length) -> |nat|::Nat::BoundedDistance
+        {
+            let w: u64 = (text[pos] as u64);
+            transition w >= 48 && w <= 57 {
+                true -> acc_dec(text, pos, acc, digits, w - 48),
+                false -> (ParsedU64 { ok: false, value: 0 })
+            }
+        }
+
+        machine acc_dec(text: @[u8], pos: u64, acc: u64, digits: u64, d: u64) -> ParsedU64
+            requires pos < text.length
+            terminates by (pos, text.length) -> |nat|::Nat::BoundedDistance
+        {
+            let next_acc: u64 = (((acc as u64 + |numeric_policy|::Wrapping) * (10 as u64 + |numeric_policy|::Wrapping)) + (d as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
+            let next_digits: u64 = ((digits as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
+            parse_dec(text, pos + 1, next_acc, next_digits)
+        }
+    }
+}
