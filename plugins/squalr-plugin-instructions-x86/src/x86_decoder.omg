@@ -1,0 +1,2017 @@
+use {omega}/language/core/math/nat.omg;
+use src/x86_math.omg;
+use {squalr_engine_api}/src/structures/memory/bitness.omg;
+use src/x86_register.omg;
+use src/x86_memory_operand.omg;
+
+// Real x86/x64 instruction decoder, Intel-syntax formatter, and effective
+// memory-address resolver used by X86InstructionSet and X64InstructionSet.
+
+public data X86DecodedInstruction [copy] {
+    valid: bool;
+    address: u64;
+    length: u64;
+    is_control_flow: bool;
+    has_branch_target: bool;
+    branch_target_address: u64;
+    has_memory_operand: bool;
+    memory_operand: |x86_memory_operand|::X86MemoryOperand;
+    text: [u8; 96];
+    text_len: u64;
+}
+
+data PrefixState [copy] {
+    offset: u64;
+    has_66: bool;
+    has_67: bool;
+    has_f0: bool;
+    has_f2: bool;
+    has_f3: bool;
+    has_rex: bool;
+    rex_w: bool;
+    rex_r: bool;
+    rex_x: bool;
+    rex_b: bool;
+    segment_prefix: |x86_register|::X86Register;
+}
+
+data DecodedModRm [copy] {
+    ok: bool;
+    next_offset: u64;
+    mod_bits: u8;
+    reg_code: u8;
+    rm_is_mem: bool;
+    rm_reg_code: u8;
+    mem: |x86_memory_operand|::X86MemoryOperand;
+}
+
+data TextBuf [copy] {
+    buf: [u8; 96];
+    len: u64;
+}
+
+machine text_buf_empty() -> TextBuf {
+    TextBuf { len: 0, .. }
+}
+
+machine text_push(t: @mutable TextBuf, b: u8) {
+    transition t.len < 96 {
+        true -> store(t, b),
+        false -> noop(t)
+    }
+    machine store(t: @mutable TextBuf, b: u8)
+        requires t.len < 96
+    {
+        t.buf[t.len] = b;
+        t.len = t.len + 1;
+    }
+    machine noop(t: @mutable TextBuf) {
+        t.len = t.len;
+    }
+}
+
+machine text_append_slice(t: @mutable TextBuf, s: @[u8], i: u64)
+    requires i <= s.length
+    terminates by (i, s.length) -> |nat|::Nat::BoundedDistance
+{
+    transition i < s.length {
+        true -> step(t, s, i),
+        false -> done(t)
+    }
+    machine step(t: @mutable TextBuf, s: @[u8], i: u64)
+        requires i < s.length
+        terminates by (i, s.length) -> |nat|::Nat::BoundedDistance
+    {
+        text_push(t, s[i]);
+        transition { _ -> text_append_slice(t, s, i + 1) }
+    }
+    machine done(t: @mutable TextBuf) {
+        t.len = t.len;
+    }
+}
+
+machine hex_nibble(n: u8) -> u8 {
+    let v: u8 = n & 15;
+    transition v < 10 {
+        true -> (|x86_math|::wrap_add_u8(48, v)),
+        false -> (|x86_math|::wrap_add_u8(55, v))
+    }
+}
+
+machine hex_nibble_lower(n: u8) -> u8 {
+    let v: u8 = n & 15;
+    transition v < 10 {
+        true -> (|x86_math|::wrap_add_u8(48, v)),
+        false -> (|x86_math|::wrap_add_u8(87, v))
+    }
+}
+
+machine text_append_hex_u8_upper(t: @mutable TextBuf, v: u8) {
+    text_push(t, 48);
+    text_push(t, 120);
+    text_push(t, hex_nibble(v / 16));
+    text_push(t, hex_nibble(v % 16));
+}
+
+machine text_append_hex_u64(t: @mutable TextBuf, val: u64) {
+    text_push(t, 48);
+    text_push(t, 120);
+    transition val == 0 {
+        true -> zero(t),
+        false -> emit_digits(t, val)
+    }
+    machine zero(t: @mutable TextBuf) {
+        text_push(t, 48);
+    }
+    machine emit_digits(t: @mutable TextBuf, v: u64) {
+        mutable tmp: [u8; 16];
+        let count: u64 = fill_rev(@mutable tmp, v, 0);
+        flush_rev(t, @tmp, count);
+    }
+    machine fill_rev(tmp: @mutable [u8; 16], v: u64, n: u64) -> u64
+        requires n <= 16
+        ensures result <= 16
+        terminates by v
+    {
+        transition v > 0 && n < 16 {
+            true -> step(tmp, v, n),
+            false -> (n)
+        }
+        machine step(tmp: @mutable [u8; 16], v: u64, n: u64) -> u64
+            requires v > 0 && n < 16
+            ensures result <= 16
+            terminates by v
+        {
+            tmp[n] = hex_nibble_lower((v % 16) as u8);
+            transition { _ -> fill_rev(tmp, v / 16, n + 1) }
+        }
+    }
+    machine flush_rev(t: @mutable TextBuf, tmp: @[u8; 16], count: u64)
+        requires count <= 16
+        terminates by count
+    {
+        transition count > 0 {
+            true -> step(t, tmp, count),
+            false -> done(t)
+        }
+        machine step(t: @mutable TextBuf, tmp: @[u8; 16], count: u64)
+            requires count > 0 && count <= 16
+            terminates by count
+        {
+            text_push(t, tmp[count - 1]);
+            transition { _ -> flush_rev(t, tmp, count - 1) }
+        }
+        machine done(t: @mutable TextBuf) {
+            t.len = t.len;
+        }
+    }
+}
+
+machine read_le_u16(bytes: @[u8], off: u64) -> u16
+    requires bytes.length >= 2 && off <= bytes.length - 2
+{
+    let b0: u16 = bytes[off] as u16;
+    let b1: u16 = bytes[off + 1] as u16;
+    b0 | (b1 * 256)
+}
+
+machine read_le_u32(bytes: @[u8], off: u64) -> u32
+    requires bytes.length >= 4 && off <= bytes.length - 4
+{
+    let b0: u32 = bytes[off] as u32;
+    let b1: u32 = bytes[off + 1] as u32;
+    let b2: u32 = bytes[off + 2] as u32;
+    let b3: u32 = bytes[off + 3] as u32;
+    b0 | (b1 * 256) | (b2 * 65536) | (b3 * 16777216)
+}
+
+machine read_le_u64(bytes: @[u8], off: u64) -> u64
+    requires bytes.length >= 8 && off <= bytes.length - 8
+{
+    let lo: u64 = read_le_u32(bytes, off) as u64;
+    let hi: u64 = read_le_u32(bytes, off + 4) as u64;
+    lo | (hi * 4294967296u64)
+}
+
+machine sign_extend_i8(v: u8) -> i64 {
+    transition v >= 128 {
+        true -> ((v as i64) - 256),
+        false -> (v as i64)
+    }
+}
+
+machine sign_extend_i32(v: u32) -> i64 {
+    transition v >= 2147483648u32 {
+        true -> ((v as i64) - 4294967296),
+        false -> (v as i64)
+    }
+}
+
+machine bitness_is_64(b: |bitness|::Bitness) -> bool {
+    transition b {
+        |bitness|::Bitness::Bit64 -> true,
+        |bitness|::Bitness::Bit32 -> false
+    }
+}
+
+machine parse_prefixes(bytes: @[u8], start: u64, is_64: bool) -> PrefixState
+    requires start <= bytes.length
+{
+    let init: PrefixState = PrefixState {
+        offset: start,
+        has_66: false,
+        has_67: false,
+        has_f0: false,
+        has_f2: false,
+        has_f3: false,
+        has_rex: false,
+        rex_w: false,
+        rex_r: false,
+        rex_x: false,
+        rex_b: false,
+        segment_prefix: |x86_register|::x86_register_none(),
+    };
+    scan(bytes, init, is_64, 0)
+
+    machine scan(bytes: @[u8], st: PrefixState, is_64: bool, count: u64) -> PrefixState
+        requires st.offset <= bytes.length && count <= 15
+        terminates by (count, 15u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition st.offset < bytes.length && count < 15 {
+            true -> check_byte(bytes, st, is_64, count),
+            false -> (st)
+        }
+    }
+
+    machine check_byte(bytes: @[u8], st: PrefixState, is_64: bool, count: u64) -> PrefixState
+        requires st.offset < bytes.length && count < 15
+        terminates by (count, 15u64) -> |nat|::Nat::BoundedDistance
+    {
+        let b: u8 = bytes[st.offset];
+        transition b {
+            0x66 -> step_66(bytes, st, is_64, count),
+            0x67 -> step_67(bytes, st, is_64, count),
+            0xF0 -> step_f0(bytes, st, is_64, count),
+            0xF2 -> step_f2(bytes, st, is_64, count),
+            0xF3 -> step_f3(bytes, st, is_64, count),
+            0x26 -> step_seg(bytes, st, is_64, count, 0),
+            0x2E -> step_seg(bytes, st, is_64, count, 1),
+            0x36 -> step_seg(bytes, st, is_64, count, 2),
+            0x3E -> step_seg(bytes, st, is_64, count, 3),
+            0x64 -> step_seg(bytes, st, is_64, count, 4),
+            0x65 -> step_seg(bytes, st, is_64, count, 5),
+            _ -> check_rex(bytes, st, is_64, count, b)
+        }
+    }
+
+    machine step_66(bytes: @[u8], st: PrefixState, is_64: bool, count: u64) -> PrefixState
+        requires st.offset < bytes.length && count < 15
+        terminates by (count, 15u64) -> |nat|::Nat::BoundedDistance
+    {
+        mutable next: PrefixState = st;
+        next.offset = st.offset + 1;
+        next.has_66 = true;
+        transition { _ -> scan(bytes, next, is_64, count + 1) }
+    }
+
+    machine step_67(bytes: @[u8], st: PrefixState, is_64: bool, count: u64) -> PrefixState
+        requires st.offset < bytes.length && count < 15
+        terminates by (count, 15u64) -> |nat|::Nat::BoundedDistance
+    {
+        mutable next: PrefixState = st;
+        next.offset = st.offset + 1;
+        next.has_67 = true;
+        transition { _ -> scan(bytes, next, is_64, count + 1) }
+    }
+
+    machine step_f0(bytes: @[u8], st: PrefixState, is_64: bool, count: u64) -> PrefixState
+        requires st.offset < bytes.length && count < 15
+        terminates by (count, 15u64) -> |nat|::Nat::BoundedDistance
+    {
+        mutable next: PrefixState = st;
+        next.offset = st.offset + 1;
+        next.has_f0 = true;
+        transition { _ -> scan(bytes, next, is_64, count + 1) }
+    }
+
+    machine step_f2(bytes: @[u8], st: PrefixState, is_64: bool, count: u64) -> PrefixState
+        requires st.offset < bytes.length && count < 15
+        terminates by (count, 15u64) -> |nat|::Nat::BoundedDistance
+    {
+        mutable next: PrefixState = st;
+        next.offset = st.offset + 1;
+        next.has_f2 = true;
+        transition { _ -> scan(bytes, next, is_64, count + 1) }
+    }
+
+    machine step_f3(bytes: @[u8], st: PrefixState, is_64: bool, count: u64) -> PrefixState
+        requires st.offset < bytes.length && count < 15
+        terminates by (count, 15u64) -> |nat|::Nat::BoundedDistance
+    {
+        mutable next: PrefixState = st;
+        next.offset = st.offset + 1;
+        next.has_f3 = true;
+        transition { _ -> scan(bytes, next, is_64, count + 1) }
+    }
+
+    machine step_seg(bytes: @[u8], st: PrefixState, is_64: bool, count: u64, seg_code: u8) -> PrefixState
+        requires st.offset < bytes.length && count < 15
+        terminates by (count, 15u64) -> |nat|::Nat::BoundedDistance
+    {
+        mutable next: PrefixState = st;
+        next.offset = st.offset + 1;
+        next.segment_prefix = |x86_register|::x86_register_make(|x86_register|::X86RegisterClass::Segment, seg_code);
+        transition { _ -> scan(bytes, next, is_64, count + 1) }
+    }
+
+    machine check_rex(bytes: @[u8], st: PrefixState, is_64: bool, count: u64, b: u8) -> PrefixState
+        requires st.offset < bytes.length && count < 15
+        terminates by (count, 15u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition is_64 && b >= 0x40 && b <= 0x4F {
+            true -> apply_rex(bytes, st, b),
+            false -> (st)
+        }
+    }
+
+    machine apply_rex(bytes: @[u8], st: PrefixState, b: u8) -> PrefixState
+        requires st.offset < bytes.length
+    {
+        mutable next: PrefixState = st;
+        next.offset = st.offset + 1;
+        next.has_rex = true;
+        next.rex_w = (b & 8) != 0;
+        next.rex_r = (b & 4) != 0;
+        next.rex_x = (b & 2) != 0;
+        next.rex_b = (b & 1) != 0;
+        next
+    }
+}
+
+machine addr_reg(is_64: bool, has_67: bool, code: u8) -> |x86_register|::X86Register {
+    let use_64: bool = is_64 && !has_67;
+    transition use_64 {
+        true -> (|x86_register|::x86_register_make(|x86_register|::X86RegisterClass::Gpr64, code)),
+        false -> (|x86_register|::x86_register_make(|x86_register|::X86RegisterClass::Gpr32, code))
+    }
+}
+
+machine operand_reg(op_size: u8, has_rex: bool, code: u8) -> |x86_register|::X86Register {
+    transition op_size {
+        1 -> reg8(has_rex, code),
+        2 -> (|x86_register|::x86_register_make(|x86_register|::X86RegisterClass::Gpr16, code)),
+        4 -> (|x86_register|::x86_register_make(|x86_register|::X86RegisterClass::Gpr32, code)),
+        8 -> (|x86_register|::x86_register_make(|x86_register|::X86RegisterClass::Gpr64, code)),
+        _ -> (|x86_register|::x86_register_none())
+    }
+    machine reg8(has_rex: bool, code: u8) -> |x86_register|::X86Register {
+        transition !has_rex && code >= 4 && code <= 7 {
+            true -> (|x86_register|::x86_register_make(|x86_register|::X86RegisterClass::Gpr8High, code)),
+            false -> (|x86_register|::x86_register_make(|x86_register|::X86RegisterClass::Gpr8, code))
+        }
+    }
+}
+
+machine modrm_invalid() -> DecodedModRm {
+    DecodedModRm {
+        ok: false,
+        next_offset: 0,
+        mod_bits: 0,
+        reg_code: 0,
+        rm_is_mem: false,
+        rm_reg_code: 0,
+        mem: |x86_memory_operand|::x86_memory_operand_invalid(),
+    }
+}
+
+machine decode_modrm(bytes: @[u8], off: u64, p: PrefixState, is_64: bool, mem_size: u8) -> DecodedModRm
+    requires off <= bytes.length
+{
+    transition off < bytes.length {
+        true -> parse_m(bytes, off, p, is_64, mem_size),
+        false -> (modrm_invalid())
+    }
+
+    machine parse_m(bytes: @[u8], off: u64, p: PrefixState, is_64: bool, mem_size: u8) -> DecodedModRm
+        requires off < bytes.length
+    {
+        let m: u8 = bytes[off];
+        let mod_bits: u8 = (m / 64) & 3;
+        let reg_low: u8 = (m / 8) & 7;
+        let rm_low: u8 = m & 7;
+        let reg_code: u8 = |x86_math|::reg_ext_u8(reg_low, p.rex_r);
+        let rm_code: u8 = |x86_math|::reg_ext_u8(rm_low, p.rex_b);
+        transition mod_bits == 3 {
+            true -> (DecodedModRm {
+                ok: true,
+                next_offset: off + 1,
+                mod_bits: 3,
+                reg_code: reg_code,
+                rm_is_mem: false,
+                rm_reg_code: rm_code,
+                mem: |x86_memory_operand|::x86_memory_operand_invalid(),
+            }),
+            false -> decode_mem(bytes, off + 1, p, is_64, mem_size, mod_bits, reg_code, rm_low, rm_code)
+        }
+    }
+
+    machine bit_u8(flag: bool, val: u8) -> u8 {
+        transition flag { true -> (val), false -> (0) }
+    }
+
+    machine scale_from_ss(ss: u8) -> u8 {
+        transition ss { 0 -> 1, 1 -> 2, 2 -> 4, _ -> 8 }
+    }
+
+    machine decode_mem(
+        bytes: @[u8],
+        pos: u64,
+        p: PrefixState,
+        is_64: bool,
+        mem_size: u8,
+        mod_bits: u8,
+        reg_code: u8,
+        rm_low: u8,
+        rm_code: u8
+    ) -> DecodedModRm
+        requires pos <= bytes.length
+    {
+        transition rm_low == 4 {
+            true -> decode_sib(bytes, pos, p, is_64, mem_size, mod_bits, reg_code),
+            false -> check_disp32_only(bytes, pos, p, is_64, mem_size, mod_bits, reg_code, rm_low, rm_code)
+        }
+    }
+
+    machine decode_sib(
+        bytes: @[u8],
+        pos: u64,
+        p: PrefixState,
+        is_64: bool,
+        mem_size: u8,
+        mod_bits: u8,
+        reg_code: u8
+    ) -> DecodedModRm
+        requires pos <= bytes.length
+    {
+        transition pos < bytes.length {
+            true -> read_sib(bytes, pos, p, is_64, mem_size, mod_bits, reg_code),
+            false -> (modrm_invalid())
+        }
+    }
+
+    machine read_sib(
+        bytes: @[u8],
+        pos: u64,
+        p: PrefixState,
+        is_64: bool,
+        mem_size: u8,
+        mod_bits: u8,
+        reg_code: u8
+    ) -> DecodedModRm
+        requires pos < bytes.length
+    {
+        let sib: u8 = bytes[pos];
+        let ss: u8 = (sib / 64) & 3;
+        let idx_low: u8 = (sib / 8) & 7;
+        let base_low: u8 = sib & 7;
+        let idx_code: u8 = |x86_math|::reg_ext_u8(idx_low, p.rex_x);
+        let base_code: u8 = |x86_math|::reg_ext_u8(base_low, p.rex_b);
+        let idx_reg: |x86_register|::X86Register = make_index(is_64, p.has_67, idx_code);
+        let scale: u8 = scale_from_ss(ss);
+        transition mod_bits == 0 && base_low == 5 {
+            true -> read_disp32_and_finish(bytes, pos + 1, p, mem_size, mod_bits, reg_code, |x86_register|::x86_register_none(), idx_reg, scale),
+            false -> finish_with_disp(bytes, pos + 1, p, mem_size, mod_bits, reg_code, addr_reg(is_64, p.has_67, base_code), idx_reg, scale)
+        }
+    }
+
+    machine make_index(is_64: bool, has_67: bool, idx_code: u8) -> |x86_register|::X86Register {
+        transition idx_code == 4 {
+            true -> (|x86_register|::x86_register_none()),
+            false -> addr_reg(is_64, has_67, idx_code)
+        }
+    }
+
+    machine check_disp32_only(
+        bytes: @[u8],
+        pos: u64,
+        p: PrefixState,
+        is_64: bool,
+        mem_size: u8,
+        mod_bits: u8,
+        reg_code: u8,
+        rm_low: u8,
+        rm_code: u8
+    ) -> DecodedModRm
+        requires pos <= bytes.length
+    {
+        transition mod_bits == 0 && rm_low == 5 {
+            true -> disp32_rip_or_abs(bytes, pos, p, is_64, mem_size, mod_bits, reg_code),
+            false -> finish_with_disp(bytes, pos, p, mem_size, mod_bits, reg_code, addr_reg(is_64, p.has_67, rm_code), |x86_register|::x86_register_none(), 1)
+        }
+    }
+
+    machine disp32_rip_or_abs(
+        bytes: @[u8],
+        pos: u64,
+        p: PrefixState,
+        is_64: bool,
+        mem_size: u8,
+        mod_bits: u8,
+        reg_code: u8
+    ) -> DecodedModRm
+        requires pos <= bytes.length
+    {
+        let base_reg: |x86_register|::X86Register = rip_or_none(is_64);
+        read_disp32_and_finish(bytes, pos, p, mem_size, mod_bits, reg_code, base_reg, |x86_register|::x86_register_none(), 1)
+    }
+
+    machine rip_or_none(is_64: bool) -> |x86_register|::X86Register {
+        transition is_64 {
+            true -> (|x86_register|::x86_register_make(|x86_register|::X86RegisterClass::Rip, 0)),
+            false -> (|x86_register|::x86_register_none())
+        }
+    }
+
+    machine read_disp32_and_finish(
+        bytes: @[u8],
+        pos: u64,
+        p: PrefixState,
+        mem_size: u8,
+        mod_bits: u8,
+        reg_code: u8,
+        base_reg: |x86_register|::X86Register,
+        idx_reg: |x86_register|::X86Register,
+        scale: u8
+    ) -> DecodedModRm
+        requires pos <= bytes.length
+    {
+        transition bytes.length >= 4 && pos <= bytes.length - 4 {
+            true -> ok_disp32(bytes, pos, p, mem_size, mod_bits, reg_code, base_reg, idx_reg, scale),
+            false -> (modrm_invalid())
+        }
+        machine ok_disp32(
+            bytes: @[u8],
+            pos: u64,
+            p: PrefixState,
+            mem_size: u8,
+            mod_bits: u8,
+            reg_code: u8,
+            base_reg: |x86_register|::X86Register,
+            idx_reg: |x86_register|::X86Register,
+            scale: u8
+        ) -> DecodedModRm
+            requires bytes.length >= 4 && pos <= bytes.length - 4
+        {
+            let raw: u32 = read_le_u32(bytes, pos);
+            let disp: i64 = sign_extend_i32(raw);
+            DecodedModRm {
+                ok: true,
+                next_offset: pos + 4,
+                mod_bits: mod_bits,
+                reg_code: reg_code,
+                rm_is_mem: true,
+                rm_reg_code: 0,
+                mem: |x86_memory_operand|::X86MemoryOperand {
+                    ok: true,
+                    base: base_reg,
+                    index: idx_reg,
+                    scale: scale,
+                    displacement: disp,
+                    displacement_size: 4,
+                    segment_prefix: p.segment_prefix,
+                    is_broadcast: false,
+                    size_bytes: mem_size,
+                },
+            }
+        }
+    }
+
+    machine finish_with_disp(
+        bytes: @[u8],
+        pos: u64,
+        p: PrefixState,
+        mem_size: u8,
+        mod_bits: u8,
+        reg_code: u8,
+        base_reg: |x86_register|::X86Register,
+        idx_reg: |x86_register|::X86Register,
+        scale: u8
+    ) -> DecodedModRm
+        requires pos <= bytes.length
+    {
+        transition mod_bits {
+            0 -> (DecodedModRm {
+                ok: true,
+                next_offset: pos,
+                mod_bits: 0,
+                reg_code: reg_code,
+                rm_is_mem: true,
+                rm_reg_code: 0,
+                mem: |x86_memory_operand|::X86MemoryOperand {
+                    ok: true,
+                    base: base_reg,
+                    index: idx_reg,
+                    scale: scale,
+                    displacement: 0,
+                    displacement_size: 0,
+                    segment_prefix: p.segment_prefix,
+                    is_broadcast: false,
+                    size_bytes: mem_size,
+                },
+            }),
+            1 -> read_disp8(bytes, pos, p, mem_size, reg_code, base_reg, idx_reg, scale),
+            _ -> read_disp32_and_finish(bytes, pos, p, mem_size, mod_bits, reg_code, base_reg, idx_reg, scale)
+        }
+        machine read_disp8(
+            bytes: @[u8],
+            pos: u64,
+            p: PrefixState,
+            mem_size: u8,
+            reg_code: u8,
+            base_reg: |x86_register|::X86Register,
+            idx_reg: |x86_register|::X86Register,
+            scale: u8
+        ) -> DecodedModRm
+            requires pos <= bytes.length
+        {
+            transition pos < bytes.length {
+                true -> ok_disp8(bytes, pos, p, mem_size, reg_code, base_reg, idx_reg, scale),
+                false -> (modrm_invalid())
+            }
+        }
+        machine ok_disp8(
+            bytes: @[u8],
+            pos: u64,
+            p: PrefixState,
+            mem_size: u8,
+            reg_code: u8,
+            base_reg: |x86_register|::X86Register,
+            idx_reg: |x86_register|::X86Register,
+            scale: u8
+        ) -> DecodedModRm
+            requires pos < bytes.length
+        {
+            let disp: i64 = sign_extend_i8(bytes[pos]);
+            DecodedModRm {
+                ok: true,
+                next_offset: pos + 1,
+                mod_bits: 1,
+                reg_code: reg_code,
+                rm_is_mem: true,
+                rm_reg_code: 0,
+                mem: |x86_memory_operand|::X86MemoryOperand {
+                    ok: true,
+                    base: base_reg,
+                    index: idx_reg,
+                    scale: scale,
+                    displacement: disp,
+                    displacement_size: 1,
+                    segment_prefix: p.segment_prefix,
+                    is_broadcast: false,
+                    size_bytes: mem_size,
+                },
+            }
+        }
+    }
+}
+
+machine format_mem_operand(t: @mutable TextBuf, mem: |x86_memory_operand|::X86MemoryOperand, next_ip: u64, include_size: bool) {
+    maybe_size(t, mem.size_bytes, include_size);
+    maybe_seg(t, mem.segment_prefix);
+    text_push(t, 91); // '['
+    let is_rip: bool = |x86_register|::x86_register_is_ip(mem.base) && !mem.index.valid;
+    transition is_rip {
+        true -> rip_target(t, mem.displacement, next_ip),
+        false -> standard_mem(t, mem)
+    }
+
+    machine maybe_size(t: @mutable TextBuf, sz: u8, include_size: bool) {
+        transition include_size {
+            true -> emit_sz(t, sz),
+            false -> noop(t)
+        }
+        machine emit_sz(t: @mutable TextBuf, sz: u8) {
+            transition sz {
+                1 -> text_append_slice(t, "byte ptr ", 0),
+                2 -> text_append_slice(t, "word ptr ", 0),
+                4 -> text_append_slice(t, "dword ptr ", 0),
+                8 -> text_append_slice(t, "qword ptr ", 0),
+                _ -> noop(t)
+            }
+        }
+        machine noop(t: @mutable TextBuf) { t.len = t.len; }
+    }
+
+    machine maybe_seg(t: @mutable TextBuf, seg: |x86_register|::X86Register) {
+        transition seg.valid {
+            true -> emit_seg(t, seg),
+            false -> noop(t)
+        }
+        machine emit_seg(t: @mutable TextBuf, seg: |x86_register|::X86Register) {
+            text_append_slice(t, |x86_register|::x86_register_name(seg), 0);
+            text_push(t, 58); // ':'
+        }
+        machine noop(t: @mutable TextBuf) { t.len = t.len; }
+    }
+
+    machine rip_target(t: @mutable TextBuf, disp: i64, next_ip: u64) {
+        let target: u64 = |x86_math|::wrap_add_i64_disp(next_ip, disp);
+        text_append_hex_u64(t, target);
+        text_push(t, 93); // ']'
+    }
+
+    machine standard_mem(t: @mutable TextBuf, mem: |x86_memory_operand|::X86MemoryOperand) {
+        transition mem.base.valid {
+            true -> emit_base(t, mem),
+            false -> after_base(t, mem, false)
+        }
+
+        machine emit_base(t: @mutable TextBuf, mem: |x86_memory_operand|::X86MemoryOperand) {
+            text_append_slice(t, |x86_register|::x86_register_name(mem.base), 0);
+            transition { _ -> after_base(t, mem, true) }
+        }
+
+        machine after_base(t: @mutable TextBuf, mem: |x86_memory_operand|::X86MemoryOperand, emitted: bool) {
+            transition mem.index.valid {
+                true -> emit_index(t, mem, emitted),
+                false -> after_index(t, mem, emitted)
+            }
+        }
+
+        machine emit_index(t: @mutable TextBuf, mem: |x86_memory_operand|::X86MemoryOperand, emitted: bool) {
+            maybe_plus(t, emitted);
+            text_append_slice(t, |x86_register|::x86_register_name(mem.index), 0);
+            maybe_scale(t, mem.scale);
+            transition { _ -> after_index(t, mem, true) }
+        }
+
+        machine maybe_plus(t: @mutable TextBuf, emitted: bool) {
+            transition emitted {
+                true -> text_push(t, 43),
+                false -> noop(t)
+            }
+        }
+
+        machine maybe_scale(t: @mutable TextBuf, scale: u8) {
+            transition scale > 1 {
+                true -> emit_sc(t, scale),
+                false -> noop(t)
+            }
+            machine emit_sc(t: @mutable TextBuf, scale: u8) {
+                text_push(t, 42);
+                text_push(t, |x86_math|::wrap_add_u8(48, scale));
+            }
+        }
+
+        machine after_index(t: @mutable TextBuf, mem: |x86_memory_operand|::X86MemoryOperand, emitted: bool) {
+            transition !emitted {
+                true -> emit_abs_disp(t, mem.displacement),
+                false -> maybe_signed_disp(t, mem.displacement)
+            }
+        }
+
+        machine emit_abs_disp(t: @mutable TextBuf, disp: i64) {
+            text_append_hex_u64(t, |x86_math|::i64_to_u64_bits(disp));
+            text_push(t, 93);
+        }
+
+        machine maybe_signed_disp(t: @mutable TextBuf, disp: i64) {
+            transition disp > 0 {
+                true -> pos_disp(t, disp as u64),
+                false -> check_neg(t, disp)
+            }
+            machine pos_disp(t: @mutable TextBuf, v: u64) {
+                text_push(t, 43);
+                text_append_hex_u64(t, v);
+                text_push(t, 93);
+            }
+            machine check_neg(t: @mutable TextBuf, d: i64) {
+                transition d < 0 {
+                    true -> neg_disp(t, d),
+                    false -> text_push(t, 93)
+                }
+            }
+            machine neg_disp(t: @mutable TextBuf, d: i64) {
+                let mag: u64 = |x86_math|::wrap_sub_u64(0u64, |x86_math|::i64_to_u64_bits(d));
+                text_push(t, 45);
+                text_append_hex_u64(t, mag);
+                text_push(t, 93);
+            }
+        }
+
+        machine noop(t: @mutable TextBuf) { t.len = t.len; }
+    }
+}
+
+machine alu_mnemonic(idx: u8) -> @[u8] {
+    transition idx {
+        0 -> "add",
+        1 -> "or",
+        2 -> "adc",
+        3 -> "sbb",
+        4 -> "and",
+        5 -> "sub",
+        6 -> "xor",
+        _ -> "cmp"
+    }
+}
+
+machine jcc_mnemonic(cc: u8) -> @[u8] {
+    transition cc {
+        0 -> "jo",
+        1 -> "jno",
+        2 -> "jb",
+        3 -> "jae",
+        4 -> "je",
+        5 -> "jne",
+        6 -> "jbe",
+        7 -> "ja",
+        8 -> "js",
+        9 -> "jns",
+        10 -> "jp",
+        11 -> "jnp",
+        12 -> "jl",
+        13 -> "jge",
+        14 -> "jle",
+        _ -> "jg"
+    }
+}
+
+machine shift_mnemonic(idx: u8) -> @[u8] {
+    transition idx {
+        0 -> "rol",
+        1 -> "ror",
+        2 -> "rcl",
+        3 -> "rcr",
+        4 -> "shl",
+        5 -> "shr",
+        7 -> "sar",
+        _ -> ""
+    }
+}
+
+machine default_op_size(p: PrefixState, is_64: bool) -> u8 {
+    transition is_64 && p.rex_w {
+        true -> 8,
+        false -> check_66(p.has_66)
+    }
+    machine check_66(has_66: bool) -> u8 {
+        transition has_66 { true -> 2, false -> 4 }
+    }
+}
+
+machine stack_op_size(p: PrefixState, is_64: bool) -> u8 {
+    transition is_64 {
+        true -> check_66_64(p.has_66),
+        false -> check_66_32(p.has_66)
+    }
+    machine check_66_64(has_66: bool) -> u8 {
+        transition has_66 { true -> 2, false -> 8 }
+    }
+    machine check_66_32(has_66: bool) -> u8 {
+        transition has_66 { true -> 2, false -> 4 }
+    }
+}
+
+machine make_db_fallback(bytes: @[u8], start: u64, address: u64) -> X86DecodedInstruction
+    requires start < bytes.length
+{
+    mutable tb: TextBuf = text_buf_empty();
+    text_append_slice(@mutable tb, "db ", 0);
+    text_append_hex_u8_upper(@mutable tb, bytes[start]);
+    X86DecodedInstruction {
+        valid: false,
+        address: address,
+        length: 1,
+        is_control_flow: false,
+        has_branch_target: false,
+        branch_target_address: 0,
+        has_memory_operand: false,
+        memory_operand: |x86_memory_operand|::x86_memory_operand_invalid(),
+        text: tb.buf,
+        text_len: tb.len,
+    }
+}
+
+machine make_simple(
+    address: u64,
+    len: u64,
+    is_cf: bool,
+    mnem: @[u8]
+) -> X86DecodedInstruction {
+    mutable tb: TextBuf = text_buf_empty();
+    text_append_slice(@mutable tb, mnem, 0);
+    X86DecodedInstruction {
+        valid: true,
+        address: address,
+        length: len,
+        is_control_flow: is_cf,
+        has_branch_target: false,
+        branch_target_address: 0,
+        has_memory_operand: false,
+        memory_operand: |x86_memory_operand|::x86_memory_operand_invalid(),
+        text: tb.buf,
+        text_len: tb.len,
+    }
+}
+
+machine make_branch(
+    address: u64,
+    len: u64,
+    mnem: @[u8],
+    target: u64,
+    has_target: bool
+) -> X86DecodedInstruction {
+    mutable tb: TextBuf = text_buf_empty();
+    text_append_slice(@mutable tb, mnem, 0);
+    text_push(@mutable tb, 32);
+    text_append_hex_u64(@mutable tb, target);
+    X86DecodedInstruction {
+        valid: true,
+        address: address,
+        length: len,
+        is_control_flow: true,
+        has_branch_target: has_target,
+        branch_target_address: target,
+        has_memory_operand: false,
+        memory_operand: |x86_memory_operand|::x86_memory_operand_invalid(),
+        text: tb.buf,
+        text_len: tb.len,
+    }
+}
+
+machine format_rm_reg_inst(
+    mnem: @[u8],
+    address: u64,
+    len: u64,
+    mr: DecodedModRm,
+    op_size: u8,
+    has_rex: bool,
+    rm_is_dest: bool,
+    is_cf: bool
+) -> X86DecodedInstruction {
+    let next_ip: u64 = |x86_math|::wrap_add_u64(address, len);
+    let reg_op: |x86_register|::X86Register = operand_reg(op_size, has_rex, mr.reg_code);
+    mutable tb: TextBuf = text_buf_empty();
+    text_append_slice(@mutable tb, mnem, 0);
+    text_push(@mutable tb, 32);
+    emit_pair(@mutable tb, mr, reg_op, op_size, has_rex, next_ip, rm_is_dest);
+    X86DecodedInstruction {
+        valid: true,
+        address: address,
+        length: len,
+        is_control_flow: is_cf,
+        has_branch_target: false,
+        branch_target_address: 0,
+        has_memory_operand: mr.rm_is_mem,
+        memory_operand: mr.mem,
+        text: tb.buf,
+        text_len: tb.len,
+    }
+
+    machine emit_pair(
+        tb: @mutable TextBuf,
+        mr: DecodedModRm,
+        reg_op: |x86_register|::X86Register,
+        op_size: u8,
+        has_rex: bool,
+        next_ip: u64,
+        rm_is_dest: bool
+    ) {
+        transition rm_is_dest {
+            true -> rm_then_reg(tb, mr, reg_op, op_size, has_rex, next_ip),
+            false -> reg_then_rm(tb, mr, reg_op, op_size, has_rex, next_ip)
+        }
+    }
+
+    machine emit_rm(tb: @mutable TextBuf, mr: DecodedModRm, op_size: u8, has_rex: bool, next_ip: u64) {
+        transition mr.rm_is_mem {
+            true -> format_mem_operand(tb, mr.mem, next_ip, false),
+            false -> text_append_slice(tb, |x86_register|::x86_register_name(operand_reg(op_size, has_rex, mr.rm_reg_code)), 0)
+        }
+    }
+
+    machine rm_then_reg(
+        tb: @mutable TextBuf,
+        mr: DecodedModRm,
+        reg_op: |x86_register|::X86Register,
+        op_size: u8,
+        has_rex: bool,
+        next_ip: u64
+    ) {
+        emit_rm(tb, mr, op_size, has_rex, next_ip);
+        text_append_slice(tb, ", ", 0);
+        text_append_slice(tb, |x86_register|::x86_register_name(reg_op), 0);
+    }
+
+    machine reg_then_rm(
+        tb: @mutable TextBuf,
+        mr: DecodedModRm,
+        reg_op: |x86_register|::X86Register,
+        op_size: u8,
+        has_rex: bool,
+        next_ip: u64
+    ) {
+        text_append_slice(tb, |x86_register|::x86_register_name(reg_op), 0);
+        text_append_slice(tb, ", ", 0);
+        emit_rm(tb, mr, op_size, has_rex, next_ip);
+    }
+}
+
+machine format_rm_imm_inst(
+    mnem: @[u8],
+    address: u64,
+    len: u64,
+    mr: DecodedModRm,
+    op_size: u8,
+    has_rex: bool,
+    imm: u64
+) -> X86DecodedInstruction {
+    let next_ip: u64 = |x86_math|::wrap_add_u64(address, len);
+    mutable tb: TextBuf = text_buf_empty();
+    text_append_slice(@mutable tb, mnem, 0);
+    text_push(@mutable tb, 32);
+    emit_rm(@mutable tb, mr, op_size, has_rex, next_ip);
+    text_append_slice(@mutable tb, ", ", 0);
+    text_append_hex_u64(@mutable tb, imm);
+    X86DecodedInstruction {
+        valid: true,
+        address: address,
+        length: len,
+        is_control_flow: false,
+        has_branch_target: false,
+        branch_target_address: 0,
+        has_memory_operand: mr.rm_is_mem,
+        memory_operand: mr.mem,
+        text: tb.buf,
+        text_len: tb.len,
+    }
+    machine emit_rm(tb: @mutable TextBuf, mr: DecodedModRm, op_size: u8, has_rex: bool, next_ip: u64) {
+        transition mr.rm_is_mem {
+            true -> format_mem_operand(tb, mr.mem, next_ip, true),
+            false -> text_append_slice(tb, |x86_register|::x86_register_name(operand_reg(op_size, has_rex, mr.rm_reg_code)), 0)
+        }
+    }
+}
+
+machine format_rm_unary_inst(
+    mnem: @[u8],
+    address: u64,
+    len: u64,
+    mr: DecodedModRm,
+    op_size: u8,
+    has_rex: bool,
+    is_cf: bool
+) -> X86DecodedInstruction {
+    let next_ip: u64 = |x86_math|::wrap_add_u64(address, len);
+    mutable tb: TextBuf = text_buf_empty();
+    text_append_slice(@mutable tb, mnem, 0);
+    text_push(@mutable tb, 32);
+    emit_rm(@mutable tb, mr, op_size, has_rex, next_ip);
+    X86DecodedInstruction {
+        valid: true,
+        address: address,
+        length: len,
+        is_control_flow: is_cf,
+        has_branch_target: false,
+        branch_target_address: 0,
+        has_memory_operand: mr.rm_is_mem,
+        memory_operand: mr.mem,
+        text: tb.buf,
+        text_len: tb.len,
+    }
+    machine emit_rm(tb: @mutable TextBuf, mr: DecodedModRm, op_size: u8, has_rex: bool, next_ip: u64) {
+        transition mr.rm_is_mem {
+            true -> format_mem_operand(tb, mr.mem, next_ip, true),
+            false -> text_append_slice(tb, |x86_register|::x86_register_name(operand_reg(op_size, has_rex, mr.rm_reg_code)), 0)
+        }
+    }
+}
+
+public machine x86_decode_instruction(
+    bytes: @[u8],
+    start: u64,
+    address: u64,
+    bitness: |bitness|::Bitness
+) -> X86DecodedInstruction
+    requires start < bytes.length
+{
+    let is_64: bool = bitness_is_64(bitness);
+    let p: PrefixState = parse_prefixes(bytes, start, is_64);
+    transition start <= p.offset && p.offset < bytes.length {
+        true -> decode_opcode(bytes, start, address, p, is_64),
+        false -> make_db_fallback(bytes, start, address)
+    }
+
+    machine decode_opcode(bytes: @[u8], start: u64, address: u64, p: PrefixState, is_64: bool) -> X86DecodedInstruction
+        requires start <= p.offset && p.offset < bytes.length
+    {
+        let op: u8 = bytes[p.offset];
+        let after_op: u64 = p.offset + 1;
+        let op_sz: u8 = default_op_size(p, is_64);
+        let st_sz: u8 = stack_op_size(p, is_64);
+        transition op {
+            0x90 -> decode_nop(start, address, after_op, p),
+            0xC3 -> make_simple(address, after_op - start, true, "ret"),
+            0xCB -> make_simple(address, after_op - start, true, "retf"),
+            0xCC -> make_simple(address, after_op - start, true, "int3"),
+            0xF4 -> make_simple(address, after_op - start, true, "hlt"),
+            0xC9 -> make_simple(address, after_op - start, false, "leave"),
+            0x98 -> decode_cbw_cdqe(address, after_op - start, p, is_64),
+            0x99 -> decode_cdq_cqo(address, after_op - start, p, is_64),
+            0xF8 -> make_simple(address, after_op - start, false, "clc"),
+            0xF9 -> make_simple(address, after_op - start, false, "stc"),
+            0xFC -> make_simple(address, after_op - start, false, "cld"),
+            0xFD -> make_simple(address, after_op - start, false, "std"),
+            0x9C -> decode_pushf(address, after_op - start, is_64),
+            0x9D -> decode_popf(address, after_op - start, is_64),
+            0xC2 -> decode_ret_imm16(bytes, start, address, after_op),
+            0xCD -> decode_int_imm8(bytes, start, address, after_op),
+            0xEB -> decode_jmp_rel8(bytes, start, address, after_op),
+            0xE9 -> decode_jmp_rel32(bytes, start, address, after_op),
+            0xE8 -> decode_call_rel32(bytes, start, address, after_op),
+            0x88 -> decode_modrm_binop(bytes, start, address, after_op, p, is_64, 1, "mov", true),
+            0x89 -> decode_modrm_binop(bytes, start, address, after_op, p, is_64, op_sz, "mov", true),
+            0x8A -> decode_modrm_binop(bytes, start, address, after_op, p, is_64, 1, "mov", false),
+            0x8B -> decode_modrm_binop(bytes, start, address, after_op, p, is_64, op_sz, "mov", false),
+            0x8D -> decode_modrm_binop(bytes, start, address, after_op, p, is_64, op_sz, "lea", false),
+            0x84 -> decode_modrm_binop(bytes, start, address, after_op, p, is_64, 1, "test", true),
+            0x85 -> decode_modrm_binop(bytes, start, address, after_op, p, is_64, op_sz, "test", true),
+            0x86 -> decode_modrm_binop(bytes, start, address, after_op, p, is_64, 1, "xchg", true),
+            0x87 -> decode_modrm_binop(bytes, start, address, after_op, p, is_64, op_sz, "xchg", true),
+            0x63 -> decode_movsxd(bytes, start, address, after_op, p, is_64, op_sz),
+            0x80 -> decode_grp1_imm8(bytes, start, address, after_op, p, is_64, 1),
+            0x81 -> decode_grp1_imm32(bytes, start, address, after_op, p, is_64, op_sz),
+            0x83 -> decode_grp1_imm8(bytes, start, address, after_op, p, is_64, op_sz),
+            0xC6 -> decode_mov_rm_imm8(bytes, start, address, after_op, p, is_64),
+            0xC7 -> decode_mov_rm_imm32(bytes, start, address, after_op, p, is_64, op_sz),
+            0xF6 -> decode_grp3(bytes, start, address, after_op, p, is_64, 1),
+            0xF7 -> decode_grp3(bytes, start, address, after_op, p, is_64, op_sz),
+            0xFE -> decode_grp4(bytes, start, address, after_op, p, is_64),
+            0xFF -> decode_grp5(bytes, start, address, after_op, p, is_64, op_sz, st_sz),
+            0x68 -> decode_push_imm32(bytes, start, address, after_op),
+            0x6A -> decode_push_imm8(bytes, start, address, after_op),
+            0x8F -> decode_pop_rm(bytes, start, address, after_op, p, is_64, st_sz),
+            0xC0 -> decode_shift_imm8(bytes, start, address, after_op, p, is_64, 1),
+            0xC1 -> decode_shift_imm8(bytes, start, address, after_op, p, is_64, op_sz),
+            0xD0 -> decode_shift_one(bytes, start, address, after_op, p, is_64, 1),
+            0xD1 -> decode_shift_one(bytes, start, address, after_op, p, is_64, op_sz),
+            0xD2 -> decode_shift_cl(bytes, start, address, after_op, p, is_64, 1),
+            0xD3 -> decode_shift_cl(bytes, start, address, after_op, p, is_64, op_sz),
+            0x0F -> decode_0f(bytes, start, address, after_op, p, is_64, op_sz),
+            _ -> decode_range_opcodes(bytes, start, address, after_op, p, is_64, op, op_sz, st_sz)
+        }
+    }
+
+    machine decode_nop(start: u64, address: u64, after_op: u64, p: PrefixState) -> X86DecodedInstruction
+        requires start < after_op
+    {
+        transition p.has_f3 {
+            true -> make_simple(address, after_op - start, false, "pause"),
+            false -> make_simple(address, after_op - start, false, "nop")
+        }
+    }
+
+    machine decode_cbw_cdqe(address: u64, len: u64, p: PrefixState, is_64: bool) -> X86DecodedInstruction {
+        transition is_64 && p.rex_w {
+            true -> make_simple(address, len, false, "cdqe"),
+            false -> make_simple(address, len, false, "cwde")
+        }
+    }
+
+    machine decode_cdq_cqo(address: u64, len: u64, p: PrefixState, is_64: bool) -> X86DecodedInstruction {
+        transition is_64 && p.rex_w {
+            true -> make_simple(address, len, false, "cqo"),
+            false -> make_simple(address, len, false, "cdq")
+        }
+    }
+
+    machine decode_pushf(address: u64, len: u64, is_64: bool) -> X86DecodedInstruction {
+        transition is_64 {
+            true -> make_simple(address, len, false, "pushfq"),
+            false -> make_simple(address, len, false, "pushf")
+        }
+    }
+
+    machine decode_popf(address: u64, len: u64, is_64: bool) -> X86DecodedInstruction {
+        transition is_64 {
+            true -> make_simple(address, len, false, "popfq"),
+            false -> make_simple(address, len, false, "popf")
+        }
+    }
+
+    machine decode_ret_imm16(bytes: @[u8], start: u64, address: u64, pos: u64) -> X86DecodedInstruction
+        requires start < pos && pos <= bytes.length
+    {
+        transition bytes.length >= 2 && pos <= bytes.length - 2 {
+            true -> ok(bytes, start, address, pos),
+            false -> make_db_fallback(bytes, start, address)
+        }
+        machine ok(bytes: @[u8], start: u64, address: u64, pos: u64) -> X86DecodedInstruction
+            requires start < pos && bytes.length >= 2 && pos <= bytes.length - 2
+        {
+            let imm: u16 = read_le_u16(bytes, pos);
+            mutable tb: TextBuf = text_buf_empty();
+            text_append_slice(@mutable tb, "ret ", 0);
+            text_append_hex_u64(@mutable tb, imm as u64);
+            X86DecodedInstruction {
+                valid: true,
+                address: address,
+                length: (pos + 2) - start,
+                is_control_flow: true,
+                has_branch_target: false,
+                branch_target_address: 0,
+                has_memory_operand: false,
+                memory_operand: |x86_memory_operand|::x86_memory_operand_invalid(),
+                text: tb.buf,
+                text_len: tb.len,
+            }
+        }
+    }
+
+    machine decode_int_imm8(bytes: @[u8], start: u64, address: u64, pos: u64) -> X86DecodedInstruction
+        requires start < pos && pos <= bytes.length
+    {
+        transition pos < bytes.length {
+            true -> ok(bytes, start, address, pos),
+            false -> make_db_fallback(bytes, start, address)
+        }
+        machine ok(bytes: @[u8], start: u64, address: u64, pos: u64) -> X86DecodedInstruction
+            requires start < pos && pos < bytes.length
+        {
+            mutable tb: TextBuf = text_buf_empty();
+            text_append_slice(@mutable tb, "int ", 0);
+            text_append_hex_u64(@mutable tb, bytes[pos] as u64);
+            X86DecodedInstruction {
+                valid: true,
+                address: address,
+                length: (pos + 1) - start,
+                is_control_flow: true,
+                has_branch_target: false,
+                branch_target_address: 0,
+                has_memory_operand: false,
+                memory_operand: |x86_memory_operand|::x86_memory_operand_invalid(),
+                text: tb.buf,
+                text_len: tb.len,
+            }
+        }
+    }
+
+    machine decode_jmp_rel8(bytes: @[u8], start: u64, address: u64, pos: u64) -> X86DecodedInstruction
+        requires start < pos && pos <= bytes.length
+    {
+        transition pos < bytes.length {
+            true -> ok(bytes, start, address, pos),
+            false -> make_db_fallback(bytes, start, address)
+        }
+        machine ok(bytes: @[u8], start: u64, address: u64, pos: u64) -> X86DecodedInstruction
+            requires start < pos && pos < bytes.length
+        {
+            let len: u64 = (pos + 1) - start;
+            let disp: i64 = sign_extend_i8(bytes[pos]);
+            let target: u64 = |x86_math|::wrap_add_i64_disp(|x86_math|::wrap_add_u64(address, len), disp);
+            make_branch(address, len, "jmp", target, true)
+        }
+    }
+
+    machine decode_jmp_rel32(bytes: @[u8], start: u64, address: u64, pos: u64) -> X86DecodedInstruction
+        requires start < pos && pos <= bytes.length
+    {
+        transition bytes.length >= 4 && pos <= bytes.length - 4 {
+            true -> ok(bytes, start, address, pos),
+            false -> make_db_fallback(bytes, start, address)
+        }
+        machine ok(bytes: @[u8], start: u64, address: u64, pos: u64) -> X86DecodedInstruction
+            requires start < pos && bytes.length >= 4 && pos <= bytes.length - 4
+        {
+            let len: u64 = (pos + 4) - start;
+            let disp: i64 = sign_extend_i32(read_le_u32(bytes, pos));
+            let target: u64 = |x86_math|::wrap_add_i64_disp(|x86_math|::wrap_add_u64(address, len), disp);
+            make_branch(address, len, "jmp", target, true)
+        }
+    }
+
+    machine decode_call_rel32(bytes: @[u8], start: u64, address: u64, pos: u64) -> X86DecodedInstruction
+        requires start < pos && pos <= bytes.length
+    {
+        transition bytes.length >= 4 && pos <= bytes.length - 4 {
+            true -> ok(bytes, start, address, pos),
+            false -> make_db_fallback(bytes, start, address)
+        }
+        machine ok(bytes: @[u8], start: u64, address: u64, pos: u64) -> X86DecodedInstruction
+            requires start < pos && bytes.length >= 4 && pos <= bytes.length - 4
+        {
+            let len: u64 = (pos + 4) - start;
+            let disp: i64 = sign_extend_i32(read_le_u32(bytes, pos));
+            let target: u64 = |x86_math|::wrap_add_i64_disp(|x86_math|::wrap_add_u64(address, len), disp);
+            make_branch(address, len, "call", target, false)
+        }
+    }
+
+    machine decode_modrm_binop(
+        bytes: @[u8],
+        start: u64,
+        address: u64,
+        pos: u64,
+        p: PrefixState,
+        is_64: bool,
+        op_sz: u8,
+        mnem: @[u8],
+        rm_is_dest: bool
+    ) -> X86DecodedInstruction
+        requires start < pos && pos <= bytes.length
+    {
+        let mr: DecodedModRm = decode_modrm(bytes, pos, p, is_64, op_sz);
+        transition mr.ok && mr.next_offset > start {
+            true -> format_rm_reg_inst(mnem, address, mr.next_offset - start, mr, op_sz, p.has_rex, rm_is_dest, false),
+            false -> make_db_fallback(bytes, start, address)
+        }
+    }
+
+    machine decode_movsxd(
+        bytes: @[u8],
+        start: u64,
+        address: u64,
+        pos: u64,
+        p: PrefixState,
+        is_64: bool,
+        op_sz: u8
+    ) -> X86DecodedInstruction
+        requires start < pos && pos <= bytes.length
+    {
+        transition is_64 {
+            true -> decode_modrm_binop(bytes, start, address, pos, p, is_64, op_sz, "movsxd", false),
+            false -> make_db_fallback(bytes, start, address)
+        }
+    }
+
+    machine decode_grp1_imm8(
+        bytes: @[u8],
+        start: u64,
+        address: u64,
+        pos: u64,
+        p: PrefixState,
+        is_64: bool,
+        op_sz: u8
+    ) -> X86DecodedInstruction
+        requires start < pos && pos <= bytes.length
+    {
+        let mr: DecodedModRm = decode_modrm(bytes, pos, p, is_64, op_sz);
+        transition mr.ok && mr.next_offset < bytes.length && mr.next_offset >= start {
+            true -> ok(bytes, start, address, mr, op_sz, p.has_rex),
+            false -> make_db_fallback(bytes, start, address)
+        }
+        machine ok(bytes: @[u8], start: u64, address: u64, mr: DecodedModRm, op_sz: u8, has_rex: bool) -> X86DecodedInstruction
+            requires mr.next_offset < bytes.length && mr.next_offset >= start
+        {
+            let imm: u64 = |x86_math|::i64_to_u64_bits(sign_extend_i8(bytes[mr.next_offset]));
+            let len: u64 = (mr.next_offset + 1) - start;
+            format_rm_imm_inst(alu_mnemonic(mr.reg_code & 7), address, len, mr, op_sz, has_rex, imm)
+        }
+    }
+
+    machine decode_grp1_imm32(
+        bytes: @[u8],
+        start: u64,
+        address: u64,
+        pos: u64,
+        p: PrefixState,
+        is_64: bool,
+        op_sz: u8
+    ) -> X86DecodedInstruction
+        requires start < pos && pos <= bytes.length
+    {
+        let mr: DecodedModRm = decode_modrm(bytes, pos, p, is_64, op_sz);
+        let imm_bytes: u64 = imm_width_for_size(op_sz);
+        transition mr.ok && mr.next_offset >= start && bytes.length >= imm_bytes && mr.next_offset <= bytes.length - imm_bytes {
+            true -> ok(bytes, start, address, mr, op_sz, p.has_rex, imm_bytes),
+            false -> make_db_fallback(bytes, start, address)
+        }
+        machine imm_width_for_size(sz: u8) -> u64 {
+            transition sz == 2 { true -> 2, false -> 4 }
+        }
+        machine ok(bytes: @[u8], start: u64, address: u64, mr: DecodedModRm, op_sz: u8, has_rex: bool, imm_bytes: u64) -> X86DecodedInstruction
+            requires mr.next_offset >= start && bytes.length >= imm_bytes && mr.next_offset <= bytes.length - imm_bytes
+        {
+            let imm: u64 = read_imm_2_or_4(bytes, mr.next_offset, imm_bytes);
+            let len: u64 = (mr.next_offset + imm_bytes) - start;
+            format_rm_imm_inst(alu_mnemonic(mr.reg_code & 7), address, len, mr, op_sz, has_rex, imm)
+        }
+        machine read_imm_2_or_4(bytes: @[u8], off: u64, imm_bytes: u64) -> u64
+            requires bytes.length >= imm_bytes && off <= bytes.length - imm_bytes
+        {
+            transition imm_bytes == 2 && bytes.length >= 2 && off <= bytes.length - 2 {
+                true -> (read_le_u16(bytes, off) as u64),
+                false -> read_4(bytes, off)
+            }
+            machine read_4(bytes: @[u8], off: u64) -> u64 {
+                transition bytes.length >= 4 && off <= bytes.length - 4 {
+                    true -> (read_le_u32(bytes, off) as u64),
+                    false -> (0)
+                }
+            }
+        }
+    }
+
+    machine decode_mov_rm_imm8(
+        bytes: @[u8],
+        start: u64,
+        address: u64,
+        pos: u64,
+        p: PrefixState,
+        is_64: bool
+    ) -> X86DecodedInstruction
+        requires start < pos && pos <= bytes.length
+    {
+        let mr: DecodedModRm = decode_modrm(bytes, pos, p, is_64, 1);
+        transition mr.ok && (mr.reg_code & 7) == 0 && mr.next_offset < bytes.length && mr.next_offset >= start {
+            true -> ok(bytes, start, address, mr, p.has_rex),
+            false -> make_db_fallback(bytes, start, address)
+        }
+        machine ok(bytes: @[u8], start: u64, address: u64, mr: DecodedModRm, has_rex: bool) -> X86DecodedInstruction
+            requires mr.next_offset < bytes.length && mr.next_offset >= start
+        {
+            let imm: u64 = bytes[mr.next_offset] as u64;
+            format_rm_imm_inst("mov", address, (mr.next_offset + 1) - start, mr, 1, has_rex, imm)
+        }
+    }
+
+    machine decode_mov_rm_imm32(
+        bytes: @[u8],
+        start: u64,
+        address: u64,
+        pos: u64,
+        p: PrefixState,
+        is_64: bool,
+        op_sz: u8
+    ) -> X86DecodedInstruction
+        requires start < pos && pos <= bytes.length
+    {
+        let mr: DecodedModRm = decode_modrm(bytes, pos, p, is_64, op_sz);
+        let imm_bytes: u64 = imm_w(op_sz);
+        transition mr.ok && (mr.reg_code & 7) == 0 && mr.next_offset >= start && bytes.length >= imm_bytes && mr.next_offset <= bytes.length - imm_bytes {
+            true -> ok(bytes, start, address, mr, op_sz, p.has_rex, imm_bytes),
+            false -> make_db_fallback(bytes, start, address)
+        }
+        machine imm_w(sz: u8) -> u64 { transition sz == 2 { true -> 2, false -> 4 } }
+        machine ok(bytes: @[u8], start: u64, address: u64, mr: DecodedModRm, op_sz: u8, has_rex: bool, imm_bytes: u64) -> X86DecodedInstruction
+            requires mr.next_offset >= start && bytes.length >= imm_bytes && mr.next_offset <= bytes.length - imm_bytes
+        {
+            let imm: u64 = read_w(bytes, mr.next_offset, imm_bytes);
+            format_rm_imm_inst("mov", address, (mr.next_offset + imm_bytes) - start, mr, op_sz, has_rex, imm)
+        }
+        machine read_w(bytes: @[u8], off: u64, imm_bytes: u64) -> u64 {
+            transition imm_bytes == 2 && bytes.length >= 2 && off <= bytes.length - 2 {
+                true -> (read_le_u16(bytes, off) as u64),
+                false -> read_4(bytes, off)
+            }
+            machine read_4(bytes: @[u8], off: u64) -> u64 {
+                transition bytes.length >= 4 && off <= bytes.length - 4 {
+                    true -> (read_le_u32(bytes, off) as u64),
+                    false -> (0)
+                }
+            }
+        }
+    }
+
+    machine decode_grp3(
+        bytes: @[u8],
+        start: u64,
+        address: u64,
+        pos: u64,
+        p: PrefixState,
+        is_64: bool,
+        op_sz: u8
+    ) -> X86DecodedInstruction
+        requires start < pos && pos <= bytes.length
+    {
+        let mr: DecodedModRm = decode_modrm(bytes, pos, p, is_64, op_sz);
+        transition mr.ok && mr.next_offset >= start {
+            true -> dispatch(bytes, start, address, mr, op_sz, p.has_rex),
+            false -> make_db_fallback(bytes, start, address)
+        }
+        machine dispatch(bytes: @[u8], start: u64, address: u64, mr: DecodedModRm, op_sz: u8, has_rex: bool) -> X86DecodedInstruction
+            requires mr.next_offset >= start && start < bytes.length
+        {
+            let ext: u8 = mr.reg_code & 7;
+            transition ext {
+                0 -> test_imm(bytes, start, address, mr, op_sz, has_rex),
+                2 -> format_rm_unary_inst("not", address, mr.next_offset - start, mr, op_sz, has_rex, false),
+                3 -> format_rm_unary_inst("neg", address, mr.next_offset - start, mr, op_sz, has_rex, false),
+                4 -> format_rm_unary_inst("mul", address, mr.next_offset - start, mr, op_sz, has_rex, false),
+                5 -> format_rm_unary_inst("imul", address, mr.next_offset - start, mr, op_sz, has_rex, false),
+                6 -> format_rm_unary_inst("div", address, mr.next_offset - start, mr, op_sz, has_rex, false),
+                7 -> format_rm_unary_inst("idiv", address, mr.next_offset - start, mr, op_sz, has_rex, false),
+                _ -> make_db_fallback(bytes, start, address)
+            }
+        }
+        machine test_imm(bytes: @[u8], start: u64, address: u64, mr: DecodedModRm, op_sz: u8, has_rex: bool) -> X86DecodedInstruction
+            requires mr.next_offset >= start && start < bytes.length
+        {
+            transition op_sz == 1 && mr.next_offset < bytes.length {
+                true -> ok1(bytes, start, address, mr, has_rex),
+                false -> check4(bytes, start, address, mr, op_sz, has_rex)
+            }
+            machine ok1(bytes: @[u8], start: u64, address: u64, mr: DecodedModRm, has_rex: bool) -> X86DecodedInstruction
+                requires mr.next_offset >= start && mr.next_offset < bytes.length
+            {
+                format_rm_imm_inst("test", address, (mr.next_offset + 1) - start, mr, 1, has_rex, bytes[mr.next_offset] as u64)
+            }
+            machine check4(bytes: @[u8], start: u64, address: u64, mr: DecodedModRm, op_sz: u8, has_rex: bool) -> X86DecodedInstruction
+                requires mr.next_offset >= start && start < bytes.length
+            {
+                transition bytes.length >= 4 && mr.next_offset <= bytes.length - 4 {
+                    true -> ok4(bytes, start, address, mr, op_sz, has_rex),
+                    false -> make_db_fallback(bytes, start, address)
+                }
+            }
+            machine ok4(bytes: @[u8], start: u64, address: u64, mr: DecodedModRm, op_sz: u8, has_rex: bool) -> X86DecodedInstruction
+                requires mr.next_offset >= start && bytes.length >= 4 && mr.next_offset <= bytes.length - 4
+            {
+                format_rm_imm_inst("test", address, (mr.next_offset + 4) - start, mr, op_sz, has_rex, read_le_u32(bytes, mr.next_offset) as u64)
+            }
+        }
+    }
+
+    machine decode_grp4(bytes: @[u8], start: u64, address: u64, pos: u64, p: PrefixState, is_64: bool) -> X86DecodedInstruction
+        requires start < pos && pos <= bytes.length
+    {
+        let mr: DecodedModRm = decode_modrm(bytes, pos, p, is_64, 1);
+        transition mr.ok && mr.next_offset >= start {
+            true -> dispatch(bytes, start, address, mr, p.has_rex),
+            false -> make_db_fallback(bytes, start, address)
+        }
+        machine dispatch(bytes: @[u8], start: u64, address: u64, mr: DecodedModRm, has_rex: bool) -> X86DecodedInstruction
+            requires mr.next_offset >= start && start < bytes.length
+        {
+            transition mr.reg_code & 7 {
+                0 -> format_rm_unary_inst("inc", address, mr.next_offset - start, mr, 1, has_rex, false),
+                1 -> format_rm_unary_inst("dec", address, mr.next_offset - start, mr, 1, has_rex, false),
+                _ -> make_db_fallback(bytes, start, address)
+            }
+        }
+    }
+
+    machine decode_grp5(
+        bytes: @[u8],
+        start: u64,
+        address: u64,
+        pos: u64,
+        p: PrefixState,
+        is_64: bool,
+        op_sz: u8,
+        st_sz: u8
+    ) -> X86DecodedInstruction
+        requires start < pos && pos <= bytes.length
+    {
+        let mr: DecodedModRm = decode_modrm(bytes, pos, p, is_64, op_sz);
+        transition mr.ok && mr.next_offset >= start {
+            true -> dispatch(bytes, start, address, mr, op_sz, st_sz, p.has_rex),
+            false -> make_db_fallback(bytes, start, address)
+        }
+        machine dispatch(
+            bytes: @[u8],
+            start: u64,
+            address: u64,
+            mr: DecodedModRm,
+            op_sz: u8,
+            st_sz: u8,
+            has_rex: bool
+        ) -> X86DecodedInstruction
+            requires mr.next_offset >= start && start < bytes.length
+        {
+            transition mr.reg_code & 7 {
+                0 -> format_rm_unary_inst("inc", address, mr.next_offset - start, mr, op_sz, has_rex, false),
+                1 -> format_rm_unary_inst("dec", address, mr.next_offset - start, mr, op_sz, has_rex, false),
+                2 -> format_rm_unary_inst("call", address, mr.next_offset - start, mr, st_sz, has_rex, true),
+                4 -> format_rm_unary_inst("jmp", address, mr.next_offset - start, mr, st_sz, has_rex, true),
+                6 -> format_rm_unary_inst("push", address, mr.next_offset - start, mr, st_sz, has_rex, false),
+                _ -> make_db_fallback(bytes, start, address)
+            }
+        }
+    }
+
+    machine decode_push_imm32(bytes: @[u8], start: u64, address: u64, pos: u64) -> X86DecodedInstruction
+        requires start < pos && pos <= bytes.length
+    {
+        transition bytes.length >= 4 && pos <= bytes.length - 4 {
+            true -> ok(bytes, start, address, pos),
+            false -> make_db_fallback(bytes, start, address)
+        }
+        machine ok(bytes: @[u8], start: u64, address: u64, pos: u64) -> X86DecodedInstruction
+            requires start < pos && bytes.length >= 4 && pos <= bytes.length - 4
+        {
+            mutable tb: TextBuf = text_buf_empty();
+            text_append_slice(@mutable tb, "push ", 0);
+            text_append_hex_u64(@mutable tb, read_le_u32(bytes, pos) as u64);
+            X86DecodedInstruction {
+                valid: true,
+                address: address,
+                length: (pos + 4) - start,
+                is_control_flow: false,
+                has_branch_target: false,
+                branch_target_address: 0,
+                has_memory_operand: false,
+                memory_operand: |x86_memory_operand|::x86_memory_operand_invalid(),
+                text: tb.buf,
+                text_len: tb.len,
+            }
+        }
+    }
+
+    machine decode_push_imm8(bytes: @[u8], start: u64, address: u64, pos: u64) -> X86DecodedInstruction
+        requires start < pos && pos <= bytes.length
+    {
+        transition pos < bytes.length {
+            true -> ok(bytes, start, address, pos),
+            false -> make_db_fallback(bytes, start, address)
+        }
+        machine ok(bytes: @[u8], start: u64, address: u64, pos: u64) -> X86DecodedInstruction
+            requires start < pos && pos < bytes.length
+        {
+            mutable tb: TextBuf = text_buf_empty();
+            text_append_slice(@mutable tb, "push ", 0);
+            text_append_hex_u64(@mutable tb, bytes[pos] as u64);
+            X86DecodedInstruction {
+                valid: true,
+                address: address,
+                length: (pos + 1) - start,
+                is_control_flow: false,
+                has_branch_target: false,
+                branch_target_address: 0,
+                has_memory_operand: false,
+                memory_operand: |x86_memory_operand|::x86_memory_operand_invalid(),
+                text: tb.buf,
+                text_len: tb.len,
+            }
+        }
+    }
+
+    machine decode_pop_rm(bytes: @[u8], start: u64, address: u64, pos: u64, p: PrefixState, is_64: bool, st_sz: u8) -> X86DecodedInstruction
+        requires start < pos && pos <= bytes.length
+    {
+        let mr: DecodedModRm = decode_modrm(bytes, pos, p, is_64, st_sz);
+        transition mr.ok && (mr.reg_code & 7) == 0 && mr.next_offset >= start {
+            true -> format_rm_unary_inst("pop", address, mr.next_offset - start, mr, st_sz, p.has_rex, false),
+            false -> make_db_fallback(bytes, start, address)
+        }
+    }
+
+    machine decode_shift_imm8(bytes: @[u8], start: u64, address: u64, pos: u64, p: PrefixState, is_64: bool, op_sz: u8) -> X86DecodedInstruction
+        requires start < pos && pos <= bytes.length
+    {
+        let mr: DecodedModRm = decode_modrm(bytes, pos, p, is_64, op_sz);
+        let mnem: @[u8] = shift_mnemonic(mr.reg_code & 7);
+        transition mr.ok && mnem.length > 0 && mr.next_offset < bytes.length && mr.next_offset >= start {
+            true -> ok(bytes, start, address, mr, op_sz, p.has_rex, mnem),
+            false -> make_db_fallback(bytes, start, address)
+        }
+        machine ok(bytes: @[u8], start: u64, address: u64, mr: DecodedModRm, op_sz: u8, has_rex: bool, mnem: @[u8]) -> X86DecodedInstruction
+            requires mr.next_offset < bytes.length && mr.next_offset >= start
+        {
+            format_rm_imm_inst(mnem, address, (mr.next_offset + 1) - start, mr, op_sz, has_rex, bytes[mr.next_offset] as u64)
+        }
+    }
+
+    machine decode_shift_one(bytes: @[u8], start: u64, address: u64, pos: u64, p: PrefixState, is_64: bool, op_sz: u8) -> X86DecodedInstruction
+        requires start < pos && pos <= bytes.length
+    {
+        let mr: DecodedModRm = decode_modrm(bytes, pos, p, is_64, op_sz);
+        let mnem: @[u8] = shift_mnemonic(mr.reg_code & 7);
+        transition mr.ok && mnem.length > 0 && mr.next_offset >= start {
+            true -> format_rm_imm_inst(mnem, address, mr.next_offset - start, mr, op_sz, p.has_rex, 1),
+            false -> make_db_fallback(bytes, start, address)
+        }
+    }
+
+    machine decode_shift_cl(bytes: @[u8], start: u64, address: u64, pos: u64, p: PrefixState, is_64: bool, op_sz: u8) -> X86DecodedInstruction
+        requires start < pos && pos <= bytes.length
+    {
+        let mr: DecodedModRm = decode_modrm(bytes, pos, p, is_64, op_sz);
+        let mnem: @[u8] = shift_mnemonic(mr.reg_code & 7);
+        transition mr.ok && mnem.length > 0 && mr.next_offset >= start {
+            true -> ok(address, mr.next_offset - start, mr, op_sz, p.has_rex, mnem),
+            false -> make_db_fallback(bytes, start, address)
+        }
+        machine ok(address: u64, len: u64, mr: DecodedModRm, op_sz: u8, has_rex: bool, mnem: @[u8]) -> X86DecodedInstruction {
+            let next_ip: u64 = |x86_math|::wrap_add_u64(address, len);
+            mutable tb: TextBuf = text_buf_empty();
+            text_append_slice(@mutable tb, mnem, 0);
+            text_push(@mutable tb, 32);
+            emit_rm(@mutable tb, mr, op_sz, has_rex, next_ip);
+            text_append_slice(@mutable tb, ", cl", 0);
+            X86DecodedInstruction {
+                valid: true,
+                address: address,
+                length: len,
+                is_control_flow: false,
+                has_branch_target: false,
+                branch_target_address: 0,
+                has_memory_operand: mr.rm_is_mem,
+                memory_operand: mr.mem,
+                text: tb.buf,
+                text_len: tb.len,
+            }
+        }
+        machine emit_rm(tb: @mutable TextBuf, mr: DecodedModRm, op_size: u8, has_rex: bool, next_ip: u64) {
+            transition mr.rm_is_mem {
+                true -> format_mem_operand(tb, mr.mem, next_ip, true),
+                false -> text_append_slice(tb, |x86_register|::x86_register_name(operand_reg(op_size, has_rex, mr.rm_reg_code)), 0)
+            }
+        }
+    }
+
+    machine decode_0f(bytes: @[u8], start: u64, address: u64, pos: u64, p: PrefixState, is_64: bool, op_sz: u8) -> X86DecodedInstruction
+        requires start < pos && pos <= bytes.length
+    {
+        transition pos < bytes.length {
+            true -> dispatch_0f(bytes, start, address, pos, p, is_64, op_sz),
+            false -> make_db_fallback(bytes, start, address)
+        }
+        machine dispatch_0f(bytes: @[u8], start: u64, address: u64, pos: u64, p: PrefixState, is_64: bool, op_sz: u8) -> X86DecodedInstruction
+            requires start < pos && pos < bytes.length
+        {
+            let op2: u8 = bytes[pos];
+            let next: u64 = pos + 1;
+            transition op2 {
+                0x05 -> make_simple(address, next - start, true, "syscall"),
+                0x07 -> make_simple(address, next - start, true, "sysret"),
+                0x0B -> make_simple(address, next - start, true, "ud2"),
+                0x31 -> make_simple(address, next - start, false, "rdtsc"),
+                0xA2 -> make_simple(address, next - start, false, "cpuid"),
+                0xAF -> decode_modrm_binop(bytes, start, address, next, p, is_64, op_sz, "imul", false),
+                0xB6 -> decode_modrm_binop(bytes, start, address, next, p, is_64, op_sz, "movzx", false),
+                0xB7 -> decode_modrm_binop(bytes, start, address, next, p, is_64, op_sz, "movzx", false),
+                0xBE -> decode_modrm_binop(bytes, start, address, next, p, is_64, op_sz, "movsx", false),
+                0xBF -> decode_modrm_binop(bytes, start, address, next, p, is_64, op_sz, "movsx", false),
+                _ -> check_jcc_rel32(bytes, start, address, next, op2)
+            }
+        }
+        machine check_jcc_rel32(bytes: @[u8], start: u64, address: u64, pos: u64, op2: u8) -> X86DecodedInstruction
+            requires start < pos && pos <= bytes.length
+        {
+            transition op2 >= 0x80 && op2 <= 0x8F && bytes.length >= 4 && pos <= bytes.length - 4 {
+                true -> ok_jcc(bytes, start, address, pos, op2 - 0x80),
+                false -> make_db_fallback(bytes, start, address)
+            }
+        }
+        machine ok_jcc(bytes: @[u8], start: u64, address: u64, pos: u64, cc: u8) -> X86DecodedInstruction
+            requires start < pos && bytes.length >= 4 && pos <= bytes.length - 4
+        {
+            let len: u64 = (pos + 4) - start;
+            let disp: i64 = sign_extend_i32(read_le_u32(bytes, pos));
+            let target: u64 = |x86_math|::wrap_add_i64_disp(|x86_math|::wrap_add_u64(address, len), disp);
+            make_branch(address, len, jcc_mnemonic(cc), target, true)
+        }
+    }
+
+    machine decode_range_opcodes(
+        bytes: @[u8],
+        start: u64,
+        address: u64,
+        pos: u64,
+        p: PrefixState,
+        is_64: bool,
+        op: u8,
+        op_sz: u8,
+        st_sz: u8
+    ) -> X86DecodedInstruction
+        requires start < pos && pos <= bytes.length
+    {
+        // Jcc rel8: 0x70..0x7F
+        transition op >= 0x70 && op <= 0x7F {
+            true -> decode_jcc_rel8(bytes, start, address, pos, op - 0x70),
+            false -> check_push_pop(bytes, start, address, pos, p, is_64, op, op_sz, st_sz)
+        }
+
+        machine decode_jcc_rel8(bytes: @[u8], start: u64, address: u64, pos: u64, cc: u8) -> X86DecodedInstruction
+            requires start < pos && pos <= bytes.length
+        {
+            transition pos < bytes.length {
+                true -> ok(bytes, start, address, pos, cc),
+                false -> make_db_fallback(bytes, start, address)
+            }
+            machine ok(bytes: @[u8], start: u64, address: u64, pos: u64, cc: u8) -> X86DecodedInstruction
+                requires start < pos && pos < bytes.length
+            {
+                let len: u64 = (pos + 1) - start;
+                let disp: i64 = sign_extend_i8(bytes[pos]);
+                let target: u64 = |x86_math|::wrap_add_i64_disp(|x86_math|::wrap_add_u64(address, len), disp);
+                make_branch(address, len, jcc_mnemonic(cc), target, true)
+            }
+        }
+
+        machine check_push_pop(
+            bytes: @[u8],
+            start: u64,
+            address: u64,
+            pos: u64,
+            p: PrefixState,
+            is_64: bool,
+            op: u8,
+            op_sz: u8,
+            st_sz: u8
+        ) -> X86DecodedInstruction
+            requires start < pos && pos <= bytes.length
+        {
+            transition op >= 0x50 && op <= 0x5F {
+                true -> emit_push_pop_reg(address, pos - start, p, st_sz, op),
+                false -> check_mov_reg_imm(bytes, start, address, pos, p, is_64, op, op_sz)
+            }
+        }
+
+        machine emit_push_pop_reg(address: u64, len: u64, p: PrefixState, st_sz: u8, op: u8) -> X86DecodedInstruction {
+            let is_pop: bool = op >= 0x58;
+            let low: u8 = op & 7;
+            let code: u8 = |x86_math|::reg_ext_u8(low, p.rex_b);
+            let reg: |x86_register|::X86Register = operand_reg(st_sz, p.has_rex, code);
+            mutable tb: TextBuf = text_buf_empty();
+            append_pp(@mutable tb, is_pop);
+            text_append_slice(@mutable tb, |x86_register|::x86_register_name(reg), 0);
+            X86DecodedInstruction {
+                valid: true,
+                address: address,
+                length: len,
+                is_control_flow: false,
+                has_branch_target: false,
+                branch_target_address: 0,
+                has_memory_operand: false,
+                memory_operand: |x86_memory_operand|::x86_memory_operand_invalid(),
+                text: tb.buf,
+                text_len: tb.len,
+            }
+            machine rex_b_add(f: bool) -> u8 { transition f { true -> 8, false -> 0 } }
+            machine append_pp(tb: @mutable TextBuf, is_pop: bool) {
+                transition is_pop {
+                    true -> text_append_slice(tb, "pop ", 0),
+                    false -> text_append_slice(tb, "push ", 0)
+                }
+            }
+        }
+
+        machine check_mov_reg_imm(
+            bytes: @[u8],
+            start: u64,
+            address: u64,
+            pos: u64,
+            p: PrefixState,
+            is_64: bool,
+            op: u8,
+            op_sz: u8
+        ) -> X86DecodedInstruction
+            requires start < pos && pos <= bytes.length
+        {
+            transition op >= 0xB0 && op <= 0xBF {
+                true -> decode_mov_imm(bytes, start, address, pos, p, op, op_sz),
+                false -> check_alu_modrm(bytes, start, address, pos, p, is_64, op, op_sz)
+            }
+        }
+
+        machine decode_mov_imm(
+            bytes: @[u8],
+            start: u64,
+            address: u64,
+            pos: u64,
+            p: PrefixState,
+            op: u8,
+            op_sz: u8
+        ) -> X86DecodedInstruction
+            requires start < pos && pos <= bytes.length
+        {
+            let is_8: bool = op < 0xB8;
+            let sz: u8 = select_sz(is_8, op_sz);
+            let low: u8 = op & 7;
+            let code: u8 = |x86_math|::reg_ext_u8(low, p.rex_b);
+            let reg: |x86_register|::X86Register = operand_reg(sz, p.has_rex, code);
+            let need: u64 = sz as u64;
+            transition bytes.length >= need && pos <= bytes.length - need {
+                true -> ok_mov(bytes, start, address, pos, reg, need),
+                false -> make_db_fallback(bytes, start, address)
+            }
+            machine select_sz(is_8: bool, op_sz: u8) -> u8 { transition is_8 { true -> 1, false -> op_sz } }
+            machine rex_b_u8(f: bool) -> u8 { transition f { true -> 8, false -> 0 } }
+            machine ok_mov(bytes: @[u8], start: u64, address: u64, pos: u64, reg: |x86_register|::X86Register, need: u64) -> X86DecodedInstruction
+                requires start < pos && bytes.length >= need && pos <= bytes.length - need
+            {
+                let imm: u64 = read_n(bytes, pos, need);
+                mutable tb: TextBuf = text_buf_empty();
+                text_append_slice(@mutable tb, "mov ", 0);
+                text_append_slice(@mutable tb, |x86_register|::x86_register_name(reg), 0);
+                text_append_slice(@mutable tb, ", ", 0);
+                text_append_hex_u64(@mutable tb, imm);
+                X86DecodedInstruction {
+                    valid: true,
+                    address: address,
+                    length: (pos + need) - start,
+                    is_control_flow: false,
+                    has_branch_target: false,
+                    branch_target_address: 0,
+                    has_memory_operand: false,
+                    memory_operand: |x86_memory_operand|::x86_memory_operand_invalid(),
+                    text: tb.buf,
+                    text_len: tb.len,
+                }
+            }
+            machine read_n(bytes: @[u8], pos: u64, need: u64) -> u64 {
+                transition need == 1 && pos < bytes.length {
+                    true -> (bytes[pos] as u64),
+                    false -> r2(bytes, pos, need)
+                }
+                machine r2(bytes: @[u8], pos: u64, need: u64) -> u64 {
+                    transition need == 2 && bytes.length >= 2 && pos <= bytes.length - 2 {
+                        true -> (read_le_u16(bytes, pos) as u64),
+                        false -> r4(bytes, pos, need)
+                    }
+                }
+                machine r4(bytes: @[u8], pos: u64, need: u64) -> u64 {
+                    transition need == 4 && bytes.length >= 4 && pos <= bytes.length - 4 {
+                        true -> (read_le_u32(bytes, pos) as u64),
+                        false -> r8(bytes, pos, need)
+                    }
+                }
+                machine r8(bytes: @[u8], pos: u64, need: u64) -> u64 {
+                    transition need == 8 && bytes.length >= 8 && pos <= bytes.length - 8 {
+                        true -> read_le_u64(bytes, pos),
+                        false -> (0)
+                    }
+                }
+            }
+        }
+
+        machine check_alu_modrm(
+            bytes: @[u8],
+            start: u64,
+            address: u64,
+            pos: u64,
+            p: PrefixState,
+            is_64: bool,
+            op: u8,
+            op_sz: u8
+        ) -> X86DecodedInstruction
+            requires start < pos && pos <= bytes.length
+        {
+            let alu_idx: u8 = op / 8;
+            let sub: u8 = op % 8;
+            transition alu_idx < 8 && sub < 4 {
+                true -> decode_alu(bytes, start, address, pos, p, is_64, alu_idx, sub, op_sz),
+                false -> make_db_fallback(bytes, start, address)
+            }
+            machine decode_alu(
+                bytes: @[u8],
+                start: u64,
+                address: u64,
+                pos: u64,
+                p: PrefixState,
+                is_64: bool,
+                alu_idx: u8,
+                sub: u8,
+                op_sz: u8
+            ) -> X86DecodedInstruction
+                requires start < pos && pos <= bytes.length
+            {
+                let sz: u8 = pick_sz(sub, op_sz);
+                let rm_dest: bool = sub < 2;
+                decode_modrm_binop(bytes, start, address, pos, p, is_64, sz, alu_mnemonic(alu_idx), rm_dest)
+            }
+            machine pick_sz(sub: u8, op_sz: u8) -> u8 {
+                transition (sub & 1) == 0 { true -> 1, false -> op_sz }
+            }
+        }
+    }
+}
+
+public machine x86_resolve_accessed_address_from_bytes(
+    instruction_bytes: @[u8],
+    instruction_address: u64,
+    snap: @|x86_memory_operand|::X86RegisterSnapshot,
+    bitness: |bitness|::Bitness
+) -> |x86_memory_operand|::X86ResolvedAddress {
+    transition instruction_bytes.length > 0 {
+        true -> run(instruction_bytes, instruction_address, snap, bitness),
+        false -> (|x86_memory_operand|::X86ResolvedAddress { found: false, address: 0 })
+    }
+
+    machine run(
+        instruction_bytes: @[u8],
+        instruction_address: u64,
+        snap: @|x86_memory_operand|::X86RegisterSnapshot,
+        bitness: |bitness|::Bitness
+    ) -> |x86_memory_operand|::X86ResolvedAddress
+        requires instruction_bytes.length > 0
+    {
+        let decoded: X86DecodedInstruction = x86_decode_instruction(instruction_bytes, 0, instruction_address, bitness);
+        transition decoded.valid && decoded.has_memory_operand {
+            true -> resolve(decoded, snap, bitness),
+            false -> (|x86_memory_operand|::X86ResolvedAddress { found: false, address: 0 })
+        }
+    }
+
+    machine resolve(
+        decoded: X86DecodedInstruction,
+        snap: @|x86_memory_operand|::X86RegisterSnapshot,
+        bitness: |bitness|::Bitness
+    ) -> |x86_memory_operand|::X86ResolvedAddress {
+        let next_ip: u64 = |x86_math|::wrap_add_u64(decoded.address, decoded.length);
+        |x86_memory_operand|::x86_memory_operand_resolve_address(decoded.memory_operand, snap, next_ip, bitness)
+    }
+}

@@ -1,0 +1,892 @@
+use {omega}/language/core/math/nat.omg;
+use src/x86_math.omg;
+use {squalr_engine_api}/src/plugins/instruction_set/parsed_instruction.omg;
+use {squalr_engine_api}/src/structures/memory/bitness.omg;
+use src/x86_register.omg;
+
+// Port of plugins/squalr-plugin-instructions-x86/src/x86_memory_operand.rs:
+// Parses x86/x64 memory operands (`base + index*scale + disp`, Intel hex suffix
+// `...h`, `0x...` hex, decimal, segment overrides, and x64 bare-address RIP
+// lowering) and resolves effective virtual addresses against a register snapshot.
+
+public data X86MemoryOperand [copy] {
+    ok: bool;
+    base: |x86_register|::X86Register;
+    index: |x86_register|::X86Register;
+    scale: u8;
+    displacement: i64;
+    displacement_size: u8;
+    segment_prefix: |x86_register|::X86Register;
+    is_broadcast: bool;
+    size_bytes: u8;
+}
+
+public data X86RegisterSnapshot [copy] {
+    gpr: [u64; 16];
+    gpr_present: [bool; 16];
+    ip: u64;
+    ip_present: bool;
+}
+
+public data X86ResolvedAddress [copy] {
+    found: bool;
+    address: u64;
+}
+
+public machine x86_memory_operand_invalid() -> X86MemoryOperand {
+    X86MemoryOperand {
+        ok: false,
+        base: |x86_register|::x86_register_none(),
+        index: |x86_register|::x86_register_none(),
+        scale: 1,
+        displacement: 0,
+        displacement_size: 0,
+        segment_prefix: |x86_register|::x86_register_none(),
+        is_broadcast: false,
+        size_bytes: 0,
+    }
+}
+
+public machine x86_register_snapshot_empty() -> X86RegisterSnapshot {
+    X86RegisterSnapshot {
+        ip: 0,
+        ip_present: false,
+        ..
+    }
+}
+
+public machine x86_register_snapshot_set_gpr(
+    snap: @mutable X86RegisterSnapshot,
+    code: u8,
+    value: u64
+) {
+    transition code < 16 {
+        true -> store(snap, code, value),
+        false -> done(snap)
+    }
+    machine store(snap: @mutable X86RegisterSnapshot, code: u8, value: u64)
+        requires code < 16
+    {
+        snap.gpr[code as u64] = value;
+        snap.gpr_present[code as u64] = true;
+    }
+    machine done(snap: @mutable X86RegisterSnapshot) {
+        snap.ip_present = snap.ip_present;
+    }
+}
+
+public machine x86_register_snapshot_set_ip(snap: @mutable X86RegisterSnapshot, value: u64) {
+    snap.ip = value;
+    snap.ip_present = true;
+}
+
+data ParsedTerm [copy] {
+    ok: bool;
+    has_reg: bool;
+    reg: |x86_register|::X86Register;
+    scale: u8;
+    displacement: i64;
+}
+
+public data ParsedI64 [copy] {
+    ok: bool;
+    value: i64;
+}
+
+machine is_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 13 || b == 10
+}
+
+machine to_lower(b: u8) -> u8 {
+    transition b >= 65 && b <= 90 {
+        true -> (b + 32),
+        false -> (b)
+    }
+}
+
+machine hex_digit(b: u8) -> i16 {
+    transition b >= 48 && b <= 57 {
+        true -> ((b - 48) as i16),
+        false -> alpha(b)
+    }
+    machine alpha(b: u8) -> i16 {
+        let lo: u8 = to_lower(b);
+        transition lo >= 97 && lo <= 102 {
+            true -> ((lo - 87) as i16),
+            false -> (-1)
+        }
+    }
+}
+
+machine trim_start(s: @[u8], i: u64, end: u64) -> u64
+    requires i <= end && end <= s.length
+    ensures i <= result && result <= end
+    terminates by (i, end) -> |nat|::Nat::BoundedDistance
+{
+    transition i < end {
+        true -> step(s, i, end),
+        false -> (i)
+    }
+    machine step(s: @[u8], i: u64, end: u64) -> u64
+        requires i < end && end <= s.length
+        ensures i <= result && result <= end
+        terminates by (i, end) -> |nat|::Nat::BoundedDistance
+    {
+        transition is_space(s[i]) {
+            true -> trim_start(s, i + 1, end),
+            false -> (i)
+        }
+    }
+}
+
+machine trim_end(s: @[u8], start: u64, end: u64) -> u64
+    requires start <= end && end <= s.length
+    ensures start <= result && result <= end
+    terminates by end
+{
+    transition end > start {
+        true -> step(s, start, end),
+        false -> (end)
+    }
+    machine step(s: @[u8], start: u64, end: u64) -> u64
+        requires start < end && end <= s.length
+        ensures start <= result && result <= end
+        terminates by end
+    {
+        transition is_space(s[end - 1]) {
+            true -> trim_end(s, start, end - 1),
+            false -> (end)
+        }
+    }
+}
+
+machine find_star(s: @[u8], i: u64, end: u64) -> u64
+    requires i <= end && end <= s.length
+    ensures i <= result && result <= end
+    terminates by (i, end) -> |nat|::Nat::BoundedDistance
+{
+    transition i < end {
+        true -> step(s, i, end),
+        false -> (end)
+    }
+    machine step(s: @[u8], i: u64, end: u64) -> u64
+        requires i < end && end <= s.length
+        ensures i <= result && result <= end
+        terminates by (i, end) -> |nat|::Nat::BoundedDistance
+    {
+        transition s[i] == 42 {
+            true -> (i),
+            false -> find_star(s, i + 1, end)
+        }
+    }
+}
+
+machine find_sign(s: @[u8], i: u64, end: u64) -> u64
+    requires i <= end && end <= s.length
+    ensures i <= result && result <= end
+    terminates by (i, end) -> |nat|::Nat::BoundedDistance
+{
+    transition i < end {
+        true -> step(s, i, end),
+        false -> (end)
+    }
+    machine step(s: @[u8], i: u64, end: u64) -> u64
+        requires i < end && end <= s.length
+        ensures i <= result && result <= end
+        terminates by (i, end) -> |nat|::Nat::BoundedDistance
+    {
+        transition s[i] == 43 || s[i] == 45 {
+            true -> (i),
+            false -> find_sign(s, i + 1, end)
+        }
+    }
+}
+
+machine parse_hex_u64(s: @[u8], i: u64, end: u64, acc: u64, digits: u64) -> ParsedI64
+    requires i <= end && end <= s.length
+    terminates by (i, end) -> |nat|::Nat::BoundedDistance
+{
+    transition i < end {
+        true -> step(s, i, end, acc, digits),
+        false -> finish(acc, digits)
+    }
+    machine step(s: @[u8], i: u64, end: u64, acc: u64, digits: u64) -> ParsedI64
+        requires i < end && end <= s.length
+        terminates by (i, end) -> |nat|::Nat::BoundedDistance
+    {
+        let d: i16 = hex_digit(s[i]);
+        transition d >= 0 && digits < 16 {
+            true -> parse_hex_u64(s, i + 1, end, |x86_math|::wrap_add_u64(|x86_math|::wrap_mul_u64(acc, 16), d as u64), digits + 1),
+            false -> (ParsedI64 { ok: false, value: 0 })
+        }
+    }
+    machine finish(acc: u64, digits: u64) -> ParsedI64 {
+        transition digits > 0 {
+            true -> (ParsedI64 { ok: true, value: |x86_math|::u64_to_i64_bits(acc) }),
+            false -> (ParsedI64 { ok: false, value: 0 })
+        }
+    }
+}
+
+machine parse_dec_u64(s: @[u8], i: u64, end: u64, acc: u64, digits: u64) -> ParsedI64
+    requires i <= end && end <= s.length
+    terminates by (i, end) -> |nat|::Nat::BoundedDistance
+{
+    transition i < end {
+        true -> step(s, i, end, acc, digits),
+        false -> finish(acc, digits)
+    }
+    machine step(s: @[u8], i: u64, end: u64, acc: u64, digits: u64) -> ParsedI64
+        requires i < end && end <= s.length
+        terminates by (i, end) -> |nat|::Nat::BoundedDistance
+    {
+        let b: u8 = s[i];
+        transition b >= 48 && b <= 57 && digits < 19 {
+            true -> parse_dec_u64(s, i + 1, end, |x86_math|::wrap_add_u64(|x86_math|::wrap_mul_u64(acc, 10), (b - 48) as u64), digits + 1),
+            false -> (ParsedI64 { ok: false, value: 0 })
+        }
+    }
+    machine finish(acc: u64, digits: u64) -> ParsedI64 {
+        transition digits > 0 {
+            true -> (ParsedI64 { ok: true, value: |x86_math|::u64_to_i64_bits(acc) }),
+            false -> (ParsedI64 { ok: false, value: 0 })
+        }
+    }
+}
+
+public machine parse_x86_displacement_span(s: @[u8], raw_start: u64, raw_end: u64) -> ParsedI64
+    requires raw_start <= raw_end && raw_end <= s.length
+{
+    let start: u64 = trim_start(s, raw_start, raw_end);
+    let end: u64 = trim_end(s, start, raw_end);
+    transition start < end {
+        true -> check_hex_prefix(s, start, end),
+        false -> (ParsedI64 { ok: false, value: 0 })
+    }
+
+    machine check_hex_prefix(s: @[u8], start: u64, end: u64) -> ParsedI64
+        requires start < end && end <= s.length
+    {
+        let len: u64 = end - start;
+        transition len >= 3 && s.length >= 2 && start <= s.length - 2 {
+            true -> test_0x(s, start, end),
+            false -> check_hex_suffix(s, start, end)
+        }
+    }
+
+    machine test_0x(s: @[u8], start: u64, end: u64) -> ParsedI64
+        requires start < end && end <= s.length && s.length >= 2 && start <= s.length - 2
+    {
+        transition s[start] == 48 && (s[start + 1] == 120 || s[start + 1] == 88) && start + 2 <= end {
+            true -> parse_hex_u64(s, start + 2, end, 0, 0),
+            false -> check_hex_suffix(s, start, end)
+        }
+    }
+
+    machine check_hex_suffix(s: @[u8], start: u64, end: u64) -> ParsedI64
+        requires start < end && end <= s.length
+    {
+        let len: u64 = end - start;
+        let last: u8 = s[end - 1];
+        let first: u8 = s[start];
+        transition len >= 2 && (last == 104 || last == 72) && first >= 48 && first <= 57 {
+            true -> parse_hex_u64(s, start, end - 1, 0, 0),
+            false -> parse_dec_u64(s, start, end, 0, 0)
+        }
+    }
+}
+
+machine parse_scale_span(s: @[u8], raw_start: u64, raw_end: u64) -> u8
+    requires raw_start <= raw_end && raw_end <= s.length
+{
+    let start: u64 = trim_start(s, raw_start, raw_end);
+    let end: u64 = trim_end(s, start, raw_end);
+    transition end - start == 1 && start < s.length {
+        true -> check_digit(s[start]),
+        false -> 0
+    }
+    machine check_digit(b: u8) -> u8 {
+        transition b {
+            49 -> 1,
+            50 -> 2,
+            52 -> 4,
+            56 -> 8,
+            _ -> 0
+        }
+    }
+}
+
+machine parse_term(s: @[u8], raw_start: u64, raw_end: u64) -> ParsedTerm
+    requires raw_start <= raw_end && raw_end <= s.length
+{
+    let start: u64 = trim_start(s, raw_start, raw_end);
+    let end: u64 = trim_end(s, start, raw_end);
+    transition start >= end {
+        true -> (ParsedTerm { ok: false, has_reg: false, reg: |x86_register|::x86_register_none(), scale: 1, displacement: 0 }),
+        false -> check_star(s, start, end)
+    }
+
+    machine check_star(s: @[u8], start: u64, end: u64) -> ParsedTerm
+        requires start < end && end <= s.length
+    {
+        let star: u64 = find_star(s, start, end);
+        transition star < end {
+            true -> parse_scaled(s, start, star, end),
+            false -> parse_unscaled(s, start, end)
+        }
+    }
+
+    machine parse_scaled(s: @[u8], start: u64, star: u64, end: u64) -> ParsedTerm
+        requires start <= star && star < end && end <= s.length
+    {
+        let left_reg: |x86_register|::X86Register = |x86_register|::parse_x86_register_span(s, start, star);
+        transition left_reg.valid {
+            true -> left_is_reg(s, star + 1, end, left_reg),
+            false -> try_right_reg(s, start, star, end)
+        }
+    }
+
+    machine left_is_reg(s: @[u8], right_start: u64, end: u64, reg: |x86_register|::X86Register) -> ParsedTerm
+        requires right_start <= end && end <= s.length
+    {
+        let sc: u8 = parse_scale_span(s, right_start, end);
+        transition sc > 0 {
+            true -> (ParsedTerm { ok: true, has_reg: true, reg: reg, scale: sc, displacement: 0 }),
+            false -> (ParsedTerm { ok: false, has_reg: false, reg: |x86_register|::x86_register_none(), scale: 1, displacement: 0 })
+        }
+    }
+
+    machine try_right_reg(s: @[u8], start: u64, star: u64, end: u64) -> ParsedTerm
+        requires start <= star && star < end && end <= s.length
+    {
+        let right_reg: |x86_register|::X86Register = |x86_register|::parse_x86_register_span(s, star + 1, end);
+        let sc: u8 = parse_scale_span(s, start, star);
+        transition right_reg.valid && sc > 0 {
+            true -> (ParsedTerm { ok: true, has_reg: true, reg: right_reg, scale: sc, displacement: 0 }),
+            false -> (ParsedTerm { ok: false, has_reg: false, reg: |x86_register|::x86_register_none(), scale: 1, displacement: 0 })
+        }
+    }
+
+    machine parse_unscaled(s: @[u8], start: u64, end: u64) -> ParsedTerm
+        requires start < end && end <= s.length
+    {
+        let reg: |x86_register|::X86Register = |x86_register|::parse_x86_register_span(s, start, end);
+        transition reg.valid {
+            true -> (ParsedTerm { ok: true, has_reg: true, reg: reg, scale: 1, displacement: 0 }),
+            false -> parse_disp(s, start, end)
+        }
+    }
+
+    machine parse_disp(s: @[u8], start: u64, end: u64) -> ParsedTerm
+        requires start < end && end <= s.length
+    {
+        let parsed: ParsedI64 = parse_x86_displacement_span(s, start, end);
+        transition parsed.ok {
+            true -> (ParsedTerm { ok: true, has_reg: false, reg: |x86_register|::x86_register_none(), scale: 1, displacement: parsed.value }),
+            false -> (ParsedTerm { ok: false, has_reg: false, reg: |x86_register|::x86_register_none(), scale: 1, displacement: 0 })
+        }
+    }
+}
+
+machine resolve_displacement_size(
+    base: |x86_register|::X86Register,
+    index: |x86_register|::X86Register,
+    displacement: i64,
+    bitness: |bitness|::Bitness
+) -> u8 {
+    transition !base.valid && !index.valid {
+        true -> disp_only(displacement, bitness),
+        false -> disp_with_reg(base, displacement)
+    }
+
+    machine disp_only(displacement: i64, bitness: |bitness|::Bitness) -> u8 {
+        transition bitness {
+            |bitness|::Bitness::Bit32 -> 4,
+            |bitness|::Bitness::Bit64 -> check_64(displacement)
+        }
+        machine check_64(d: i64) -> u8 {
+            transition d >= -2147483648 && d <= 4294967295 {
+                true -> 4,
+                false -> 8
+            }
+        }
+    }
+
+    machine disp_with_reg(base: |x86_register|::X86Register, displacement: i64) -> u8 {
+        let is_bp_or_r13: bool = base.valid && (base.code == 5 || base.code == 13);
+        transition displacement == 0 && !is_bp_or_r13 {
+            true -> 0,
+            false -> check_i8(displacement)
+        }
+        machine check_i8(d: i64) -> u8 {
+            transition d >= -128 && d <= 127 {
+                true -> 1,
+                false -> 4
+            }
+        }
+    }
+}
+
+machine operand_size_to_bytes(size: |parsed_instruction|::InstructionMemoryOperandSize) -> u8 {
+    let n: u64 = |parsed_instruction|::instruction_memory_operand_size_in_bytes(size);
+    transition n <= 64 {
+        true -> (n as u8),
+        false -> (0)
+    }
+}
+
+public machine parse_x86_memory_expression(
+    expr: @[u8],
+    expr_len: u64,
+    seg_text: @[u8],
+    seg_len: u64,
+    is_broadcast: bool,
+    size_bytes: u8,
+    bitness: |bitness|::Bitness
+) -> X86MemoryOperand
+    requires expr_len <= expr.length && seg_len <= seg_text.length
+{
+    let start: u64 = trim_start(expr, 0, expr_len);
+    let end: u64 = trim_end(expr, start, expr_len);
+    transition start >= end {
+        true -> (x86_memory_operand_invalid()),
+        false -> parse_seg_then_terms(expr, start, end, seg_text, seg_len, is_broadcast, size_bytes, bitness)
+    }
+
+    machine parse_seg_then_terms(
+        expr: @[u8],
+        start: u64,
+        end: u64,
+        seg_text: @[u8],
+        seg_len: u64,
+        is_broadcast: bool,
+        size_bytes: u8,
+        bitness: |bitness|::Bitness
+    ) -> X86MemoryOperand
+        requires start < end && end <= expr.length && seg_len <= seg_text.length
+    {
+        transition seg_len > 0 {
+            true -> check_seg(expr, start, end, seg_text, seg_len, is_broadcast, size_bytes, bitness),
+            false -> run_terms(expr, start, end, |x86_register|::x86_register_none(), is_broadcast, size_bytes, bitness)
+        }
+    }
+
+    machine check_seg(
+        expr: @[u8],
+        start: u64,
+        end: u64,
+        seg_text: @[u8],
+        seg_len: u64,
+        is_broadcast: bool,
+        size_bytes: u8,
+        bitness: |bitness|::Bitness
+    ) -> X86MemoryOperand
+        requires start < end && end <= expr.length && seg_len <= seg_text.length
+    {
+        let seg: |x86_register|::X86Register = |x86_register|::parse_x86_segment_register(seg_text, 0, seg_len);
+        transition seg.valid {
+            true -> run_terms(expr, start, end, seg, is_broadcast, size_bytes, bitness),
+            false -> (x86_memory_operand_invalid())
+        }
+    }
+
+    machine run_terms(
+        expr: @[u8],
+        start: u64,
+        end: u64,
+        seg: |x86_register|::X86Register,
+        is_broadcast: bool,
+        size_bytes: u8,
+        bitness: |bitness|::Bitness
+    ) -> X86MemoryOperand
+        requires start < end && end <= expr.length
+    {
+        let first: u8 = expr[start];
+        transition first == 45 {
+            true -> loop_terms(expr, start + 1, end, -1, |x86_register|::x86_register_none(), |x86_register|::x86_register_none(), 1, 0, seg, is_broadcast, size_bytes, bitness),
+            false -> check_plus(expr, start, end, first, seg, is_broadcast, size_bytes, bitness)
+        }
+    }
+
+    machine check_plus(
+        expr: @[u8],
+        start: u64,
+        end: u64,
+        first: u8,
+        seg: |x86_register|::X86Register,
+        is_broadcast: bool,
+        size_bytes: u8,
+        bitness: |bitness|::Bitness
+    ) -> X86MemoryOperand
+        requires start < end && end <= expr.length
+    {
+        transition first == 43 {
+            true -> loop_terms(expr, start + 1, end, 1, |x86_register|::x86_register_none(), |x86_register|::x86_register_none(), 1, 0, seg, is_broadcast, size_bytes, bitness),
+            false -> loop_terms(expr, start, end, 1, |x86_register|::x86_register_none(), |x86_register|::x86_register_none(), 1, 0, seg, is_broadcast, size_bytes, bitness)
+        }
+    }
+
+    machine loop_terms(
+        expr: @[u8],
+        pos: u64,
+        end: u64,
+        sign: i8,
+        base: |x86_register|::X86Register,
+        index: |x86_register|::X86Register,
+        scale: u8,
+        disp: i64,
+        seg: |x86_register|::X86Register,
+        is_broadcast: bool,
+        size_bytes: u8,
+        bitness: |bitness|::Bitness
+    ) -> X86MemoryOperand
+        requires pos <= end && end <= expr.length
+        terminates by (pos, end) -> |nat|::Nat::BoundedDistance
+    {
+        let next_sign_pos: u64 = find_sign(expr, pos, end);
+        let term: ParsedTerm = parse_term(expr, pos, next_sign_pos);
+        transition !term.ok {
+            true -> (x86_memory_operand_invalid()),
+            false -> apply_term(expr, next_sign_pos, end, sign, term, base, index, scale, disp, seg, is_broadcast, size_bytes, bitness)
+        }
+    }
+
+    machine apply_term(
+        expr: @[u8],
+        next_sign_pos: u64,
+        end: u64,
+        sign: i8,
+        term: ParsedTerm,
+        base: |x86_register|::X86Register,
+        index: |x86_register|::X86Register,
+        scale: u8,
+        disp: i64,
+        seg: |x86_register|::X86Register,
+        is_broadcast: bool,
+        size_bytes: u8,
+        bitness: |bitness|::Bitness
+    ) -> X86MemoryOperand
+        requires next_sign_pos <= end && end <= expr.length
+        terminates by (next_sign_pos, end) -> |nat|::Nat::BoundedDistance
+    {
+        let delta: i64 = signed_disp(sign, term.displacement);
+        let new_disp: i64 = |x86_math|::u64_to_i64_bits(|x86_math|::wrap_add_u64(|x86_math|::i64_to_u64_bits(disp), |x86_math|::i64_to_u64_bits(delta)));
+        transition term.has_reg {
+            true -> place_reg(expr, next_sign_pos, end, term, base, index, scale, new_disp, seg, is_broadcast, size_bytes, bitness),
+            false -> advance(expr, next_sign_pos, end, base, index, scale, new_disp, seg, is_broadcast, size_bytes, bitness)
+        }
+    }
+
+    machine signed_disp(sign: i8, val: i64) -> i64 {
+        transition sign < 0 {
+            true -> (|x86_math|::u64_to_i64_bits(|x86_math|::wrap_sub_u64(0u64, |x86_math|::i64_to_u64_bits(val)))),
+            false -> (val)
+        }
+    }
+
+    machine place_reg(
+        expr: @[u8],
+        next_sign_pos: u64,
+        end: u64,
+        term: ParsedTerm,
+        base: |x86_register|::X86Register,
+        index: |x86_register|::X86Register,
+        scale: u8,
+        new_disp: i64,
+        seg: |x86_register|::X86Register,
+        is_broadcast: bool,
+        size_bytes: u8,
+        bitness: |bitness|::Bitness
+    ) -> X86MemoryOperand
+        requires next_sign_pos <= end && end <= expr.length
+        terminates by (next_sign_pos, end) -> |nat|::Nat::BoundedDistance
+    {
+        transition term.scale > 1 {
+            true -> set_scaled_index(expr, next_sign_pos, end, term, base, index, new_disp, seg, is_broadcast, size_bytes, bitness),
+            false -> set_base_or_index(expr, next_sign_pos, end, term, base, index, scale, new_disp, seg, is_broadcast, size_bytes, bitness)
+        }
+    }
+
+    machine set_scaled_index(
+        expr: @[u8],
+        next_sign_pos: u64,
+        end: u64,
+        term: ParsedTerm,
+        base: |x86_register|::X86Register,
+        index: |x86_register|::X86Register,
+        new_disp: i64,
+        seg: |x86_register|::X86Register,
+        is_broadcast: bool,
+        size_bytes: u8,
+        bitness: |bitness|::Bitness
+    ) -> X86MemoryOperand
+        requires next_sign_pos <= end && end <= expr.length
+        terminates by (next_sign_pos, end) -> |nat|::Nat::BoundedDistance
+    {
+        transition index.valid {
+            true -> (x86_memory_operand_invalid()),
+            false -> advance(expr, next_sign_pos, end, base, term.reg, term.scale, new_disp, seg, is_broadcast, size_bytes, bitness)
+        }
+    }
+
+    machine set_base_or_index(
+        expr: @[u8],
+        next_sign_pos: u64,
+        end: u64,
+        term: ParsedTerm,
+        base: |x86_register|::X86Register,
+        index: |x86_register|::X86Register,
+        scale: u8,
+        new_disp: i64,
+        seg: |x86_register|::X86Register,
+        is_broadcast: bool,
+        size_bytes: u8,
+        bitness: |bitness|::Bitness
+    ) -> X86MemoryOperand
+        requires next_sign_pos <= end && end <= expr.length
+        terminates by (next_sign_pos, end) -> |nat|::Nat::BoundedDistance
+    {
+        transition !base.valid {
+            true -> advance(expr, next_sign_pos, end, term.reg, index, scale, new_disp, seg, is_broadcast, size_bytes, bitness),
+            false -> try_index(expr, next_sign_pos, end, term, base, index, new_disp, seg, is_broadcast, size_bytes, bitness)
+        }
+        machine try_index(
+            expr: @[u8],
+            next_sign_pos: u64,
+            end: u64,
+            term: ParsedTerm,
+            base: |x86_register|::X86Register,
+            index: |x86_register|::X86Register,
+            new_disp: i64,
+            seg: |x86_register|::X86Register,
+            is_broadcast: bool,
+            size_bytes: u8,
+            bitness: |bitness|::Bitness
+        ) -> X86MemoryOperand
+            requires next_sign_pos <= end && end <= expr.length
+            terminates by (next_sign_pos, end) -> |nat|::Nat::BoundedDistance
+        {
+            transition !index.valid {
+                true -> advance(expr, next_sign_pos, end, base, term.reg, 1, new_disp, seg, is_broadcast, size_bytes, bitness),
+                false -> (x86_memory_operand_invalid())
+            }
+        }
+    }
+
+    machine advance(
+        expr: @[u8],
+        next_sign_pos: u64,
+        end: u64,
+        base: |x86_register|::X86Register,
+        index: |x86_register|::X86Register,
+        scale: u8,
+        new_disp: i64,
+        seg: |x86_register|::X86Register,
+        is_broadcast: bool,
+        size_bytes: u8,
+        bitness: |bitness|::Bitness
+    ) -> X86MemoryOperand
+        requires next_sign_pos <= end && end <= expr.length
+        terminates by (next_sign_pos, end) -> |nat|::Nat::BoundedDistance
+    {
+        transition next_sign_pos < end {
+            true -> next_step(expr, next_sign_pos, end, base, index, scale, new_disp, seg, is_broadcast, size_bytes, bitness),
+            false -> finalize(base, index, scale, new_disp, seg, is_broadcast, size_bytes, bitness)
+        }
+        machine next_step(
+            expr: @[u8],
+            sign_pos: u64,
+            end: u64,
+            base: |x86_register|::X86Register,
+            index: |x86_register|::X86Register,
+            scale: u8,
+            new_disp: i64,
+            seg: |x86_register|::X86Register,
+            is_broadcast: bool,
+            size_bytes: u8,
+            bitness: |bitness|::Bitness
+        ) -> X86MemoryOperand
+            requires sign_pos < end && end <= expr.length
+            terminates by (sign_pos, end) -> |nat|::Nat::BoundedDistance
+        {
+            let next_sign: i8 = sign_for_byte(expr[sign_pos]);
+            transition sign_pos + 1 < end {
+                true -> loop_terms(expr, sign_pos + 1, end, next_sign, base, index, scale, new_disp, seg, is_broadcast, size_bytes, bitness),
+                false -> (x86_memory_operand_invalid())
+            }
+        }
+        machine sign_for_byte(b: u8) -> i8 {
+            transition b == 45 {
+                true -> (-1),
+                false -> (1)
+            }
+        }
+    }
+
+    machine finalize(
+        base: |x86_register|::X86Register,
+        index: |x86_register|::X86Register,
+        scale: u8,
+        disp: i64,
+        seg: |x86_register|::X86Register,
+        is_broadcast: bool,
+        size_bytes: u8,
+        bitness: |bitness|::Bitness
+    ) -> X86MemoryOperand {
+        let is_64: bool = bitness_is_64(bitness);
+        transition is_64 && !base.valid && !index.valid && !seg.valid {
+            true -> (X86MemoryOperand {
+                ok: true,
+                base: |x86_register|::x86_register_make(|x86_register|::X86RegisterClass::Rip, 0),
+                index: |x86_register|::x86_register_none(),
+                scale: 1,
+                displacement: disp,
+                displacement_size: 4,
+                segment_prefix: |x86_register|::x86_register_none(),
+                is_broadcast: is_broadcast,
+                size_bytes: size_bytes,
+            }),
+            false -> build_normal(base, index, scale, disp, seg, is_broadcast, size_bytes, bitness)
+        }
+        machine bitness_is_64(b: |bitness|::Bitness) -> bool {
+            transition b {
+                |bitness|::Bitness::Bit64 -> true,
+                |bitness|::Bitness::Bit32 -> false
+            }
+        }
+        machine build_normal(
+            base: |x86_register|::X86Register,
+            index: |x86_register|::X86Register,
+            scale: u8,
+            disp: i64,
+            seg: |x86_register|::X86Register,
+            is_broadcast: bool,
+            size_bytes: u8,
+            bitness: |bitness|::Bitness
+        ) -> X86MemoryOperand {
+            let dsize: u8 = resolve_displacement_size(base, index, disp, bitness);
+            X86MemoryOperand {
+                ok: true,
+                base: base,
+                index: index,
+                scale: scale,
+                displacement: disp,
+                displacement_size: dsize,
+                segment_prefix: seg,
+                is_broadcast: is_broadcast,
+                size_bytes: size_bytes,
+            }
+        }
+    }
+}
+
+public machine parse_x86_memory_operand(
+    mem: @|parsed_instruction|::InstructionMemoryOperand,
+    bitness: |bitness|::Bitness
+) -> X86MemoryOperand {
+    let expr_len: u64 = clamp_len(mem.expression_text_len, 128);
+    let seg_len: u64 = active_seg_len(mem.has_segment_override, mem.segment_override_len);
+    parse_x86_memory_expression(
+        @mem.expression_text[..],
+        expr_len,
+        @mem.segment_override[..],
+        seg_len,
+        mem.is_broadcast,
+        operand_size_to_bytes(mem.size),
+        bitness
+    )
+
+    machine active_seg_len(has_seg: bool, raw_len: u64) -> u64
+        ensures result <= 8
+    {
+        transition has_seg {
+            true -> clamp_len(raw_len, 8),
+            false -> (0)
+        }
+    }
+
+    machine clamp_len(n: u64, cap: u64) -> u64
+        ensures result <= cap
+    {
+        transition n <= cap {
+            true -> (n),
+            false -> (cap)
+        }
+    }
+}
+
+machine read_reg_value(reg: |x86_register|::X86Register, snap: @X86RegisterSnapshot, next_ip: u64) -> X86ResolvedAddress {
+    transition !reg.valid {
+        true -> (X86ResolvedAddress { found: true, address: 0 }),
+        false -> dispatch_class(reg, snap, next_ip)
+    }
+
+    machine dispatch_class(reg: |x86_register|::X86Register, snap: @X86RegisterSnapshot, next_ip: u64) -> X86ResolvedAddress {
+        transition reg.reg_class {
+            |x86_register|::X86RegisterClass::Rip -> (X86ResolvedAddress { found: true, address: next_ip }),
+            |x86_register|::X86RegisterClass::Eip -> (X86ResolvedAddress { found: true, address: next_ip & 4294967295u64 }),
+            |x86_register|::X86RegisterClass::Segment -> (X86ResolvedAddress { found: true, address: 0 }),
+            |x86_register|::X86RegisterClass::Gpr64 -> read_gpr(reg.code, snap, false),
+            |x86_register|::X86RegisterClass::Gpr32 -> read_gpr(reg.code, snap, true),
+            _ -> (X86ResolvedAddress { found: false, address: 0 })
+        }
+    }
+
+    machine read_gpr(code: u8, snap: @X86RegisterSnapshot, mask32: bool) -> X86ResolvedAddress {
+        transition code < 16 {
+            true -> load(code, snap, mask32),
+            false -> (X86ResolvedAddress { found: false, address: 0 })
+        }
+        machine load(code: u8, snap: @X86RegisterSnapshot, mask32: bool) -> X86ResolvedAddress
+            requires code < 16
+        {
+            let present: bool = snap.gpr_present[code as u64];
+            transition present {
+                true -> apply_mask(snap.gpr[code as u64], mask32),
+                false -> (X86ResolvedAddress { found: false, address: 0 })
+            }
+        }
+        machine apply_mask(v: u64, mask32: bool) -> X86ResolvedAddress {
+            transition mask32 {
+                true -> (X86ResolvedAddress { found: true, address: v & 4294967295u64 }),
+                false -> (X86ResolvedAddress { found: true, address: v })
+            }
+        }
+    }
+}
+
+public machine x86_memory_operand_resolve_address(
+    mem: X86MemoryOperand,
+    snap: @X86RegisterSnapshot,
+    next_ip: u64,
+    bitness: |bitness|::Bitness
+) -> X86ResolvedAddress {
+    transition !mem.ok {
+        true -> (X86ResolvedAddress { found: false, address: 0 }),
+        false -> compute(mem, snap, next_ip, bitness)
+    }
+
+    machine compute(
+        mem: X86MemoryOperand,
+        snap: @X86RegisterSnapshot,
+        next_ip: u64,
+        bitness: |bitness|::Bitness
+    ) -> X86ResolvedAddress {
+        let b: X86ResolvedAddress = read_reg_value(mem.base, snap, next_ip);
+        let idx: X86ResolvedAddress = read_reg_value(mem.index, snap, next_ip);
+        transition b.found && idx.found {
+            true -> finish(b.address, idx.address, mem.scale, mem.displacement, bitness),
+            false -> (X86ResolvedAddress { found: false, address: 0 })
+        }
+    }
+
+    machine finish(base_val: u64, idx_val: u64, scale: u8, disp: i64, bitness: |bitness|::Bitness) -> X86ResolvedAddress {
+        let scaled: u64 = |x86_math|::wrap_mul_u64(idx_val, scale as u64);
+        let sum1: u64 = |x86_math|::wrap_add_u64(base_val, scaled);
+        let raw: u64 = |x86_math|::wrap_add_i64_disp(sum1, disp);
+        transition bitness {
+            |bitness|::Bitness::Bit32 -> (X86ResolvedAddress { found: true, address: raw & 4294967295u64 }),
+            |bitness|::Bitness::Bit64 -> (X86ResolvedAddress { found: true, address: raw })
+        }
+    }
+}
