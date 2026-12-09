@@ -1,0 +1,806 @@
+use {omega}/language/core/authority/filesystem_authority.omg;
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/numeric/numeric_policy.omg;
+use {squalr_engine_api}/src/structures/data_types/data_type_ref.omg;
+use {squalr_engine_api}/src/structures/data_values/data_value.omg;
+use {squalr_engine_api}/src/structures/projects/project.omg;
+use {squalr_engine_api}/src/structures/projects/project_info.omg;
+use {squalr_engine_api}/src/structures/projects/project_items/project_item.omg;
+use {squalr_engine_api}/src/structures/projects/project_items/project_item_ref.omg;
+use {squalr_engine_api}/src/structures/projects/project_items/project_item_type_ref.omg;
+use {squalr_engine_api}/src/structures/projects/project_manifest.omg;
+use {squalr_engine_api}/src/structures/projects/project_path_list.omg;
+use {squalr_engine_api}/src/structures/structs/valued_struct.omg;
+use {squalr_engine_api}/src/structures/structs/valued_struct_field.omg;
+use {squalr_engine_projects}/src/project/serialization/project_info_serialization.omg;
+use {squalr_engine_projects}/src/project/serialization/project_serialization.omg;
+use {squalr_engine_session}/src/engine_unprivileged_state.omg;
+use {squalr_engine_session}/src/projects/project_manager.omg;
+use {system}/families/posix/filesystem_host.omg as posix_filesystem_host;
+use src/command_executors/project/project_path_utils.omg;
+
+// Shared path resolution, unique file naming, file copying, reload, and sort-order
+// helpers for `project_items` command executors (mirrors upstream
+// `services/projects/project_item_file_mutation.rs` and `project_item_sort_order.rs`).
+
+public machine copy_opened_project_directory(
+    opened: @|project|::Project,
+    out_dir: @mutable [u8; 512]
+) -> u64 {
+    let file_path: @[u8] = |project_info|::project_info_get_project_file_path(|project|::project_get_project_info(opened));
+    let parent_len: u64 = |project_path_utils|::path_parent_len(file_path);
+    transition parent_len > 0 && parent_len <= file_path.length {
+        true -> copy_parent(file_path, parent_len, out_dir),
+        false -> (0)
+    }
+
+    machine copy_parent(file_path: @[u8], parent_len: u64, out_dir: @mutable [u8; 512]) -> u64
+        requires parent_len <= file_path.length
+    {
+        (|project_path_utils|::copy_path_bytes(@file_path[0..parent_len], out_dir))
+    }
+}
+
+machine starts_with_project_items(path: @[u8]) -> bool {
+    let prefix: @[u8] = |project|::project_get_project_directory_name();
+    transition path.length >= prefix.length {
+        true -> check(path, prefix, 0),
+        false -> (false)
+    }
+
+    machine check(path: @[u8], prefix: @[u8], pos: u64) -> bool
+        requires path.length >= prefix.length
+        terminates by (pos, prefix.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition pos < prefix.length {
+            true -> cmp(path, prefix, pos),
+            false -> check_boundary(path, prefix)
+        }
+    }
+
+    machine cmp(path: @[u8], prefix: @[u8], pos: u64) -> bool
+        requires path.length >= prefix.length && pos < prefix.length
+        terminates by (pos, prefix.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition path[pos] == prefix[pos] {
+            true -> check(path, prefix, pos + 1),
+            false -> (false)
+        }
+    }
+
+    machine check_boundary(path: @[u8], prefix: @[u8]) -> bool
+        requires path.length >= prefix.length
+    {
+        transition path.length == prefix.length {
+            true -> (true),
+            false -> check_sep(path, prefix.length)
+        }
+    }
+
+    machine check_sep(path: @[u8], idx: u64) -> bool
+        requires idx < path.length
+    {
+        let b: u8 = path[idx];
+        (b == 47 || b == 92)
+    }
+}
+
+// Resolves `item_path` relative to `project_dir` (empty -> `<project_dir>/project_items`,
+// absolute -> copied as-is, `project_items/...` -> `<project_dir>/<item_path>`,
+// otherwise `<project_dir>/project_items/<item_path>`).
+public machine resolve_project_item_path(
+    project_dir: @[u8],
+    item_path: @[u8],
+    out_path: @mutable [u8; 512]
+) -> u64 {
+    transition item_path.length == 0 {
+        true -> (|project_serialization|::resolve_project_root_directory_path(project_dir, out_path)),
+        false -> check_abs(project_dir, item_path, out_path)
+    }
+
+    machine check_abs(
+        project_dir: @[u8],
+        item_path: @[u8],
+        out_path: @mutable [u8; 512]
+    ) -> u64
+        requires item_path.length > 0
+    {
+        transition item_path[0] == 47 {
+            true -> (|project_path_utils|::copy_path_bytes(item_path, out_path)),
+            false -> check_rel(project_dir, item_path, out_path)
+        }
+    }
+
+    machine check_rel(
+        project_dir: @[u8],
+        item_path: @[u8],
+        out_path: @mutable [u8; 512]
+    ) -> u64 {
+        transition starts_with_project_items(item_path) {
+            true -> (|project_serialization|::append_path_component(project_dir, item_path, out_path)),
+            false -> under_root(project_dir, item_path, out_path)
+        }
+    }
+
+    machine under_root(
+        project_dir: @[u8],
+        item_path: @[u8],
+        out_path: @mutable [u8; 512]
+    ) -> u64 {
+        mutable root_buf: [u8; 512];
+        let root_len: u64 = |project_serialization|::resolve_project_root_directory_path(project_dir, @mutable root_buf);
+        transition root_len <= 512 {
+            true -> join_root(@root_buf, root_len, item_path, out_path),
+            false -> (0)
+        }
+    }
+
+    machine join_root(
+        root_buf: @[u8; 512],
+        root_len: u64,
+        item_path: @[u8],
+        out_path: @mutable [u8; 512]
+    ) -> u64
+        requires root_len <= 512
+    {
+        (|project_serialization|::append_path_component(@root_buf[0..root_len], item_path, out_path))
+    }
+}
+
+public machine path_basename_start(path: @[u8]) -> u64 {
+    transition path.length > 0 {
+        true -> walk(path, path.length),
+        false -> (0)
+    }
+
+    machine walk(path: @[u8], pos: u64) -> u64
+        requires pos > 0 && pos <= path.length
+        terminates by pos
+    {
+        let prev: u64 = pos - 1;
+        let b: u8 = path[prev];
+        transition b == 47 || b == 92 {
+            true -> (pos),
+            false -> step(path, prev)
+        }
+    }
+
+    machine step(path: @[u8], prev: u64) -> u64
+        requires prev < path.length
+        terminates by prev
+    {
+        transition prev > 0 {
+            true -> walk(path, prev),
+            false -> (0)
+        }
+    }
+}
+
+public machine is_protected_project_item_path(project_dir: @[u8], resolved_path: @[u8]) -> bool {
+    transition |project_path_utils|::paths_equal(project_dir, resolved_path) {
+        true -> (true),
+        false -> check_root(project_dir, resolved_path)
+    }
+
+    machine check_root(project_dir: @[u8], resolved_path: @[u8]) -> bool {
+        mutable root_buf: [u8; 512];
+        let root_len: u64 = |project_serialization|::resolve_project_root_directory_path(project_dir, @mutable root_buf);
+        transition root_len <= 512 {
+            true -> cmp_root(@root_buf, root_len, resolved_path),
+            false -> (true)
+        }
+    }
+
+    machine cmp_root(root_buf: @[u8; 512], root_len: u64, resolved_path: @[u8]) -> bool
+        requires root_len <= 512
+    {
+        (|project_path_utils|::paths_equal(@root_buf[0..root_len], resolved_path))
+    }
+}
+
+// Sanitizes a display name into a safe filename stem (ASCII alnum, '-', '_', '.');
+// falls back to "project_item" when empty.
+public machine sanitize_file_name_component(name: @[u8], out: @mutable [u8; 256]) -> u64 {
+    let written: u64 = walk(name, out, 0, 0);
+    transition written > 0 {
+        true -> (written),
+        false -> copy_fallback(out)
+    }
+
+    machine walk(name: @[u8], out: @mutable [u8; 256], src_pos: u64, dst_pos: u64) -> u64
+        terminates by (src_pos, 256u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition src_pos < name.length && src_pos < 256 && dst_pos < 200 {
+            true -> step(name, out, src_pos, dst_pos),
+            false -> (dst_pos)
+        }
+    }
+
+    machine step(name: @[u8], out: @mutable [u8; 256], src_pos: u64, dst_pos: u64) -> u64
+        requires src_pos < name.length && src_pos < 256 && dst_pos < 200
+        terminates by (src_pos, 256u64) -> |nat|::Nat::BoundedDistance
+    {
+        let b: u8 = name[src_pos];
+        let safe: bool = (b >= 48 && b <= 57)
+            || (b >= 65 && b <= 90)
+            || (b >= 97 && b <= 122)
+            || b == 45
+            || b == 95;
+        transition safe {
+            true -> store_byte(name, out, src_pos, dst_pos, b),
+            false -> store_byte(name, out, src_pos, dst_pos, 95)
+        }
+    }
+
+    machine store_byte(name: @[u8], out: @mutable [u8; 256], src_pos: u64, dst_pos: u64, b: u8) -> u64
+        requires src_pos < 256 && dst_pos < 200
+        terminates by (src_pos, 256u64) -> |nat|::Nat::BoundedDistance
+    {
+        out[dst_pos] = b;
+        transition { _ -> walk(name, out, src_pos + 1, dst_pos + 1) }
+    }
+
+    machine copy_fallback(out: @mutable [u8; 256]) -> u64 {
+        let fb: @[u8] = "project_item";
+        copy_fb(fb, out, 0)
+    }
+
+    machine copy_fb(fb: @[u8], out: @mutable [u8; 256], pos: u64) -> u64
+        terminates by (pos, 256u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition pos < fb.length && pos < 256 {
+            true -> put_fb(fb, out, pos),
+            false -> (pos)
+        }
+    }
+
+    machine put_fb(fb: @[u8], out: @mutable [u8; 256], pos: u64) -> u64
+        requires pos < fb.length && pos < 256
+        terminates by (pos, 256u64) -> |nat|::Nat::BoundedDistance
+    {
+        out[pos] = fb[pos];
+        transition { _ -> copy_fb(fb, out, pos + 1) }
+    }
+}
+
+machine append_bytes_512(dst: @mutable [u8; 512], cur: u64, src: @[u8]) -> u64 {
+    transition { _ -> walk(dst, cur, src, 0) }
+
+    machine walk(dst: @mutable [u8; 512], cur: u64, src: @[u8], pos: u64) -> u64
+        terminates by (pos, 512u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition pos < src.length && pos < 512 && cur < 512 {
+            true -> put(dst, cur, src, pos),
+            false -> (cur)
+        }
+    }
+
+    machine put(dst: @mutable [u8; 512], cur: u64, src: @[u8], pos: u64) -> u64
+        requires pos < src.length && pos < 512 && cur < 512
+        terminates by (pos, 512u64) -> |nat|::Nat::BoundedDistance
+    {
+        dst[cur] = src[pos];
+        transition { _ -> walk(dst, cur + 1, src, pos + 1) }
+    }
+}
+
+machine append_u64_decimal_512(dst: @mutable [u8; 512], cur: u64, val: u64) -> u64 {
+    mutable digits: [u8; 20];
+    let count: u64 = extract(val, @mutable digits, 0);
+    emit(dst, cur, @digits, count)
+
+    machine extract(rem: u64, digits: @mutable [u8; 20], count: u64) -> u64
+        terminates by (count, 20u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition count < 20 {
+            true -> step(rem, digits, count),
+            false -> (count)
+        }
+    }
+
+    machine step(rem: u64, digits: @mutable [u8; 20], count: u64) -> u64
+        requires count < 20
+        terminates by (count, 20u64) -> |nat|::Nat::BoundedDistance
+    {
+        let digit: u64 = rem % 10;
+        let next: u64 = rem / 10;
+        digits[count] = ((48 + digit) as u8 + |numeric_policy|::Wrapping) as - |numeric_policy|::Wrapping;
+        let next_count: u64 = count + 1;
+        transition next > 0 {
+            true -> extract(next, digits, next_count),
+            false -> (next_count)
+        }
+    }
+
+    machine emit(dst: @mutable [u8; 512], cur: u64, digits: @[u8; 20], rem: u64) -> u64
+        terminates by rem
+    {
+        transition rem > 0 && rem <= 20 && cur < 512 {
+            true -> put(dst, cur, digits, rem - 1),
+            false -> (cur)
+        }
+    }
+
+    machine put(dst: @mutable [u8; 512], cur: u64, digits: @[u8; 20], idx: u64) -> u64
+        requires idx < 20 && cur < 512
+        terminates by idx
+    {
+        dst[cur] = digits[idx];
+        transition { _ -> emit(dst, cur + 1, digits, idx) }
+    }
+}
+
+// Formats `<parent_dir>/<stem>.json` (attempt == 0) or `<parent_dir>/<stem>_<attempt>.json`.
+public machine format_project_item_json_path(
+    parent_dir: @[u8],
+    stem: @[u8],
+    attempt: u64,
+    out_path: @mutable [u8; 512]
+) -> u64 {
+    let base_len: u64 = |project_serialization|::append_path_component(parent_dir, stem, out_path);
+    let with_suffix: u64 = maybe_suffix(out_path, base_len, attempt);
+    (append_bytes_512(out_path, with_suffix, ".json"))
+
+    machine maybe_suffix(out_path: @mutable [u8; 512], len: u64, attempt: u64) -> u64 {
+        transition attempt > 0 {
+            true -> add_suffix(out_path, len, attempt),
+            false -> (len)
+        }
+    }
+
+    machine add_suffix(out_path: @mutable [u8; 512], len: u64, attempt: u64) -> u64 {
+        let after_us: u64 = append_bytes_512(out_path, len, "_");
+        (append_u64_decimal_512(out_path, after_us, attempt))
+    }
+}
+
+// Creates an empty regular file with 0644 permissions (so `project_item_save_at`
+// recognizes it as a file rather than creating a directory).
+public machine create_placeholder_file_plain(path: @[u8]) -> bool
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::FilesystemNamespaceMutation
+{
+    let fd: i32 = |project_info_serialization|::posix_open_plain(path, 577);
+    transition fd >= 0 {
+        true -> finish_placeholder(fd),
+        false -> (false)
+    }
+
+    machine finish_placeholder(fd: i32) -> bool {
+        let _p: i32 = |posix_filesystem_host|::PosixFilesystemHost::set_file_permissions(fd, 420);
+        let _c: i32 = |posix_filesystem_host|::PosixFilesystemHost::close(fd);
+        (true)
+    }
+}
+
+// Returns true if a file/dir exists at `path` on disk.
+public machine posix_path_exists(path: @[u8]) -> bool
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::FilesystemNamespaceMutation
+{
+    let fd: i32 = |project_info_serialization|::posix_open_plain(path, 0);
+    transition fd >= 0 {
+        true -> close_true(fd),
+        false -> (false)
+    }
+
+    machine close_true(fd: i32) -> bool {
+        let _c: i32 = |posix_filesystem_host|::PosixFilesystemHost::close(fd);
+        (true)
+    }
+}
+
+// Returns true if `path` is a directory on disk.
+public machine posix_path_is_dir(path: @[u8]) -> bool
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::FilesystemNamespaceMutation
+{
+    // O_RDONLY | O_DIRECTORY (65536) succeeds only on directories.
+    let fd: i32 = |project_info_serialization|::posix_open_plain(path, 65536);
+    transition fd >= 0 {
+        true -> close_true(fd),
+        false -> (false)
+    }
+
+    machine close_true(fd: i32) -> bool {
+        let _c: i32 = |posix_filesystem_host|::PosixFilesystemHost::close(fd);
+        (true)
+    }
+}
+
+// Picks a unique `.json` item path under `parent_dir` not present in `proj` or on disk.
+public machine generate_unique_project_item_file_path(
+    parent_dir: @[u8],
+    proj: @|project|::Project,
+    stem: @[u8],
+    out_path: @mutable [u8; 512]
+) -> u64
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::FilesystemNamespaceMutation
+{
+    transition { _ -> try_attempt(parent_dir, proj, stem, out_path, 0) }
+
+    machine try_attempt(
+        parent_dir: @[u8],
+        proj: @|project|::Project,
+        stem: @[u8],
+        out_path: @mutable [u8; 512],
+        attempt: u64
+    ) -> u64
+        terminates by (attempt, 128u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition attempt < 128 {
+            true -> probe(parent_dir, proj, stem, out_path, attempt),
+            false -> (format_project_item_json_path(parent_dir, stem, 128, out_path))
+        }
+    }
+
+    machine probe(
+        parent_dir: @[u8],
+        proj: @|project|::Project,
+        stem: @[u8],
+        out_path: @mutable [u8; 512],
+        attempt: u64
+    ) -> u64
+        requires attempt < 128
+        terminates by (attempt, 128u64) -> |nat|::Nat::BoundedDistance
+    {
+        let candidate_len: u64 = format_project_item_json_path(parent_dir, stem, attempt, out_path);
+        let taken: bool = is_taken(proj, out_path, candidate_len);
+        transition taken {
+            true -> try_attempt(parent_dir, proj, stem, out_path, attempt + 1),
+            false -> (candidate_len)
+        }
+    }
+
+    machine is_taken(
+        proj: @|project|::Project,
+        buf: @[u8; 512],
+        len: u64
+    ) -> bool {
+        transition len <= 512 {
+            true -> check_candidate(proj, buf, len),
+            false -> (true)
+        }
+    }
+
+    machine check_candidate(
+        proj: @|project|::Project,
+        buf: @[u8; 512],
+        len: u64
+    ) -> bool
+        requires len <= 512
+    {
+        let view: @[u8] = @buf[0..len];
+        let item_ref: |project_item_ref|::ProjectItemRef = |project_item_ref|::project_item_ref_new(view);
+        let lookup: |project|::ProjectItemLookup = |project|::project_lookup_project_item_index(proj, @item_ref);
+        let in_mem: bool = match lookup {
+            |project|::ProjectItemLookup::Found { index } -> true,
+            _ -> false
+        };
+        transition in_mem {
+            true -> (true),
+            false -> (posix_path_exists(view))
+        }
+    }
+}
+
+// Constructs an upstream-compatible `"address"` ProjectItem with properties:
+// `name`, `address` (u64 LE), `module`, `symbolic_struct_definition_reference`,
+// and `freeze_data_value_interpreter`.
+public machine build_address_project_item(
+    name: @[u8],
+    address: u64,
+    module_name: @[u8],
+    data_type_id: @[u8],
+    preview_value: @[u8]
+) -> |project_item|::ProjectItem {
+    mutable item: |project_item|::ProjectItem = create_base(name);
+    let props: @mutable |valued_struct|::ValuedStruct = |project_item|::project_item_borrow_properties_mut(@mutable item);
+    set_u64_prop(props, "address", address);
+    set_utf8_prop(props, "module", module_name);
+    set_dtype_prop(props, data_type_id);
+    set_utf8_prop(props, "freeze_data_value_interpreter", preview_value);
+    (item)
+
+    machine create_base(name: @[u8]) -> |project_item|::ProjectItem {
+        let type_ref: |project_item_type_ref|::ProjectItemTypeRef = |project_item_type_ref|::project_item_type_ref_new("address");
+        transition name.length > 0 {
+            true -> (|project_item|::project_item_new(type_ref, name)),
+            false -> (|project_item|::project_item_new(type_ref, "New Address"))
+        }
+    }
+
+    machine set_dtype_prop(props: @mutable |valued_struct|::ValuedStruct, data_type_id: @[u8]) {
+        transition data_type_id.length > 0 {
+            true -> set_utf8_prop(props, "symbolic_struct_definition_reference", data_type_id),
+            false -> set_utf8_prop(props, "symbolic_struct_definition_reference", "u8")
+        }
+    }
+
+    machine set_utf8_prop(props: @mutable |valued_struct|::ValuedStruct, key: @[u8], val: @[u8]) {
+        let dt: |data_type_ref|::DataTypeRef = |data_type_ref|::data_type_ref_new("string_utf8");
+        let dv: |data_value|::DataValue = |data_value|::data_value_new(@dt, val);
+        let fd: |valued_struct_field|::ValuedStructFieldData = |valued_struct_field|::ValuedStructFieldData::Value { value: dv };
+        |valued_struct|::valued_struct_set_field_data(props, key, @fd, false);
+    }
+
+    machine set_u64_prop(props: @mutable |valued_struct|::ValuedStruct, key: @[u8], val: u64) {
+        let bytes: [u8; 8] = [
+            ((val & 255u64) as u8 + |numeric_policy|::Wrapping) as - |numeric_policy|::Wrapping,
+            (((val >> 8u64) & 255u64) as u8 + |numeric_policy|::Wrapping) as - |numeric_policy|::Wrapping,
+            (((val >> 16u64) & 255u64) as u8 + |numeric_policy|::Wrapping) as - |numeric_policy|::Wrapping,
+            (((val >> 24u64) & 255u64) as u8 + |numeric_policy|::Wrapping) as - |numeric_policy|::Wrapping,
+            (((val >> 32u64) & 255u64) as u8 + |numeric_policy|::Wrapping) as - |numeric_policy|::Wrapping,
+            (((val >> 40u64) & 255u64) as u8 + |numeric_policy|::Wrapping) as - |numeric_policy|::Wrapping,
+            (((val >> 48u64) & 255u64) as u8 + |numeric_policy|::Wrapping) as - |numeric_policy|::Wrapping,
+            (((val >> 56u64) & 255u64) as u8 + |numeric_policy|::Wrapping) as - |numeric_policy|::Wrapping
+        ];
+        let dt: |data_type_ref|::DataTypeRef = |data_type_ref|::data_type_ref_new("u64");
+        let dv: |data_value|::DataValue = |data_value|::data_value_new(@dt, @bytes[..]);
+        let fd: |valued_struct_field|::ValuedStructFieldData = |valued_struct_field|::ValuedStructFieldData::Value { value: dv };
+        |valued_struct|::valued_struct_set_field_data(props, key, @fd, false);
+    }
+}
+
+// Copies a regular file byte-for-byte via POSIX read/write with mode 0644.
+public machine copy_file_plain(src_path: @[u8], dst_path: @[u8]) -> bool
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::FilesystemNamespaceMutation
+    terminates?
+{
+    let src_fd: i32 = |project_info_serialization|::posix_open_plain(src_path, 0);
+    transition src_fd >= 0 {
+        true -> open_dst(src_fd, dst_path),
+        false -> (false)
+    }
+
+    machine open_dst(src_fd: i32, dst_path: @[u8]) -> bool
+        terminates?
+    {
+        // O_WRONLY (1) | O_CREAT (64) | O_TRUNC (512) = 577.
+        let dst_fd: i32 = |project_info_serialization|::posix_open_plain(dst_path, 577);
+        transition dst_fd >= 0 {
+            true -> stream(src_fd, dst_fd),
+            false -> close_src_fail(src_fd)
+        }
+    }
+
+    machine close_src_fail(src_fd: i32) -> bool {
+        let _c: i32 = |posix_filesystem_host|::PosixFilesystemHost::close(src_fd);
+        (false)
+    }
+
+    machine stream(src_fd: i32, dst_fd: i32) -> bool
+        terminates?
+    {
+        let _p: i32 = |posix_filesystem_host|::PosixFilesystemHost::set_file_permissions(dst_fd, 420);
+        let ok: bool = copy_chunks(src_fd, dst_fd);
+        let _c1: i32 = |posix_filesystem_host|::PosixFilesystemHost::close(src_fd);
+        let _c2: i32 = |posix_filesystem_host|::PosixFilesystemHost::close(dst_fd);
+        (ok)
+    }
+
+    machine copy_chunks(src_fd: i32, dst_fd: i32) -> bool
+        terminates?
+    {
+        let step_rc: i64 = copy_one_chunk(src_fd, dst_fd);
+        transition step_rc > 0 {
+            true -> copy_chunks(src_fd, dst_fd),
+            false -> (step_rc == 0)
+        }
+    }
+
+    machine copy_one_chunk(src_fd: i32, dst_fd: i32) -> i64 {
+        mutable buf: [u8; 4096];
+        let n: i64 = |posix_filesystem_host|::PosixFilesystemHost::read(src_fd, @mutable buf[..], 4096);
+        transition n > 0 && n <= 4096 {
+            true -> write_chunk(dst_fd, @buf, n as u64),
+            false -> (n)
+        }
+    }
+
+    machine write_chunk(dst_fd: i32, buf: @[u8; 4096], count: u64) -> i64
+        requires count > 0 && count <= 4096
+    {
+        let w: i64 = |posix_filesystem_host|::PosixFilesystemHost::write(dst_fd, @buf[0..count]);
+        transition w == (count as i64) {
+            true -> (w),
+            false -> (-1)
+        }
+    }
+}
+
+// Moves a plain-path file (copy + unlink) or directory (mkdir + remove) without
+// requiring Path-domain casts on runtime-derived path buffers.
+public machine move_path_plain(src_path: @[u8], dst_path: @[u8]) -> bool
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    terminates?
+{
+    transition posix_path_is_dir(src_path) {
+        true -> move_dir(src_path, dst_path),
+        false -> move_file(src_path, dst_path)
+    }
+
+    machine move_dir(src_path: @[u8], dst_path: @[u8]) -> bool
+        terminates?
+    {
+        let made: bool = |project_serialization|::create_dir_all(dst_path);
+        transition made {
+            true -> (|project_path_utils|::posix_remove_dir_all(src_path)),
+            false -> (false)
+        }
+    }
+
+    machine move_file(src_path: @[u8], dst_path: @[u8]) -> bool
+        terminates?
+    {
+        let copied: bool = copy_file_plain(src_path, dst_path);
+        transition copied {
+            true -> (|posix_filesystem_host|::PosixFilesystemHost::remove_name(src_path) >= 0),
+            false -> (false)
+        }
+    }
+}
+
+// Reloads the opened project from `project_dir` into `ProjectManager`.
+public machine reload_opened_project_from_disk(
+    engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+    project_dir: @[u8]
+) -> bool
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    terminates?
+{
+    let loaded: |project_serialization|::ProjectLoad =
+        |project_serialization|::project_load_from_path_plain(project_dir);
+    transition loaded {
+        |project_serialization|::ProjectLoad::Loaded { project } -> store(engine_unprivileged_state, project),
+        _ -> (false)
+    }
+
+    machine store(
+        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+        loaded_project: |project|::Project
+    ) -> bool {
+        let pm: @mutable |project_manager|::ProjectManager =
+            |engine_unprivileged_state|::engine_unprivileged_state_borrow_project_manager_mut(engine_unprivileged_state);
+        |project_manager|::project_manager_set_opened_project(pm, @loaded_project);
+        (true)
+    }
+}
+
+// Appends `path` to the project manifest's sort order if not already present.
+public machine sort_order_append_path(proj: @mutable |project|::Project, path: @[u8]) {
+    let manifest: @mutable |project_manifest|::ProjectManifest =
+        |project|::project_borrow_project_manifest_mut(proj);
+    let existing: @|project_path_list|::ProjectPathList =
+        |project_manifest|::project_manifest_get_project_item_sort_order(manifest);
+    let found: bool = contains_path(existing, path, 0);
+    transition found {
+        true -> {},
+        false -> append_it(manifest, path)
+    }
+
+    machine contains_path(list: @|project_path_list|::ProjectPathList, target: @[u8], idx: u64) -> bool
+        terminates by (idx, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        let count: u64 = |project_path_list|::project_path_list_get_path_count(list);
+        transition idx < count && idx < 64 {
+            true -> check_one(list, target, idx),
+            false -> (false)
+        }
+    }
+
+    machine check_one(list: @|project_path_list|::ProjectPathList, target: @[u8], idx: u64) -> bool
+        requires idx < 64
+        terminates by (idx, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        let cur: @[u8] = |project_path_list|::project_path_list_get_path(list, idx);
+        transition |project_path_utils|::paths_equal(cur, target) {
+            true -> (true),
+            false -> contains_path(list, target, idx + 1)
+        }
+    }
+
+    machine append_it(manifest: @mutable |project_manifest|::ProjectManifest, target: @[u8]) {
+        mutable updated: |project_path_list|::ProjectPathList =
+            |project_path_list|::project_path_list_clone(|project_manifest|::project_manifest_get_project_item_sort_order(manifest));
+        let _ok: bool = |project_path_list|::project_path_list_add_path(@mutable updated, target);
+        |project_manifest|::project_manifest_set_project_item_sort_order(manifest, updated);
+    }
+}
+
+// Removes `path` from the project manifest's sort order.
+public machine sort_order_remove_path(proj: @mutable |project|::Project, target: @[u8]) {
+    let manifest: @mutable |project_manifest|::ProjectManifest =
+        |project|::project_borrow_project_manifest_mut(proj);
+    mutable rebuilt: |project_path_list|::ProjectPathList = |project_path_list|::project_path_list_empty();
+    copy_without(|project_manifest|::project_manifest_get_project_item_sort_order(manifest), target, @mutable rebuilt, 0);
+    |project_manifest|::project_manifest_set_project_item_sort_order(manifest, rebuilt);
+
+    machine copy_without(
+        src: @|project_path_list|::ProjectPathList,
+        target: @[u8],
+        dst: @mutable |project_path_list|::ProjectPathList,
+        idx: u64
+    )
+        terminates by (idx, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        let count: u64 = |project_path_list|::project_path_list_get_path_count(src);
+        transition idx < count && idx < 64 {
+            true -> step(src, target, dst, idx),
+            false -> {}
+        }
+    }
+
+    machine step(
+        src: @|project_path_list|::ProjectPathList,
+        target: @[u8],
+        dst: @mutable |project_path_list|::ProjectPathList,
+        idx: u64
+    )
+        requires idx < 64
+        terminates by (idx, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        let cur: @[u8] = |project_path_list|::project_path_list_get_path(src, idx);
+        keep_if_diff(cur, target, dst);
+        transition { _ -> copy_without(src, target, dst, idx + 1) }
+    }
+
+    machine keep_if_diff(cur: @[u8], target: @[u8], dst: @mutable |project_path_list|::ProjectPathList) {
+        transition |project_path_utils|::paths_equal(cur, target) {
+            true -> {},
+            false -> add_one(cur, dst)
+        }
+    }
+
+    machine add_one(cur: @[u8], dst: @mutable |project_path_list|::ProjectPathList) {
+        let _ok: bool = |project_path_list|::project_path_list_add_path(dst, cur);
+    }
+}
+
+// Replaces `old_path` with `new_path` in the project manifest's sort order.
+public machine sort_order_rename_path(proj: @mutable |project|::Project, old_path: @[u8], new_path: @[u8]) {
+    let manifest: @mutable |project_manifest|::ProjectManifest =
+        |project|::project_borrow_project_manifest_mut(proj);
+    mutable rebuilt: |project_path_list|::ProjectPathList = |project_path_list|::project_path_list_empty();
+    copy_renamed(|project_manifest|::project_manifest_get_project_item_sort_order(manifest), old_path, new_path, @mutable rebuilt, 0);
+    |project_manifest|::project_manifest_set_project_item_sort_order(manifest, rebuilt);
+
+    machine copy_renamed(
+        src: @|project_path_list|::ProjectPathList,
+        old_path: @[u8],
+        new_path: @[u8],
+        dst: @mutable |project_path_list|::ProjectPathList,
+        idx: u64
+    )
+        terminates by (idx, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        let count: u64 = |project_path_list|::project_path_list_get_path_count(src);
+        transition idx < count && idx < 64 {
+            true -> step(src, old_path, new_path, dst, idx),
+            false -> {}
+        }
+    }
+
+    machine step(
+        src: @|project_path_list|::ProjectPathList,
+        old_path: @[u8],
+        new_path: @[u8],
+        dst: @mutable |project_path_list|::ProjectPathList,
+        idx: u64
+    )
+        requires idx < 64
+        terminates by (idx, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        let cur: @[u8] = |project_path_list|::project_path_list_get_path(src, idx);
+        emit_one(cur, old_path, new_path, dst);
+        transition { _ -> copy_renamed(src, old_path, new_path, dst, idx + 1) }
+    }
+
+    machine emit_one(cur: @[u8], old_path: @[u8], new_path: @[u8], dst: @mutable |project_path_list|::ProjectPathList) {
+        transition |project_path_utils|::paths_equal(cur, old_path) {
+            true -> add_one(new_path, dst),
+            false -> add_one(cur, dst)
+        }
+    }
+
+    machine add_one(p: @[u8], dst: @mutable |project_path_list|::ProjectPathList) {
+        let _ok: bool = |project_path_list|::project_path_list_add_path(dst, p);
+    }
+}
