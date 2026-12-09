@@ -1,3 +1,4 @@
+use {omega}/language/core/authority/filesystem_authority.omg;
 use {omega}/language/core/math/nat.omg;
 use {omega}/language/core/numeric/numeric_policy.omg;
 use {squalr_engine_api}/src/commands/pointer_scan/validate/pointer_scan_validate_request.omg;
@@ -13,6 +14,7 @@ use {squalr_engine_api}/src/structures/pointer_scans/pointer_scan_node.omg;
 use {squalr_engine_api}/src/structures/pointer_scans/pointer_scan_node_type.omg;
 use {squalr_engine_api}/src/structures/pointer_scans/pointer_scan_summary.omg;
 use {squalr_engine_api}/src/structures/pointer_scans/pointer_scan_target_descriptor.omg;
+use {squalr_engine_api}/src/structures/processes/opened_process_info.omg;
 use {squalr_engine_api}/src/structures/snapshots/snapshot.omg;
 use {squalr_engine_scanning}/src/pointer_scans/pointer_scan_validator.omg;
 use {squalr_engine_api}/src/structures/scanning/plans/pointer_scan/pointer_scan_parameters.omg;
@@ -22,6 +24,8 @@ use {squalr_engine_scanning}/src/scanners/scan_control.omg;
 use {squalr_engine_api}/src/structures/memory/memory_alignment.omg;
 use {squalr_engine_api}/src/structures/memory/normalized_module.omg;
 use {squalr_engine_session}/src/engine_privileged_state.omg;
+use {squalr_engine_session}/src/os/engine_os_provider.omg;
+use {squalr_engine_session}/src/os/supplied_memory_source.omg;
 use {squalr_engine_session}/src/pointer_scan_results_store.omg;
 use src/command_executors/pointer_scan/pointer_scan_scratch.omg;
 use src/services/pointer_scans/pointer_scan_target_resolution.omg;
@@ -31,28 +35,53 @@ use src/command_executors/scan/snapshot_value_collector.omg;
 // Port of command_executors/pointer_scan/validate/pointer_scan_validate_request_executor.rs.
 // Upstream: gate open process → gate stored results → gate session-id
 // match → modules + regions by the STORED results' address space → build
-// + collect a fresh validation snapshot → resolve the target request →
-// `collect_validated_levels` rebuilds levels against the fresh values into
-// the arenas, `seal_results` assembles them → the guard is overwritten with
-// the validated results → summary + pruned count.
-//
-// Deviations: the results store is one slot, so the pre-validation entry
-// is dropped on commit — upstream replaces `*guard` too (same slot
-// semantics); the error/status text is the upstream message bytes
-// (256-byte bound). Value-target requests resolve Failed — same upstream
-// `Err` → `status_message` path the symbol-registry arm would take.
+// + collect a fresh validation snapshot (via supplied_memory_source when
+// populated, else live `/proc/<pid>/maps` + `/proc/<pid>/mem`) → resolve the
+// target request → `collect_validated_levels` rebuilds levels against the
+// fresh values into the arenas, `seal_results` assembles them → the guard is
+// overwritten with the validated results → summary + pruned count.
 public data PointerScanValidateRequestExecutor {}
 
 public machine pointer_scan_validate_request_executor_execute(
     engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
     pointer_scan_validate_request: @|pointer_scan_validate_request|::PointerScanValidateRequest
 ) -> |pointer_scan_validate_response|::PointerScanValidateResponse
+reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+terminates?
 crashes? Abort
 {
     transition engine_privileged_state.has_opened_process {
         true -> results_gate(engine_privileged_state, pointer_scan_validate_request),
         false -> denied(engine_privileged_state, "No opened process is available for pointer validation."),
         _ -> denied(engine_privileged_state, "No opened process is available for pointer validation.")
+    }
+
+    machine fill_live_regions(
+        builder: @mutable |snapshot_region_builder|::SnapshotRegionBuilder,
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState
+    )
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+    {
+        let proc: |opened_process_info|::OpenedProcessInfo =
+            |engine_privileged_state|::engine_privileged_state_get_opened_process(engine_privileged_state);
+        let providers: @mutable |engine_os_provider|::EngineOsProviders =
+            |engine_privileged_state|::engine_privileged_state_get_os_providers(engine_privileged_state);
+        |snapshot_region_builder|::snapshot_region_builder_fill_from_os_providers(builder, providers, @proc, 1u8);
+    }
+
+    machine collect_live_validation_snapshot(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        validation_snapshot: @mutable |snapshot|::Snapshot
+    )
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    {
+        let proc: |opened_process_info|::OpenedProcessInfo =
+            |engine_privileged_state|::engine_privileged_state_get_opened_process(engine_privileged_state);
+        let providers: @mutable |engine_os_provider|::EngineOsProviders =
+            |engine_privileged_state|::engine_privileged_state_get_os_providers(engine_privileged_state);
+        |snapshot_value_collector|::snapshot_value_collector_collect_live_into_snapshot(
+            providers, @proc, validation_snapshot);
     }
 
     // Upstream's error arm carries `Some(results.summarize())` once results
@@ -70,7 +99,11 @@ crashes? Abort
     machine results_gate(
         engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
         pointer_scan_validate_request: @|pointer_scan_validate_request|::PointerScanValidateRequest
-    ) -> |pointer_scan_validate_response|::PointerScanValidateResponse crashes? Abort {
+    ) -> |pointer_scan_validate_response|::PointerScanValidateResponse
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
         let hoist1: bool = |pointer_scan_results_store|::pointer_scan_results_store_has_results(@engine_privileged_state.pointer_scan_results_store);
         transition hoist1 {
             true -> session(engine_privileged_state, pointer_scan_validate_request),
@@ -82,7 +115,11 @@ crashes? Abort
     machine session(
         engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
         pointer_scan_validate_request: @|pointer_scan_validate_request|::PointerScanValidateRequest
-    ) -> |pointer_scan_validate_response|::PointerScanValidateResponse crashes? Abort {
+    ) -> |pointer_scan_validate_response|::PointerScanValidateResponse
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
         let store_session_id: u64 = |pointer_scan_results_store|::pointer_scan_results_store_get_session_id(@engine_privileged_state.pointer_scan_results_store);
         transition store_session_id == pointer_scan_validate_request.session_id {
             true -> regions(engine_privileged_state, pointer_scan_validate_request),
@@ -92,11 +129,31 @@ crashes? Abort
     }
 
     // Upstream fetches modules + regions by the STORED results' address
-    // space (not the request's) — the supplied adapters cover both.
+    // space (not the request's) — falls back to live OS `/proc/<pid>/maps`
+    // when supplied_memory_source is empty.
     machine regions(
         engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
         pointer_scan_validate_request: @|pointer_scan_validate_request|::PointerScanValidateRequest
-    ) -> |pointer_scan_validate_response|::PointerScanValidateResponse crashes? Abort {
+    ) -> |pointer_scan_validate_response|::PointerScanValidateResponse
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        let supplied_count: u64 = |supplied_memory_source|::supplied_memory_source_get_region_count(
+            |engine_privileged_state|::engine_privileged_state_get_supplied_memory_source(engine_privileged_state));
+        transition supplied_count > 0 {
+            true -> regions_supplied(engine_privileged_state, pointer_scan_validate_request),
+            false -> regions_live(engine_privileged_state, pointer_scan_validate_request)
+        }
+    }
+
+    machine regions_supplied(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        pointer_scan_validate_request: @|pointer_scan_validate_request|::PointerScanValidateRequest
+    ) -> |pointer_scan_validate_response|::PointerScanValidateResponse
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        crashes? Abort
+    {
         mutable builder: |snapshot_region_builder|::SnapshotRegionBuilder = |snapshot_region_builder|::snapshot_region_builder_new();
         |snapshot_region_builder|::snapshot_region_builder_fill_from_supplied_source(
             @mutable builder,
@@ -104,8 +161,26 @@ crashes? Abort
         let hoist2: u64 = |snapshot_region_builder|::snapshot_region_builder_get_region_count(@builder);
         transition hoist2 == 0 {
             true -> denied_with_summary(engine_privileged_state, "No readable memory regions were available for pointer validation."),
-            false -> snapshot(engine_privileged_state, pointer_scan_validate_request, builder),
-            _ -> snapshot(engine_privileged_state, pointer_scan_validate_request, builder)
+            false -> snapshot_supplied(engine_privileged_state, pointer_scan_validate_request, builder),
+            _ -> snapshot_supplied(engine_privileged_state, pointer_scan_validate_request, builder)
+        }
+    }
+
+    machine regions_live(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        pointer_scan_validate_request: @|pointer_scan_validate_request|::PointerScanValidateRequest
+    ) -> |pointer_scan_validate_response|::PointerScanValidateResponse
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        mutable builder: |snapshot_region_builder|::SnapshotRegionBuilder = |snapshot_region_builder|::snapshot_region_builder_new();
+        fill_live_regions(@mutable builder, engine_privileged_state);
+        let hoist2: u64 = |snapshot_region_builder|::snapshot_region_builder_get_region_count(@builder);
+        transition hoist2 == 0 {
+            true -> denied_with_summary(engine_privileged_state, "No readable memory regions were available for pointer validation."),
+            false -> snapshot_live(engine_privileged_state, pointer_scan_validate_request, builder),
+            _ -> snapshot_live(engine_privileged_state, pointer_scan_validate_request, builder)
         }
     }
 
@@ -123,18 +198,30 @@ crashes? Abort
         transition { _ -> (response) }
     }
 
-    machine snapshot(
+    machine snapshot_supplied(
         engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
         pointer_scan_validate_request: @|pointer_scan_validate_request|::PointerScanValidateRequest,
         builder: |snapshot_region_builder|::SnapshotRegionBuilder
     ) -> |pointer_scan_validate_response|::PointerScanValidateResponse crashes? Abort {
         mutable validation_snapshot: |snapshot|::Snapshot = |snapshot|::snapshot_new();
         |snapshot_region_builder|::snapshot_region_builder_fill_snapshot(@builder, @mutable validation_snapshot);
-        // Upstream SnapshotValueCollector::collect_values(process, snapshot,
-        // memory_read, true) over the fresh validation snapshot.
         |snapshot_value_collector|::snapshot_value_collector_collect_into_snapshot(
             @engine_privileged_state.supplied_memory_source,
             @mutable validation_snapshot);
+        transition { _ -> resolve(engine_privileged_state, pointer_scan_validate_request, validation_snapshot) }
+    }
+
+    machine snapshot_live(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        pointer_scan_validate_request: @|pointer_scan_validate_request|::PointerScanValidateRequest,
+        builder: |snapshot_region_builder|::SnapshotRegionBuilder
+    ) -> |pointer_scan_validate_response|::PointerScanValidateResponse
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        crashes? Abort
+    {
+        mutable validation_snapshot: |snapshot|::Snapshot = |snapshot|::snapshot_new();
+        |snapshot_region_builder|::snapshot_region_builder_fill_snapshot(@builder, @mutable validation_snapshot);
+        collect_live_validation_snapshot(engine_privileged_state, @mutable validation_snapshot);
         transition { _ -> resolve(engine_privileged_state, pointer_scan_validate_request, validation_snapshot) }
     }
 
