@@ -6,7 +6,10 @@ use {omega}/language/core/process/process_exit.omg;
 use {squalr_engine_api}/src/commands/command_line/command_line_command.omg;
 use {squalr_engine_api}/src/commands/command_line/command_line_parser.omg;
 use {squalr_engine_api}/src/commands/privileged_command.omg;
+use {squalr_engine_api}/src/commands/privileged_command_response.omg;
 use {squalr_engine_api}/src/commands/scan_results/list/scan_results_list_response.omg;
+use {squalr_engine_api}/src/commands/scan_results/scan_results_response.omg;
+use {squalr_engine_api}/src/engine/privileged_response_mailbox.omg;
 use {squalr_engine_api}/src/structures/scan_results/scan_result.omg;
 use {squalr_engine}/src/squalr_engine.omg;
 use {system}/console.omg;
@@ -14,15 +17,15 @@ use {omega}/language/core/concurrency/wait_wake.omg;
 use src/command_framer.omg;
 use src/response_handlers/mod.omg;
 
-// Port of cli.rs `Cli::run_loop` for the headless leg: read stdin lines,
-// `exit`/`close`/`quit` (case-insensitive) breaks, each line parses to a
-// privileged command and dispatches through the engine. Scan responses
-// print nothing — upstream's empty scan handlers — and `scan-results list`
-// prints one `0x<address> = <current>` line per result.
+// Port of cli.rs `Cli::run_loop` and `Cli::run_one_shot`: read stdin lines (or
+// one-shot command text), `exit`/`close`/`quit` (case-insensitive) breaks,
+// each line parses to a command, dispatches through the engine invocation
+// pipeline, and formats every response family via `response_handlers`.
 public data Cli {
     engine: |squalr_engine|::SqualrEngine;
     line_buffer: [u8; 512];
     last_list: |scan_results_list_response|::ScanResultsListResponse;
+    response_mailbox: |privileged_response_mailbox|::PrivilegedResponseMailbox;
     framer: |command_framer|::CommandFramer;
 }
 
@@ -30,6 +33,7 @@ public machine cli_init(this: @mutable Cli) {
     // Upstream cli runs `EngineMode::Standalone` — the unprivileged state
     // owns the invocation-id allocator and the dispatch pipeline rides it.
     |squalr_engine|::squalr_engine_init_standalone(@mutable this.engine);
+    this.response_mailbox = |privileged_response_mailbox|::privileged_response_mailbox_default();
     this.framer = |command_framer|::command_framer_new();
 }
 
@@ -480,13 +484,17 @@ crashes? Trap
     }
 
     machine send(this: @mutable Cli, command: |privileged_command|::PrivilegedCommand, end_after: bool) -> bool terminates? crashes? Abort crashes? Trap {
-        let list: |scan_results_list_response|::ScanResultsListResponse = |squalr_engine|::squalr_engine_dispatch_invocation_list(@mutable this.engine, command);
-        transition { _ -> storing(this, list, end_after) }
+        |squalr_engine|::squalr_engine_dispatch_invocation_into(@mutable this.engine, command, @mutable this.response_mailbox);
+        let is_list: bool = cli_extract_list_from_mailbox(@this.response_mailbox, @mutable this.last_list);
+        transition is_list {
+            true -> print_head(this, end_after),
+            false -> emit_other(this, end_after)
+        }
     }
 
-    machine storing(this: @mutable Cli, list: |scan_results_list_response|::ScanResultsListResponse, end_after: bool) -> bool crashes? Abort crashes? Trap {
-        |scan_results_list_response|::scan_results_list_response_clone_from(@mutable this.last_list, @list);
-        transition { _ -> print_head(this, end_after) }
+    machine emit_other(this: @mutable Cli, end_after: bool) -> bool crashes? Abort crashes? Trap {
+        cli_print_mailbox_response(@this.response_mailbox);
+        transition { _ -> done(this, end_after) }
     }
 
     machine print_head(this: @mutable Cli, end_after: bool) -> bool crashes? Abort crashes? Trap {
@@ -523,10 +531,96 @@ crashes? Trap
     machine done(this: @mutable Cli, end_after: bool) -> bool {
         transition { _ -> (end_after) }
     }
-
 }
 
-// Dispatch the parsed line's command inside one machine boundary: machine-top
-// `let` is the only place a call-produced `&[u8]` view can live (states jail
-// affine view locals and edges refuse slice-producing args).
+machine cli_extract_list_from_mailbox(
+    mailbox: @|privileged_response_mailbox|::PrivilegedResponseMailbox,
+    out_list: @mutable |scan_results_list_response|::ScanResultsListResponse
+) -> bool {
+    transition mailbox {
+        |privileged_response_mailbox|::PrivilegedResponseMailbox::Delivered { response } -> check_resp(response, out_list),
+        _ -> (false)
+    }
+
+    machine check_resp(
+        response: @|privileged_command_response|::PrivilegedCommandResponse,
+        out_list: @mutable |scan_results_list_response|::ScanResultsListResponse
+    ) -> bool {
+        transition response {
+            |privileged_command_response|::PrivilegedCommandResponse::ScanResults { response as sr_resp } -> check_sr(sr_resp, out_list),
+            _ -> (false)
+        }
+    }
+
+    machine check_sr(
+        sr_resp: @|scan_results_response|::ScanResultsResponse,
+        out_list: @mutable |scan_results_list_response|::ScanResultsListResponse
+    ) -> bool {
+        transition sr_resp {
+            |scan_results_response|::ScanResultsResponse::List { response as list_resp } -> copy_list(list_resp, out_list),
+            _ -> (false)
+        }
+    }
+
+    machine copy_list(
+        list_resp: @|scan_results_list_response|::ScanResultsListResponse,
+        out_list: @mutable |scan_results_list_response|::ScanResultsListResponse
+    ) -> bool {
+        |scan_results_list_response|::scan_results_list_response_clone_from(out_list, list_resp);
+        (true)
+    }
+}
+
+machine cli_print_mailbox_response(
+    mailbox: @|privileged_response_mailbox|::PrivilegedResponseMailbox
+)
+reaches |process_authority|::StandardOutput
+{
+    transition mailbox {
+        |privileged_response_mailbox|::PrivilegedResponseMailbox::Delivered { response } ->
+            |mod|::handle_privileged_engine_response(response),
+        _ -> {}
+    }
+}
+
+// Port of `Cli::run_one_shot`: executes a single command text and returns.
+public machine cli_run_one_shot(this: @mutable Cli, command_text: @[u8])
+reaches |process_authority|::StandardOutput
+reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+reaches |wait_wake|::WaitWake
+terminates?
+crashes? Abort
+crashes? Trap
+{
+    transition { _ -> copy_line(this, command_text, 0) }
+
+    machine copy_line(this: @mutable Cli, text: @[u8], pos: u64)
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        transition pos < text.length && pos < 512 {
+            true -> store(this, text, pos),
+            false -> dispatch_line(this, pos)
+        }
+    }
+
+    machine store(this: @mutable Cli, text: @[u8], pos: u64)
+        requires pos < text.length && pos < 512
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        this.line_buffer[pos] = text[pos];
+        transition { _ -> copy_line(this, text, pos + 1) }
+    }
+
+    machine dispatch_line(this: @mutable Cli, count: u64)
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        let _done: bool = cli_parse_line(this, count, true);
+    }
+}
 
