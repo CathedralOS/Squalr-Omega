@@ -1,0 +1,405 @@
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/numeric/numeric_policy.omg;
+use {squalr_engine_api}/src/structures/data_types/data_type_ref.omg;
+use {squalr_engine_api}/src/structures/scanning/filters/snapshot_region_filter.omg;
+use {squalr_engine_api}/src/structures/scanning/filters/snapshot_region_filter_collection.omg;
+use {squalr_engine_api}/src/structures/scanning/plans/element_scan/snapshot_filter_element_scan_plan.omg;
+use {squalr_engine_api}/src/structures/scanning/plans/plan_types/planned_scan_type.omg;
+use {squalr_engine_api}/src/structures/scanning/plans/plan_types/planned_scan_type_vector.omg;
+use {squalr_engine_api}/src/structures/scanning/plans/plan_types/planned_scan_vectorization_size.omg;
+use src/scanners/structures/snapshot_region_filter_run_length_encoder.omg;
+use src/scanners/vector/scanner_vector_aligned.omg;
+
+// Partition-owned raw-byte hardware-SIMD region scanner and strip planner.
+// Splits raw memory spans onto 32-byte SIMD + alignment boundaries so each
+// partition owns its own SnapshotRegionFilterCollection, executes real 128/256-bit
+// hardware SIMD via `vector_element_scan_bytes_next`, and merges adjacent
+// boundary-spanning runs back in order to produce identical filter spans to a
+// single-threaded scan.
+
+public data ScanStripDescriptor [copy] {
+    strip_index: u64;
+    byte_offset: u64;
+    byte_length: u64;
+    base_address: u64;
+}
+
+public data ScanStripPlan [copy] {
+    strips: [ScanStripDescriptor; 64];
+    strip_count: u64;
+}
+
+public machine scan_strip_descriptor_empty() -> ScanStripDescriptor {
+    ScanStripDescriptor {
+        strip_index: 0,
+        byte_offset: 0,
+        byte_length: 0,
+        base_address: 0,
+    }
+}
+
+public machine scan_strip_plan_empty() -> ScanStripPlan {
+    ScanStripPlan {
+        strip_count: 0,
+        ..
+    }
+}
+
+machine sat_add_u64(a: u64, b: u64) -> u64 {
+    ((a as u64 + |numeric_policy|::Saturating) + (b as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating
+}
+
+machine round_up_granule(value: u64, granule: u64) -> u64
+    requires granule > 0
+{
+    let rem: u64 = value % granule;
+    transition rem == 0 {
+        true -> (value),
+        false -> sat_add_u64(value, granule - rem)
+    }
+}
+
+// Partitions `[base_address, base_address + total_bytes)` into at most 64
+// contiguous strips whose cut points lie on `max(alignment_bytes, 32)` byte
+// boundaries so every strip aligns with 256-bit SIMD lanes and element stride.
+public machine compute_scan_strips(
+    base_address: u64,
+    total_bytes: u64,
+    alignment_bytes: u64,
+    requested_workers: u64
+) -> ScanStripPlan {
+    transition total_bytes == 0 {
+        true -> (scan_strip_plan_empty()),
+        false -> build_plan(base_address, total_bytes, alignment_bytes, requested_workers)
+    }
+
+    machine clamp_workers(n: u64) -> u64
+        ensures result >= 1 && result <= 64
+    {
+        transition n == 0 {
+            true -> (1),
+            false -> cap(n)
+        }
+        machine cap(n: u64) -> u64
+            requires n >= 1
+            ensures result >= 1 && result <= 64
+        {
+            transition n <= 64 { true -> (n), false -> (64) }
+        }
+    }
+
+    machine pick_granule(alignment_bytes: u64) -> u64
+        ensures result >= 32
+    {
+        transition alignment_bytes > 32 {
+            true -> (alignment_bytes),
+            false -> (32)
+        }
+    }
+
+    machine build_plan(
+        base_address: u64,
+        total_bytes: u64,
+        alignment_bytes: u64,
+        requested_workers: u64
+    ) -> ScanStripPlan
+        requires total_bytes > 0
+    {
+        let workers: u64 = clamp_workers(requested_workers);
+        let granule: u64 = pick_granule(alignment_bytes);
+        let raw_chunk: u64 = sat_add_u64(total_bytes / workers, 1);
+        let strip_stride: u64 = round_up_granule(raw_chunk, granule);
+        mutable plan: ScanStripPlan = scan_strip_plan_empty();
+        transition strip_stride > 0 {
+            true -> run_fill(@mutable plan, base_address, total_bytes, strip_stride, workers),
+            false -> run_fill(@mutable plan, base_address, total_bytes, granule, workers)
+        }
+
+        machine run_fill(
+            plan: @mutable ScanStripPlan,
+            base_address: u64,
+            total_bytes: u64,
+            stride: u64,
+            workers: u64
+        ) -> ScanStripPlan
+            requires total_bytes > 0 && workers >= 1 && workers <= 64 && stride > 0
+        {
+            fill_strips(plan, base_address, total_bytes, stride, 0, 0, workers);
+            plan
+        }
+    }
+
+    machine fill_strips(
+        plan: @mutable ScanStripPlan,
+        base_address: u64,
+        total_bytes: u64,
+        strip_stride: u64,
+        offset: u64,
+        idx: u64,
+        workers: u64
+    )
+        requires offset <= total_bytes && idx <= workers && workers <= 64 && strip_stride > 0
+        terminates by (idx, workers) -> |nat|::Nat::BoundedDistance
+    {
+        transition idx < workers && offset < total_bytes {
+            true -> step(plan, base_address, total_bytes, strip_stride, offset, idx, workers),
+            false -> finish(plan, idx)
+        }
+
+        machine step(
+            plan: @mutable ScanStripPlan,
+            base_address: u64,
+            total_bytes: u64,
+            strip_stride: u64,
+            offset: u64,
+            idx: u64,
+            workers: u64
+        )
+            requires offset < total_bytes && idx < workers && workers <= 64 && strip_stride > 0
+            terminates by (idx, workers) -> |nat|::Nat::BoundedDistance
+        {
+            let rem: u64 = total_bytes - offset;
+            let len: u64 = pick_len(rem, strip_stride, idx + 1 == workers);
+            plan.strips[idx] = ScanStripDescriptor {
+                strip_index: idx,
+                byte_offset: offset,
+                byte_length: len,
+                base_address: sat_add_u64(base_address, offset),
+            };
+            transition { _ -> fill_strips(plan, base_address, total_bytes, strip_stride, offset + len, idx + 1, workers) }
+        }
+
+        machine pick_len(rem: u64, stride: u64, is_last: bool) -> u64
+            requires rem > 0 && stride > 0
+            ensures result > 0 && result <= rem
+        {
+            transition is_last || rem <= stride {
+                true -> (rem),
+                false -> (stride)
+            }
+        }
+
+        machine finish(plan: @mutable ScanStripPlan, count: u64) {
+            plan.strip_count = count;
+        }
+    }
+}
+
+// Drains `vector_element_scan_bytes_next` (hardware 128-bit and 256-bit integer
+// & IEEE float SIMD) until `Empty`, appending all emitted match runs into `collected`.
+public machine drain_vector_bytes_into(
+    scan: @mutable |scanner_vector_aligned|::VectorElementScan,
+    current_bytes: @[u8],
+    previous_bytes: @[u8],
+    collected: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection
+) {
+    let budget: u64 = sat_add_u64(current_bytes.length, 1);
+    pump(scan, current_bytes, previous_bytes, collected, 0, budget)
+
+    machine pump(
+        scan: @mutable |scanner_vector_aligned|::VectorElementScan,
+        current_bytes: @[u8],
+        previous_bytes: @[u8],
+        collected: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        step: u64,
+        budget: u64
+    )
+        requires step <= budget
+        terminates by (step, budget) -> |nat|::Nat::BoundedDistance
+    {
+        transition step < budget {
+            true -> pull(scan, current_bytes, previous_bytes, collected, step, budget),
+            false -> done()
+        }
+    }
+
+    machine pull(
+        scan: @mutable |scanner_vector_aligned|::VectorElementScan,
+        current_bytes: @[u8],
+        previous_bytes: @[u8],
+        collected: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        step: u64,
+        budget: u64
+    )
+        requires step < budget
+        terminates by (step, budget) -> |nat|::Nat::BoundedDistance
+    {
+        let emitted: |snapshot_region_filter_run_length_encoder|::EmittedRegion =
+            |scanner_vector_aligned|::vector_element_scan_bytes_next(scan, current_bytes, previous_bytes);
+        transition { _ -> handle_emitted(scan, current_bytes, previous_bytes, collected, emitted, step, budget) }
+    }
+
+    machine handle_emitted(
+        scan: @mutable |scanner_vector_aligned|::VectorElementScan,
+        current_bytes: @[u8],
+        previous_bytes: @[u8],
+        collected: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        emitted: |snapshot_region_filter_run_length_encoder|::EmittedRegion,
+        step: u64,
+        budget: u64
+    )
+        requires step < budget
+        terminates by (step, budget) -> |nat|::Nat::BoundedDistance
+    {
+        transition emitted {
+            |snapshot_region_filter_run_length_encoder|::EmittedRegion::Region { region } -> push_one(
+                scan, current_bytes, previous_bytes, collected, region, step, budget),
+            |snapshot_region_filter_run_length_encoder|::EmittedRegion::Empty -> done()
+        }
+    }
+
+    machine push_one(
+        scan: @mutable |scanner_vector_aligned|::VectorElementScan,
+        current_bytes: @[u8],
+        previous_bytes: @[u8],
+        collected: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        region: |snapshot_region_filter|::SnapshotRegionFilter,
+        step: u64,
+        budget: u64
+    )
+        requires step < budget
+        terminates by (step, budget) -> |nat|::Nat::BoundedDistance
+    {
+        let pushed: bool = |snapshot_region_filter_collection|::snapshot_region_filter_collection_push_filter(collected, @region);
+        transition pushed {
+            true -> pump(scan, current_bytes, previous_bytes, collected, step + 1, budget),
+            false -> done()
+        }
+    }
+
+    machine done() {}
+}
+
+// Merges a partition-owned filter collection into `dst` in address order, coalescing
+// contiguous match runs that straddle a strip boundary (`prev.end == next.base`).
+public machine merge_strip_collection_into(
+    dst: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+    src: @|snapshot_region_filter_collection|::SnapshotRegionFilterCollection
+) -> u64 {
+    let count: u64 = |snapshot_region_filter_collection|::snapshot_region_filter_collection_get_filter_count(src);
+    merge_loop(dst, src, 0, count, 0)
+
+    machine merge_loop(
+        dst: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        src: @|snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        i: u64,
+        count: u64,
+        merged: u64
+    ) -> u64
+        requires i <= count
+        terminates by (i, count) -> |nat|::Nat::BoundedDistance
+    {
+        transition i < count {
+            true -> step(dst, src, i, count, merged),
+            false -> (merged)
+        }
+    }
+
+    machine step(
+        dst: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        src: @|snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        i: u64,
+        count: u64,
+        merged: u64
+    ) -> u64
+        requires i < count
+        terminates by (i, count) -> |nat|::Nat::BoundedDistance
+    {
+        let incoming: |snapshot_region_filter|::SnapshotRegionFilter =
+            |snapshot_region_filter_collection|::snapshot_region_filter_collection_get_filter(src, i);
+        let did_merge: bool = append_or_coalesce(dst, @incoming);
+        transition did_merge {
+            true -> merge_loop(dst, src, i + 1, count, sat_add_u64(merged, 1)),
+            false -> (merged)
+        }
+    }
+
+    machine append_or_coalesce(
+        dst: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        incoming: @|snapshot_region_filter|::SnapshotRegionFilter
+    ) -> bool {
+        let dst_count: u64 = |snapshot_region_filter_collection|::snapshot_region_filter_collection_get_filter_count(dst);
+        transition dst_count > 0 {
+            true -> check_coalesce(dst, dst_count - 1, incoming),
+            false -> |snapshot_region_filter_collection|::snapshot_region_filter_collection_push_filter(dst, incoming)
+        }
+    }
+
+    machine check_coalesce(
+        dst: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        last_idx: u64,
+        incoming: @|snapshot_region_filter|::SnapshotRegionFilter
+    ) -> bool {
+        let last: |snapshot_region_filter|::SnapshotRegionFilter =
+            |snapshot_region_filter_collection|::snapshot_region_filter_collection_get_filter(dst, last_idx);
+        let last_end: u64 = |snapshot_region_filter|::snapshot_region_filter_get_end_address(@last);
+        let next_base: u64 = |snapshot_region_filter|::snapshot_region_filter_get_base_address(incoming);
+        transition last_end == next_base {
+            true -> coalesce(dst, last_idx, @last, incoming),
+            false -> |snapshot_region_filter_collection|::snapshot_region_filter_collection_push_filter(dst, incoming)
+        }
+    }
+
+    machine coalesce(
+        dst: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        last_idx: u64,
+        last: @|snapshot_region_filter|::SnapshotRegionFilter,
+        incoming: @|snapshot_region_filter|::SnapshotRegionFilter
+    ) -> bool {
+        let combined_size: u64 = sat_add_u64(
+            |snapshot_region_filter|::snapshot_region_filter_get_region_size(last),
+            |snapshot_region_filter|::snapshot_region_filter_get_region_size(incoming)
+        );
+        let combined: |snapshot_region_filter|::SnapshotRegionFilter = |snapshot_region_filter|::snapshot_region_filter_new(
+            |snapshot_region_filter|::snapshot_region_filter_get_base_address(last),
+            combined_size
+        );
+        |snapshot_region_filter_collection|::snapshot_region_filter_collection_set_filter(dst, last_idx, @combined);
+        true
+    }
+}
+
+// Runs a hardware-SIMD vector scan directly over raw byte slices (`current_bytes`,
+// `previous_bytes`) for a single filter span.
+public machine scan_raw_bytes_single(
+    snapshot_region_filter: @|snapshot_region_filter|::SnapshotRegionFilter,
+    current_bytes: @[u8],
+    previous_bytes: @[u8],
+    plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+    data_type_ref: @|data_type_ref|::DataTypeRef
+) -> |snapshot_region_filter_collection|::SnapshotRegionFilterCollection
+crashes? Abort
+{
+    mutable collected: |snapshot_region_filter_collection|::SnapshotRegionFilterCollection =
+        |snapshot_region_filter_collection|::snapshot_region_filter_collection_empty(
+            |data_type_ref|::data_type_ref_clone(data_type_ref),
+            |snapshot_filter_element_scan_plan|::snapshot_filter_element_scan_plan_get_memory_alignment(plan),
+            |snapshot_filter_element_scan_plan|::snapshot_filter_element_scan_plan_get_unit_size_in_bytes(plan)
+        );
+    let planned: |planned_scan_type|::PlannedScanType =
+        |snapshot_filter_element_scan_plan|::snapshot_filter_element_scan_plan_get_planned_scan_type(plan);
+    transition planned {
+        |planned_scan_type|::PlannedScanType::Vector { scan_type, vectorization_size } -> run_vec(
+            scan_type, vectorization_size, snapshot_region_filter, current_bytes, previous_bytes, plan, collected),
+        _ -> (collected)
+    }
+
+    machine run_vec(
+        scan_type: |planned_scan_type_vector|::PlannedScanTypeVector,
+        vectorization_size: |planned_scan_vectorization_size|::PlannedScanVectorizationSize,
+        snapshot_region_filter: @|snapshot_region_filter|::SnapshotRegionFilter,
+        current_bytes: @[u8],
+        previous_bytes: @[u8],
+        plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+        collected: |snapshot_region_filter_collection|::SnapshotRegionFilterCollection
+    ) -> |snapshot_region_filter_collection|::SnapshotRegionFilterCollection
+        crashes? Abort
+    {
+        mutable out: |snapshot_region_filter_collection|::SnapshotRegionFilterCollection = collected;
+        mutable scan: |scanner_vector_aligned|::VectorElementScan = |scanner_vector_aligned|::vector_element_scan_new(
+            snapshot_region_filter, plan, scan_type, vectorization_size
+        );
+        drain_vector_bytes_into(@mutable scan, current_bytes, previous_bytes, @mutable out);
+        out
+    }
+}
