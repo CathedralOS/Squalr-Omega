@@ -19,6 +19,8 @@ use {squalr_engine_scanning}/src/pointer_scans/pointer_scan_executor_task.omg;
 use {squalr_engine_scanning}/src/pointer_scans/pointer_scan_results_builder.omg;
 use {squalr_engine_scanning}/src/pointer_scans/structures/pointer_scan_collected_level.omg;
 use {squalr_engine_session}/src/engine_privileged_state.omg;
+use {squalr_engine_session}/src/os/engine_os_provider.omg;
+use {squalr_engine_session}/src/os/supplied_memory_source.omg;
 use {squalr_engine_api}/src/structures/memory/memory_alignment.omg;
 use {squalr_engine_api}/src/structures/memory/normalized_module.omg;
 use src/command_executors/pointer_scan/pointer_scan_scratch.omg;
@@ -29,14 +31,11 @@ use {squalr_engine_session}/src/pointer_scan_results_store.omg;
 
 // Port of command_executors/pointer_scan/start/pointer_scan_start_request_executor.rs
 // — the orchestrator entry: open-process gate → resolve address space +
-// pointer size → build the scan snapshot from the memory-query regions →
-// collect snapshot values → resolve the target request into concrete
+// pointer size → build the scan snapshot from supplied or live OS memory-query
+// regions → collect snapshot values → resolve the target request into concrete
 // target addresses → run PointerScanExecutor::collect_scan_levels (dispatcher
 // → collectors → level pull into the arenas) and seal the arenas with
 // PointerScanResultsBuilder::seal_results → store the results on state.
-// `upstream's Sync wrapper + `track_performance_entry` folds to straight
-// calls; the memory-query provider reads come from `supplied_memory_source`
-// (the port's sanctioned target adapter) and `supplied_modules`.
 //
 // Value-target requests resolve to upstream's `Err` surface (see
 // pointer_scan_target_resolution).
@@ -47,6 +46,7 @@ public machine pointer_scan_start_request_executor_execute(
     pointer_scan_start_request: @|pointer_scan_start_request|::PointerScanStartRequest
 ) -> |pointer_scan_start_response|::PointerScanStartResponse
 reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+terminates?
 crashes? Abort
 {
     // Upstream `let Some(process_info) = get_opened_process() else return default`.
@@ -55,11 +55,26 @@ crashes? Abort
         _ -> (|pointer_scan_start_response|::pointer_scan_start_response_default())
     }
 
+    machine fill_live_regions(
+        builder: @mutable |snapshot_region_builder|::SnapshotRegionBuilder,
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState
+    )
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+    {
+        let proc: |opened_process_info|::OpenedProcessInfo =
+            |engine_privileged_state|::engine_privileged_state_get_opened_process(engine_privileged_state);
+        let providers: @mutable |engine_os_provider|::EngineOsProviders =
+            |engine_privileged_state|::engine_privileged_state_get_os_providers(engine_privileged_state);
+        |snapshot_region_builder|::snapshot_region_builder_fill_from_os_providers(builder, providers, @proc, 1u8);
+    }
+
     machine opened(
         engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
         pointer_scan_start_request: @|pointer_scan_start_request|::PointerScanStartRequest
     ) -> |pointer_scan_start_response|::PointerScanStartResponse
         reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
         crashes? Abort
     {
         let process_info: |opened_process_info|::OpenedProcessInfo = |engine_privileged_state|::engine_privileged_state_get_opened_process(engine_privileged_state);
@@ -76,8 +91,26 @@ crashes? Abort
     }
 
     // Upstream `get_memory_page_bounds(process)` merged into snapshot
-    // regions; an empty region list returns the default response.
+    // regions; falls back to live OS `/proc/<pid>/maps` when supplied source is empty.
     machine regions(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        pointer_scan_start_request: @|pointer_scan_start_request|::PointerScanStartRequest,
+        effective_address_space: |pointer_scan_address_space|::PointerScanAddressSpace,
+        effective_pointer_size: |pointer_scan_pointer_size|::PointerScanPointerSize
+    ) -> |pointer_scan_start_response|::PointerScanStartResponse
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        let supplied_count: u64 = |supplied_memory_source|::supplied_memory_source_get_region_count(
+            |engine_privileged_state|::engine_privileged_state_get_supplied_memory_source(engine_privileged_state));
+        transition supplied_count > 0 {
+            true -> regions_supplied(engine_privileged_state, pointer_scan_start_request, effective_address_space, effective_pointer_size),
+            false -> regions_live(engine_privileged_state, pointer_scan_start_request, effective_address_space, effective_pointer_size)
+        }
+    }
+
+    machine regions_supplied(
         engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
         pointer_scan_start_request: @|pointer_scan_start_request|::PointerScanStartRequest,
         effective_address_space: |pointer_scan_address_space|::PointerScanAddressSpace,
@@ -90,6 +123,26 @@ crashes? Abort
         |snapshot_region_builder|::snapshot_region_builder_fill_from_supplied_source(
             @mutable builder,
             |engine_privileged_state|::engine_privileged_state_get_supplied_memory_source(engine_privileged_state));
+        let hoist1: u64 = |snapshot_region_builder|::snapshot_region_builder_get_region_count(@builder);
+        transition hoist1 == 0 {
+            true -> arm_result_90_0(builder),
+            false -> snapshot(engine_privileged_state, pointer_scan_start_request, effective_address_space, effective_pointer_size, builder),
+            _ -> snapshot(engine_privileged_state, pointer_scan_start_request, effective_address_space, effective_pointer_size, builder)
+        }
+    }
+
+    machine regions_live(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        pointer_scan_start_request: @|pointer_scan_start_request|::PointerScanStartRequest,
+        effective_address_space: |pointer_scan_address_space|::PointerScanAddressSpace,
+        effective_pointer_size: |pointer_scan_pointer_size|::PointerScanPointerSize
+    ) -> |pointer_scan_start_response|::PointerScanStartResponse
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        mutable builder: |snapshot_region_builder|::SnapshotRegionBuilder = |snapshot_region_builder|::snapshot_region_builder_new();
+        fill_live_regions(@mutable builder, engine_privileged_state);
         let hoist1: u64 = |snapshot_region_builder|::snapshot_region_builder_get_region_count(@builder);
         transition hoist1 == 0 {
             true -> arm_result_90_0(builder),
