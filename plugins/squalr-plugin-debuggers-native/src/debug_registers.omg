@@ -1,0 +1,336 @@
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/numeric/numeric_policy.omg;
+use {squalr_engine_api}/src/structures/debugger/debugger_breakpoint_kind.omg;
+use {squalr_engine_api}/src/structures/debugger/debugger_data_breakpoint_access.omg;
+use {squalr_engine_api}/src/structures/debugger/debugger_register_snapshot.omg;
+use {squalr_engine_api}/src/structures/debugger/debugger_register_value.omg;
+
+// Port of the Linux/x86_64/ARM64 hardware debug-register, ptrace ABI, and
+// user_regs_struct codecs from plugins/squalr-plugin-debuggers-native/src/backend/linux_backend.rs.
+
+public machine ptrace_peekuser_request() -> u64 { 3 }
+public machine ptrace_pokeuser_request() -> u64 { 6 }
+public machine ptrace_cont_request() -> u64 { 7 }
+public machine ptrace_getregs_request() -> u64 { 12 }
+public machine ptrace_setregs_request() -> u64 { 13 }
+public machine ptrace_detach_request() -> u64 { 17 }
+public machine ptrace_seize_request() -> u64 { 0x4206 }
+public machine ptrace_interrupt_request() -> u64 { 0x4207 }
+public machine ptrace_o_traceclone() -> u64 { 0x0008 }
+public machine linux_sigtrap() -> u64 { 5 }
+public machine watchpoint_slot_count() -> u64 { 4 }
+
+public machine x86_64_debug_register_base_offset() -> u64 { 848 }
+public machine x86_64_debug_register_size() -> u64 { 8 }
+public machine x86_64_dr6_offset() -> u64 { 896 }
+public machine x86_64_dr7_offset() -> u64 { 904 }
+
+public machine arm64_watch_granule_size() -> u64 { 8 }
+public machine nt_prstatus() -> u64 { 1 }
+public machine nt_arm_hw_break() -> u64 { 0x402 }
+public machine nt_arm_hw_watch() -> u64 { 0x403 }
+
+public data X86WatchpointSlot [copy] {
+    active: bool;
+    address: u64;
+    rw_bits: u64;
+    len_bits: u64;
+}
+
+public data X86DebugRegisterState [copy] {
+    slots: [X86WatchpointSlot; 4];
+    dr7: u64;
+}
+
+public data Arm64WatchpointEncoding [copy] {
+    ok: bool;
+    aligned_address: u64;
+    control_register: u32;
+}
+
+public data X86UserRegsStruct [copy] {
+    // Exact Linux x86_64 struct user_regs_struct layout (27 u64 slots).
+    regs: [u64; 27];
+}
+
+public machine x86_watchpoint_slot_empty() -> X86WatchpointSlot {
+    X86WatchpointSlot { active: false, address: 0, rw_bits: 0, len_bits: 0 }
+}
+
+public machine x86_debug_register_state_empty() -> X86DebugRegisterState {
+    let e: X86WatchpointSlot = x86_watchpoint_slot_empty();
+    X86DebugRegisterState {
+        slots: [e, e, e, e],
+        dr7: 0,
+    }
+}
+
+public machine x86_user_regs_empty() -> X86UserRegsStruct {
+    X86UserRegsStruct { .. }
+}
+
+// x86 DR7 R/W condition bits:
+// 0b00 = execute, 0b01 = write only, 0b11 = read/write.
+public machine x86_dr7_rw_bits(kind: |debugger_breakpoint_kind|::DebuggerBreakpointKind) -> u64 {
+    transition kind {
+        |debugger_breakpoint_kind|::DebuggerBreakpointKind::HardwareExecute -> (0),
+        |debugger_breakpoint_kind|::DebuggerBreakpointKind::HardwareData { access, size_in_bytes } -> rw_for_access(access),
+        |debugger_breakpoint_kind|::DebuggerBreakpointKind::Software -> (0)
+    }
+
+    machine rw_for_access(access: |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess) -> u64 {
+        transition access {
+            |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess::Write -> (1),
+            |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess::Read -> (3),
+            |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess::ReadWrite -> (3)
+        }
+    }
+}
+
+// x86 DR7 LEN bits:
+// 0b00 = 1 byte, 0b01 = 2 bytes, 0b10 = 8 bytes (x86_64), 0b11 = 4 bytes.
+public machine x86_dr7_len_bits(size_in_bytes: u64) -> u64 {
+    transition size_in_bytes {
+        1 -> (0),
+        2 -> (1),
+        4 -> (3),
+        8 -> (2),
+        _ -> (0)
+    }
+}
+
+machine pow2_u64(shift: u64) -> u64
+    requires shift < 64
+{
+    step(1u64, 0, shift)
+
+    machine step(acc: u64, i: u64, shift: u64) -> u64
+        requires i <= shift && shift < 64
+        terminates by (i, shift) -> |nat|::Nat::BoundedDistance
+    {
+        transition i < shift {
+            true -> next(acc, i, shift),
+            false -> (acc)
+        }
+        machine next(acc: u64, i: u64, shift: u64) -> u64
+            requires i < shift && shift < 64
+            terminates by (i, shift) -> |nat|::Nat::BoundedDistance
+        {
+            transition acc <= 9223372036854775807u64 {
+                true -> step(acc * 2u64, i + 1, shift),
+                false -> (acc)
+            }
+        }
+    }
+}
+
+public machine encode_x86_dr7(state: @X86DebugRegisterState) -> u64 {
+    let s0: u64 = slot_bits(state.slots[0], 0);
+    let s1: u64 = slot_bits(state.slots[1], 1);
+    let s2: u64 = slot_bits(state.slots[2], 2);
+    let s3: u64 = slot_bits(state.slots[3], 3);
+    s0 | s1 | s2 | s3
+
+    machine slot_bits(slot: X86WatchpointSlot, idx: u64) -> u64
+        requires idx < 4
+    {
+        transition slot.active {
+            true -> build_bits(slot, idx),
+            false -> (0)
+        }
+    }
+
+    machine build_bits(slot: X86WatchpointSlot, idx: u64) -> u64
+        requires idx < 4
+    {
+        let local_en: u64 = pow2_u64(idx * 2);
+        let cond_shift: u64 = 16 + (idx * 4);
+        let len_shift: u64 = 18 + (idx * 4);
+        let rw_part: u64 = (((slot.rw_bits & 3) as u64 + |numeric_policy|::Wrapping) * (pow2_u64(cond_shift) as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
+        let len_part: u64 = (((slot.len_bits & 3) as u64 + |numeric_policy|::Wrapping) * (pow2_u64(len_shift) as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
+        local_en | rw_part | len_part
+    }
+}
+
+public machine decode_x86_dr6_hit_slot(dr6: u64) -> i8 {
+    transition (dr6 & 1) != 0 { true -> 0, false -> c1(dr6) }
+    machine c1(dr6: u64) -> i8 { transition (dr6 & 2) != 0 { true -> 1, false -> c2(dr6) } }
+    machine c2(dr6: u64) -> i8 { transition (dr6 & 4) != 0 { true -> 2, false -> c3(dr6) } }
+    machine c3(dr6: u64) -> i8 { transition (dr6 & 8) != 0 { true -> 3, false -> (-1) } }
+}
+
+// Encodes ARM64 DBGWCR_EL1 (enable=1, PAC=EL0(0b10), LSC=load/store, BAS=byte mask).
+public machine encode_arm64_watchpoint(
+    address: u64,
+    access: |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+    size_in_bytes: u64
+) -> Arm64WatchpointEncoding {
+    transition size_in_bytes >= 1 && size_in_bytes <= 8 {
+        true -> compute(address, access, size_in_bytes),
+        false -> (Arm64WatchpointEncoding { ok: false, aligned_address: 0, control_register: 0 })
+    }
+
+    machine compute(
+        address: u64,
+        access: |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+        size_in_bytes: u64
+    ) -> Arm64WatchpointEncoding
+        requires size_in_bytes >= 1 && size_in_bytes <= 8
+    {
+        let offset_in_granule: u64 = address & 7u64;
+        let aligned: u64 = address - offset_in_granule;
+        transition offset_in_granule <= 8 && size_in_bytes <= 8 - offset_in_granule {
+            true -> build(aligned, offset_in_granule, access, size_in_bytes),
+            false -> (Arm64WatchpointEncoding { ok: false, aligned_address: 0, control_register: 0 })
+        }
+    }
+
+    machine lsc_bits(access: |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess) -> u32
+        ensures result <= 3u32
+    {
+        transition access {
+            |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess::Read -> 1u32,
+            |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess::Write -> 2u32,
+            |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess::ReadWrite -> 3u32
+        }
+    }
+
+    machine bas_mask(off: u64, len: u64) -> u32
+        requires off <= 8 && len <= 8 - off
+        ensures result <= 255u32
+    {
+        loop_bits(off, 0, len, 0u32)
+
+        machine loop_bits(off: u64, i: u64, len: u64, acc: u32) -> u32
+            requires off <= 8 && i <= len && len <= 8 - off && acc <= 255u32
+            ensures result <= 255u32
+            terminates by (i, len) -> |nat|::Nat::BoundedDistance
+        {
+            transition i < len {
+                true -> step(off, i, len, acc),
+                false -> (acc)
+            }
+            machine step(off: u64, i: u64, len: u64, acc: u32) -> u32
+                requires off <= 8 && i < len && len <= 8 - off && acc <= 255u32
+                ensures result <= 255u32
+                terminates by (i, len) -> |nat|::Nat::BoundedDistance
+            {
+                let bit: u32 = (pow2_u64(off + i) & 255u64) as u32;
+                let next_acc: u32 = (acc | bit) & 255u32;
+                transition { _ -> loop_bits(off, i + 1, len, next_acc) }
+            }
+        }
+    }
+
+    machine build(
+        aligned: u64,
+        off: u64,
+        access: |debugger_data_breakpoint_access|::DebuggerDataBreakpointAccess,
+        size_in_bytes: u64
+    ) -> Arm64WatchpointEncoding
+        requires off <= 8 && size_in_bytes <= 8 - off
+    {
+        let enable_el0: u32 = 1u32 | (2u32 * 2u32); // E=1, PAC=0b10 (EL0)
+        let lsc: u32 = lsc_bits(access) * 8u32;
+        let bas: u32 = bas_mask(off, size_in_bytes) * 32u32;
+        Arm64WatchpointEncoding {
+            ok: true,
+            aligned_address: aligned,
+            control_register: enable_el0 | lsc | bas,
+        }
+    }
+}
+
+machine to_lower(b: u8) -> u8 {
+    transition b >= 65 && b <= 90 { true -> (b + 32), false -> (b) }
+}
+
+machine name_eq(s: @[u8], lit: @[u8]) -> bool {
+    transition s.length == lit.length {
+        true -> cmp(s, lit, 0),
+        false -> false
+    }
+    machine cmp(s: @[u8], lit: @[u8], i: u64) -> bool
+        requires i <= s.length && s.length == lit.length
+        terminates by (i, s.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition i < s.length {
+            true -> step(s, lit, i),
+            false -> true
+        }
+        machine step(s: @[u8], lit: @[u8], i: u64) -> bool
+            requires i < s.length && s.length == lit.length
+            terminates by (i, s.length) -> |nat|::Nat::BoundedDistance
+        {
+            transition to_lower(s[i]) == lit[i] {
+                true -> cmp(s, lit, i + 1),
+                false -> false
+            }
+        }
+    }
+}
+
+// Maps x86/x64 register name to Linux x86_64 user_regs_struct slot index (0..26), or -1.
+public machine find_x86_64_user_reg_slot(register_name: @[u8]) -> i8 {
+    transition name_eq(register_name, "r15") || name_eq(register_name, "r15d") { true -> 0, false -> r1(register_name) }
+    machine r1(s: @[u8]) -> i8 { transition name_eq(s, "r14") || name_eq(s, "r14d") { true -> 1, false -> r2(s) } }
+    machine r2(s: @[u8]) -> i8 { transition name_eq(s, "r13") || name_eq(s, "r13d") { true -> 2, false -> r3(s) } }
+    machine r3(s: @[u8]) -> i8 { transition name_eq(s, "r12") || name_eq(s, "r12d") { true -> 3, false -> r4(s) } }
+    machine r4(s: @[u8]) -> i8 { transition name_eq(s, "rbp") || name_eq(s, "ebp") { true -> 4, false -> r5(s) } }
+    machine r5(s: @[u8]) -> i8 { transition name_eq(s, "rbx") || name_eq(s, "ebx") { true -> 5, false -> r6(s) } }
+    machine r6(s: @[u8]) -> i8 { transition name_eq(s, "r11") || name_eq(s, "r11d") { true -> 6, false -> r7(s) } }
+    machine r7(s: @[u8]) -> i8 { transition name_eq(s, "r10") || name_eq(s, "r10d") { true -> 7, false -> r8(s) } }
+    machine r8(s: @[u8]) -> i8 { transition name_eq(s, "r9") || name_eq(s, "r9d") { true -> 8, false -> r9(s) } }
+    machine r9(s: @[u8]) -> i8 { transition name_eq(s, "r8") || name_eq(s, "r8d") { true -> 9, false -> r10(s) } }
+    machine r10(s: @[u8]) -> i8 { transition name_eq(s, "rax") || name_eq(s, "eax") { true -> 10, false -> r11(s) } }
+    machine r11(s: @[u8]) -> i8 { transition name_eq(s, "rcx") || name_eq(s, "ecx") { true -> 11, false -> r12(s) } }
+    machine r12(s: @[u8]) -> i8 { transition name_eq(s, "rdx") || name_eq(s, "edx") { true -> 12, false -> r13(s) } }
+    machine r13(s: @[u8]) -> i8 { transition name_eq(s, "rsi") || name_eq(s, "esi") { true -> 13, false -> r14(s) } }
+    machine r14(s: @[u8]) -> i8 { transition name_eq(s, "rdi") || name_eq(s, "edi") { true -> 14, false -> r15(s) } }
+    machine r15(s: @[u8]) -> i8 { transition name_eq(s, "rip") || name_eq(s, "eip") { true -> 16, false -> r16(s) } }
+    machine r16(s: @[u8]) -> i8 { transition name_eq(s, "cs") { true -> 17, false -> r17(s) } }
+    machine r17(s: @[u8]) -> i8 { transition name_eq(s, "rflags") || name_eq(s, "eflags") { true -> 18, false -> r18(s) } }
+    machine r18(s: @[u8]) -> i8 { transition name_eq(s, "rsp") || name_eq(s, "esp") { true -> 19, false -> r19(s) } }
+    machine r19(s: @[u8]) -> i8 { transition name_eq(s, "ss") { true -> 20, false -> r20(s) } }
+    machine r20(s: @[u8]) -> i8 { transition name_eq(s, "fs_base") { true -> 21, false -> r21(s) } }
+    machine r21(s: @[u8]) -> i8 { transition name_eq(s, "gs_base") { true -> 22, false -> (-1) } }
+}
+
+public machine build_x86_64_register_snapshot(
+    regs: @X86UserRegsStruct
+) -> |debugger_register_snapshot|::DebuggerRegisterSnapshot {
+    mutable snap: |debugger_register_snapshot|::DebuggerRegisterSnapshot =
+        |debugger_register_snapshot|::debugger_register_snapshot_new();
+    |debugger_register_snapshot|::debugger_register_snapshot_set_instruction_pointer(@mutable snap, regs.regs[16]);
+    |debugger_register_snapshot|::debugger_register_snapshot_set_stack_pointer(@mutable snap, regs.regs[19]);
+    push_reg(@mutable snap, "rax", regs.regs[10]);
+    push_reg(@mutable snap, "rbx", regs.regs[5]);
+    push_reg(@mutable snap, "rcx", regs.regs[11]);
+    push_reg(@mutable snap, "rdx", regs.regs[12]);
+    push_reg(@mutable snap, "rsi", regs.regs[13]);
+    push_reg(@mutable snap, "rdi", regs.regs[14]);
+    push_reg(@mutable snap, "rbp", regs.regs[4]);
+    push_reg(@mutable snap, "rsp", regs.regs[19]);
+    push_reg(@mutable snap, "r8", regs.regs[9]);
+    push_reg(@mutable snap, "r9", regs.regs[8]);
+    push_reg(@mutable snap, "r10", regs.regs[7]);
+    push_reg(@mutable snap, "r11", regs.regs[6]);
+    push_reg(@mutable snap, "r12", regs.regs[3]);
+    push_reg(@mutable snap, "r13", regs.regs[2]);
+    push_reg(@mutable snap, "r14", regs.regs[1]);
+    push_reg(@mutable snap, "r15", regs.regs[0]);
+    push_reg(@mutable snap, "rip", regs.regs[16]);
+    push_reg(@mutable snap, "rflags", regs.regs[18]);
+    snap
+
+    machine push_reg(
+        snap: @mutable |debugger_register_snapshot|::DebuggerRegisterSnapshot,
+        name: @[u8],
+        val: u64
+    ) {
+        mutable rv: |debugger_register_value|::DebuggerRegisterValue =
+            |debugger_register_value|::debugger_register_value_new(val, 64);
+        |debugger_register_value|::debugger_register_value_set_name(@mutable rv, name);
+        _ = |debugger_register_snapshot|::debugger_register_snapshot_add_register(snap, @rv);
+    }
+}
