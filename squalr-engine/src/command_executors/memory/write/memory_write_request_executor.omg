@@ -3,19 +3,23 @@ use {omega}/language/core/math/nat.omg;
 use {omega}/language/core/numeric/numeric_policy.omg;
 use {squalr_engine_api}/src/commands/memory/write/memory_write_request.omg;
 use {squalr_engine_api}/src/commands/memory/write/memory_write_response.omg;
+use {squalr_engine_api}/src/structures/debugger/debugger_session_state.omg;
 use {squalr_engine_api}/src/structures/memory/normalized_module.omg;
 use {squalr_engine_api}/src/structures/processes/opened_process_info.omg;
+use {squalr_engine_session}/src/debugger/debugger_service.omg;
 use {squalr_engine_session}/src/engine_privileged_state.omg;
 use {squalr_engine_session}/src/os/engine_os_provider.omg;
 use {squalr_engine_session}/src/os/supplied_memory_source.omg;
+use {squalr_engine_session}/src/patches/patch_service.omg;
 use {squalr_engine_targets}/src/target_providers.omg;
 
 // Port of command_executors/memory/write/memory_write_request_executor.rs:
-// with an opened process, Raw mode resolves `address` against `module_name`
-// when one is named and writes the request's bytes at the resolved address.
-// When a supplied test memory source is populated, writes use it; otherwise
-// writes execute live byte-granular writes against the opened OS process via
-// `EngineOsProviders::write_bytes` (`/proc/<pid>/mem`).
+// with an opened process, CheckedCode mode pauses an active Running debugger
+// session, runs `PatchService::write_code_bytes_checked` (rejecting empty
+// payloads and overlaps with active software breakpoints), and resumes the
+// debugger afterward. Raw mode resolves `address` against `module_name` when
+// named and writes bytes through `supplied_memory_source` (when populated) or
+// live OS process memory (`EngineOsProviders::write_bytes`).
 public data MemoryWriteRequestExecutor {}
 
 public machine memory_write_request_executor_execute(
@@ -47,13 +51,123 @@ crashes? Abort
     {
         let hoist2: |memory_write_request|::MemoryWriteMode = |memory_write_request|::memory_write_request_get_write_mode(memory_write_request);
         transition hoist2 {
-            |memory_write_request|::MemoryWriteMode::CheckedCode -> checked_code(),
+            |memory_write_request|::MemoryWriteMode::CheckedCode -> checked_code(engine_privileged_state, memory_write_request),
             _ -> resolve(engine_privileged_state, memory_write_request)
         }
     }
-    machine checked_code() -> |memory_write_response|::MemoryWriteResponse crashes? Abort {
-        |memory_write_response|::memory_write_response_new(
-            false, "Checked code writes require the patch service, which is not ported yet.")
+
+    // Upstream `run_checked_code_write_with_debugger_paused`: pause active
+    // Running debugger session before calling `write_code_bytes_checked`, then
+    // always resume if paused, preferring the write error over a resume error.
+    machine checked_code(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        memory_write_request: @|memory_write_request|::MemoryWriteRequest
+    ) -> |memory_write_response|::MemoryWriteResponse
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        let opened: |opened_process_info|::OpenedProcessInfo =
+            |engine_privileged_state|::engine_privileged_state_get_opened_process(engine_privileged_state);
+        let active_state: |debugger_session_state|::DebuggerSessionState =
+            |engine_privileged_state|::engine_privileged_state_get_active_session_state_for_process(engine_privileged_state, @opened);
+        transition active_state {
+            |debugger_session_state|::DebuggerSessionState::Running -> checked_code_pause(engine_privileged_state, memory_write_request, opened),
+            _ -> checked_code_write(engine_privileged_state, memory_write_request, opened, false)
+        }
+    }
+
+    machine checked_code_pause(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        memory_write_request: @|memory_write_request|::MemoryWriteRequest,
+        opened: |opened_process_info|::OpenedProcessInfo
+    ) -> |memory_write_response|::MemoryWriteResponse
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        let pause_outcome: |debugger_service|::DebuggerOperationOutcome =
+            |engine_privileged_state|::engine_privileged_state_debugger_pause(engine_privileged_state);
+        transition pause_outcome.succeeded {
+            true -> checked_code_write(engine_privileged_state, memory_write_request, opened, true),
+            false -> checked_code_pause_failed(pause_outcome)
+        }
+    }
+
+    machine checked_code_pause_failed(
+        pause_outcome: |debugger_service|::DebuggerOperationOutcome
+    ) -> |memory_write_response|::MemoryWriteResponse crashes? Abort {
+        mutable err: |patch_service|::PatchServiceError = |patch_service|::patch_service_error_empty();
+        |patch_service|::patch_service_error_put(@mutable err, "Failed to pause debugger before checked code write: ");
+        |patch_service|::patch_service_error_put(@mutable err, |debugger_service|::debugger_operation_outcome_get_error_message(@pause_outcome));
+        |memory_write_response|::memory_write_response_new(false, |patch_service|::patch_service_error_get_message(@err))
+    }
+
+    machine checked_code_write(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        memory_write_request: @|memory_write_request|::MemoryWriteRequest,
+        opened: |opened_process_info|::OpenedProcessInfo,
+        should_resume: bool
+    ) -> |memory_write_response|::MemoryWriteResponse
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        let address: u64 = |memory_write_request|::memory_write_request_get_address(memory_write_request);
+        let module_name: @[u8] = |memory_write_request|::memory_write_request_get_module_name(memory_write_request);
+        let code_bytes: @[u8] = |memory_write_request|::memory_write_request_get_value(memory_write_request);
+        let write_result: |patch_service|::PatchVoidResult =
+            |engine_privileged_state|::engine_privileged_state_write_code_bytes_checked(
+                engine_privileged_state, @opened, address, module_name, code_bytes);
+        transition should_resume {
+            true -> checked_code_resume(engine_privileged_state, write_result),
+            false -> checked_code_finish_only(write_result)
+        }
+    }
+
+    machine checked_code_finish_only(
+        write_result: |patch_service|::PatchVoidResult
+    ) -> |memory_write_response|::MemoryWriteResponse crashes? Abort {
+        transition write_result {
+            |patch_service|::PatchVoidResult::Ok -> (|memory_write_response|::memory_write_response_ok()),
+            |patch_service|::PatchVoidResult::Err { error } -> checked_code_err(error)
+        }
+    }
+
+    machine checked_code_resume(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        write_result: |patch_service|::PatchVoidResult
+    ) -> |memory_write_response|::MemoryWriteResponse crashes? Abort {
+        let resume_outcome: |debugger_service|::DebuggerOperationOutcome =
+            |engine_privileged_state|::engine_privileged_state_debugger_resume(engine_privileged_state);
+        transition write_result {
+            |patch_service|::PatchVoidResult::Err { error } -> checked_code_err(error),
+            |patch_service|::PatchVoidResult::Ok -> checked_code_check_resume(resume_outcome)
+        }
+    }
+
+    machine checked_code_check_resume(
+        resume_outcome: |debugger_service|::DebuggerOperationOutcome
+    ) -> |memory_write_response|::MemoryWriteResponse crashes? Abort {
+        transition resume_outcome.succeeded {
+            true -> (|memory_write_response|::memory_write_response_ok()),
+            false -> checked_code_resume_failed(resume_outcome)
+        }
+    }
+
+    machine checked_code_resume_failed(
+        resume_outcome: |debugger_service|::DebuggerOperationOutcome
+    ) -> |memory_write_response|::MemoryWriteResponse crashes? Abort {
+        mutable err: |patch_service|::PatchServiceError = |patch_service|::patch_service_error_empty();
+        |patch_service|::patch_service_error_put(@mutable err, "Failed to resume debugger after checked code write: ");
+        |patch_service|::patch_service_error_put(@mutable err, |debugger_service|::debugger_operation_outcome_get_error_message(@resume_outcome));
+        |memory_write_response|::memory_write_response_new(false, |patch_service|::patch_service_error_get_message(@err))
+    }
+
+    machine checked_code_err(
+        error: |patch_service|::PatchServiceError
+    ) -> |memory_write_response|::MemoryWriteResponse crashes? Abort {
+        |memory_write_response|::memory_write_response_new(false, |patch_service|::patch_service_error_get_message(@error))
     }
 
     machine resolve(
