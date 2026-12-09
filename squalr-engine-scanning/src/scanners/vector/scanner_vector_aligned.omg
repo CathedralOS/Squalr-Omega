@@ -18,6 +18,7 @@ use {squalr_engine_api}/src/structures/scanning/plans/plan_types/planned_scan_ve
 use src/scanners/snapshot_scanner.omg;
 use src/scanners/structures/snapshot_region_filter_run_length_encoder.omg;
 use src/scanners/vector/simd_lanes.omg;
+use src/scanners/vector/simd_lanes_wide.omg;
 
 // Port of ScannerVectorAligned over a typed u64 element window — and the
 // shared driver for the whole vector family. Upstream loads N-byte vectors
@@ -876,11 +877,10 @@ public machine vector_element_scan_bytes_next(
         previous_values: @[u8]
     ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion {
         let unit: u64 = this.data_type_size_bytes;
-        let supported_width: bool = unit == 1 || unit == 2 || unit == 4 || unit == 8;
+        let supported_int: bool = !this.is_floating_point && !this.is_signed && (unit == 1 || unit == 2 || unit == 4 || unit == 8);
+        let supported_flt: bool = this.is_floating_point && (unit == 4 || unit == 8);
         transition this.has_scan_function
-            && !this.is_floating_point
-            && !this.is_signed
-            && supported_width
+            && (supported_int || supported_flt)
             && this.stride_bytes == unit
             && this.length_padding == 0
         {
@@ -917,7 +917,7 @@ public machine vector_element_scan_bytes_next(
         current_values: @[u8],
         previous_values: @[u8]
     ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion {
-        transition this.data_type_size_bytes == 4 {
+        transition !this.is_floating_point && this.data_type_size_bytes == 4 {
             true -> check_cmp_u32(this, current_values, previous_values),
             false -> start_generic_simd(this, current_values, previous_values, false)
         }
@@ -946,13 +946,22 @@ public machine vector_element_scan_bytes_next(
         }
     }
 
-    machine all_lanes_mask_for(unit_size: u64) -> u64 {
-        transition unit_size {
-            1 -> (65535u64),
-            2 -> (255u64),
-            4 -> (15u64),
-            8 -> (3u64),
-            _ -> (0u64)
+    machine all_lanes_mask_for(unit_size: u64, chunk_bytes: u64) -> u64 {
+        transition chunk_bytes == 32 {
+            true -> match unit_size {
+                1 -> 4294967295u64,
+                2 -> 65535u64,
+                4 -> 255u64,
+                8 -> 15u64,
+                _ -> 0u64
+            },
+            false -> match unit_size {
+                1 -> 65535u64,
+                2 -> 255u64,
+                4 -> 15u64,
+                8 -> 3u64,
+                _ -> 0u64
+            }
         }
     }
 
@@ -996,10 +1005,14 @@ public machine vector_element_scan_bytes_next(
         let end_bytes: u64 = ((limit_elems as u64 + |numeric_policy|::Saturating) * (unit as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
         let start_idx: u64 = this.element_index;
         let start_bytes: u64 = ((start_idx as u64 + |numeric_policy|::Saturating) * (unit as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
-        let full_mask: u64 = all_lanes_mask_for(unit);
-        let lanes: u64 = 16 / unit;
+        let chunk_bytes: u64 = match this.vector_size_in_bytes >= 32 {
+            true -> 32u64,
+            false -> 16u64
+        };
+        let full_mask: u64 = all_lanes_mask_for(unit, chunk_bytes);
+        let lanes: u64 = chunk_bytes / unit;
         transition end_bytes <= current_values.length && start_bytes <= end_bytes && (!is_relative || end_bytes <= previous_values.length) {
-            true -> generic_simd_loop(this, current_values, previous_values, start_bytes, end_bytes, unit, lanes, full_mask, is_relative),
+            true -> generic_simd_loop(this, current_values, previous_values, start_bytes, end_bytes, unit, chunk_bytes, lanes, full_mask, is_relative),
             false -> tail_finalize_bytes(this)
         }
     }
@@ -1011,18 +1024,88 @@ public machine vector_element_scan_bytes_next(
         byte_off: u64,
         end_bytes: u64,
         unit: u64,
+        chunk_bytes: u64,
         lanes: u64,
         full_mask: u64,
         is_relative: bool
     ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
-        requires (unit == 1 || unit == 2 || unit == 4 || unit == 8) && lanes <= 16 && end_bytes <= current_values.length
+        requires (unit == 1 || unit == 2 || unit == 4 || unit == 8) && (chunk_bytes == 16 || chunk_bytes == 32) && lanes <= 32 && end_bytes <= current_values.length
         terminates by (byte_off, end_bytes) -> |nat|::Nat::BoundedDistance
     {
-        // Only enter the 16-byte SIMD block when `byte_off` is on a 16-byte
-        // boundary or has at least 16 bytes remaining.
-        transition end_bytes >= 16 && byte_off <= end_bytes - 16 {
-            true -> generic_simd_step(this, current_values, previous_values, byte_off, end_bytes, unit, lanes, full_mask, is_relative),
+        transition end_bytes >= chunk_bytes && byte_off <= end_bytes - chunk_bytes {
+            true -> generic_simd_step(this, current_values, previous_values, byte_off, end_bytes, unit, chunk_bytes, lanes, full_mask, is_relative),
             false -> generic_tail_loop(this, current_values, previous_values, byte_off, end_bytes, unit, is_relative)
+        }
+    }
+
+    machine eval_chunk_mask(
+        this: @VectorElementScan,
+        current_values: @[u8],
+        previous_values: @[u8],
+        byte_off: u64,
+        unit: u64,
+        chunk_bytes: u64,
+        is_relative: bool
+    ) -> u64
+        requires (chunk_bytes == 16 || chunk_bytes == 32) && current_values.length >= chunk_bytes && byte_off <= current_values.length - chunk_bytes
+    {
+        transition chunk_bytes == 32 && current_values.length >= 32 && byte_off <= current_values.length - 32 {
+            true -> eval_32(this, current_values, previous_values, byte_off, unit, is_relative),
+            false -> eval_16_guard(this, current_values, previous_values, byte_off, unit, is_relative)
+        }
+
+        machine eval_32(
+            this: @VectorElementScan,
+            current_values: @[u8],
+            previous_values: @[u8],
+            byte_off: u64,
+            unit: u64,
+            is_relative: bool
+        ) -> u64
+            requires current_values.length >= 32 && byte_off <= current_values.length - 32
+        {
+            transition this.is_floating_point {
+                true -> |simd_lanes_wide|::simd_compare_slice_float_32_bitmask(
+                    current_values, previous_values, byte_off, unit, this.operand_value, this.compare_type, is_relative
+                ),
+                false -> |simd_lanes_wide|::simd_compare_slice_32_bitmask(
+                    current_values, previous_values, byte_off, unit, this.operand_value, this.compare_type, is_relative
+                )
+            }
+        }
+
+        machine eval_16_guard(
+            this: @VectorElementScan,
+            current_values: @[u8],
+            previous_values: @[u8],
+            byte_off: u64,
+            unit: u64,
+            is_relative: bool
+        ) -> u64 {
+            transition current_values.length >= 16 && byte_off <= current_values.length - 16 {
+                true -> eval_16(this, current_values, previous_values, byte_off, unit, is_relative),
+                false -> (0u64)
+            }
+        }
+
+        machine eval_16(
+            this: @VectorElementScan,
+            current_values: @[u8],
+            previous_values: @[u8],
+            byte_off: u64,
+            unit: u64,
+            is_relative: bool
+        ) -> u64
+            requires current_values.length >= 16 && byte_off <= current_values.length - 16
+        {
+            transition this.is_floating_point {
+                true -> |simd_lanes_wide|::simd_compare_slice_float_16_bitmask(
+                    current_values, previous_values, byte_off, unit, this.operand_value, this.compare_type, is_relative
+                ),
+                false -> |simd_lanes|::simd_compare_slice_16_bitmask(
+                    current_values, previous_values, byte_off, unit, this.operand_value, this.compare_type, is_relative
+                )
+            }
         }
     }
 
@@ -1033,25 +1116,18 @@ public machine vector_element_scan_bytes_next(
         byte_off: u64,
         end_bytes: u64,
         unit: u64,
+        chunk_bytes: u64,
         lanes: u64,
         full_mask: u64,
         is_relative: bool
     ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
-        requires (unit == 1 || unit == 2 || unit == 4 || unit == 8) && lanes <= 16 && end_bytes <= current_values.length && end_bytes >= 16 && byte_off <= end_bytes - 16
+        requires (unit == 1 || unit == 2 || unit == 4 || unit == 8) && (chunk_bytes == 16 || chunk_bytes == 32) && lanes <= 32 && end_bytes <= current_values.length && end_bytes >= chunk_bytes && byte_off <= end_bytes - chunk_bytes
         terminates by (byte_off, end_bytes) -> |nat|::Nat::BoundedDistance
     {
-        let mask: u64 = |simd_lanes|::simd_compare_slice_16_bitmask(
-            current_values,
-            previous_values,
-            byte_off,
-            unit,
-            this.operand_value,
-            this.compare_type,
-            is_relative
-        );
+        let mask: u64 = eval_chunk_mask(this, current_values, previous_values, byte_off, unit, chunk_bytes, is_relative);
         transition mask == 0u64 {
-            true -> generic_all_miss(this, current_values, previous_values, byte_off, end_bytes, unit, lanes, full_mask, is_relative),
-            false -> generic_check_all_hit(this, current_values, previous_values, byte_off, end_bytes, unit, lanes, full_mask, is_relative, mask)
+            true -> generic_all_miss(this, current_values, previous_values, byte_off, end_bytes, unit, chunk_bytes, lanes, full_mask, is_relative),
+            false -> generic_check_all_hit(this, current_values, previous_values, byte_off, end_bytes, unit, chunk_bytes, lanes, full_mask, is_relative, mask)
         }
     }
 
@@ -1062,28 +1138,29 @@ public machine vector_element_scan_bytes_next(
         byte_off: u64,
         end_bytes: u64,
         unit: u64,
+        chunk_bytes: u64,
         lanes: u64,
         full_mask: u64,
         is_relative: bool
     ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
-        requires (unit == 1 || unit == 2 || unit == 4 || unit == 8) && lanes <= 16 && end_bytes <= current_values.length && end_bytes >= 16 && byte_off <= end_bytes - 16
+        requires (unit == 1 || unit == 2 || unit == 4 || unit == 8) && (chunk_bytes == 16 || chunk_bytes == 32) && lanes <= 32 && end_bytes <= current_values.length && end_bytes >= chunk_bytes && byte_off <= end_bytes - chunk_bytes
         terminates by (byte_off, end_bytes) -> |nat|::Nat::BoundedDistance
     {
         transition this.encoder.is_encoding {
             true -> {
                 let emitted: |snapshot_region_filter_run_length_encoder|::EmittedRegion =
-                    |snapshot_region_filter_run_length_encoder|::snapshot_region_filter_run_length_encoder_finalize_current_encode(@mutable this.encoder, 16);
-                this.element_index = (byte_off + 16) / unit;
+                    |snapshot_region_filter_run_length_encoder|::snapshot_region_filter_run_length_encoder_finalize_current_encode(@mutable this.encoder, chunk_bytes);
+                this.element_index = (byte_off + chunk_bytes) / unit;
                 let has_region: bool = |snapshot_region_filter_run_length_encoder|::emitted_region_is_region(@emitted);
                 transition has_region {
                     true -> (emitted),
-                    false -> generic_simd_loop(this, current_values, previous_values, byte_off + 16, end_bytes, unit, lanes, full_mask, is_relative)
+                    false -> generic_simd_loop(this, current_values, previous_values, byte_off + chunk_bytes, end_bytes, unit, chunk_bytes, lanes, full_mask, is_relative)
                 }
             },
             false -> {
                 this.encoder.run_length_current_address =
-                    ((this.encoder.run_length_current_address as u64 + |numeric_policy|::Saturating) + (16 as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
-                transition { _ -> generic_simd_loop(this, current_values, previous_values, byte_off + 16, end_bytes, unit, lanes, full_mask, is_relative) }
+                    ((this.encoder.run_length_current_address as u64 + |numeric_policy|::Saturating) + (chunk_bytes as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
+                transition { _ -> generic_simd_loop(this, current_values, previous_values, byte_off + chunk_bytes, end_bytes, unit, chunk_bytes, lanes, full_mask, is_relative) }
             }
         }
     }
@@ -1095,19 +1172,20 @@ public machine vector_element_scan_bytes_next(
         byte_off: u64,
         end_bytes: u64,
         unit: u64,
+        chunk_bytes: u64,
         lanes: u64,
         full_mask: u64,
         is_relative: bool,
         mask: u64
     ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
-        requires (unit == 1 || unit == 2 || unit == 4 || unit == 8) && lanes <= 16 && end_bytes <= current_values.length && end_bytes >= 16 && byte_off <= end_bytes - 16
+        requires (unit == 1 || unit == 2 || unit == 4 || unit == 8) && (chunk_bytes == 16 || chunk_bytes == 32) && lanes <= 32 && end_bytes <= current_values.length && end_bytes >= chunk_bytes && byte_off <= end_bytes - chunk_bytes
         terminates by (byte_off, end_bytes) -> |nat|::Nat::BoundedDistance
     {
         transition mask == full_mask {
             true -> {
-                this.encoder.run_length = ((this.encoder.run_length as u64 + |numeric_policy|::Saturating) + (16 as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
+                this.encoder.run_length = ((this.encoder.run_length as u64 + |numeric_policy|::Saturating) + (chunk_bytes as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
                 this.encoder.is_encoding = true;
-                transition { _ -> generic_simd_loop(this, current_values, previous_values, byte_off + 16, end_bytes, unit, lanes, full_mask, is_relative) }
+                transition { _ -> generic_simd_loop(this, current_values, previous_values, byte_off + chunk_bytes, end_bytes, unit, chunk_bytes, lanes, full_mask, is_relative) }
             },
             false -> {
                 let emitted: |snapshot_region_filter_run_length_encoder|::EmittedRegion =
@@ -1115,7 +1193,7 @@ public machine vector_element_scan_bytes_next(
                 let has_region: bool = |snapshot_region_filter_run_length_encoder|::emitted_region_is_region(@emitted);
                 transition has_region {
                     true -> (emitted),
-                    false -> generic_simd_loop(this, current_values, previous_values, byte_off + 16, end_bytes, unit, lanes, full_mask, is_relative)
+                    false -> generic_simd_loop(this, current_values, previous_values, byte_off + chunk_bytes, end_bytes, unit, chunk_bytes, lanes, full_mask, is_relative)
                 }
             }
         }
@@ -1129,7 +1207,7 @@ public machine vector_element_scan_bytes_next(
         lane: u64,
         lanes: u64
     ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
-        requires (unit == 1 || unit == 2 || unit == 4 || unit == 8) && lanes <= 16
+        requires (unit == 1 || unit == 2 || unit == 4 || unit == 8) && lanes <= 32
         terminates by (lane, lanes) -> |nat|::Nat::BoundedDistance
     {
         transition lane < lanes {
@@ -1146,7 +1224,7 @@ public machine vector_element_scan_bytes_next(
         lane: u64,
         lanes: u64
     ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
-        requires (unit == 1 || unit == 2 || unit == 4 || unit == 8) && lane < lanes && lanes <= 16
+        requires (unit == 1 || unit == 2 || unit == 4 || unit == 8) && lane < lanes && lanes <= 32
         terminates by (lane, lanes) -> |nat|::Nat::BoundedDistance
     {
         let bit: u64 = ((mask as u64 + |numeric_policy|::Wrapping) >> (lane as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
@@ -1168,7 +1246,7 @@ public machine vector_element_scan_bytes_next(
         lane: u64,
         lanes: u64
     ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
-        requires (unit == 1 || unit == 2 || unit == 4 || unit == 8) && lane < lanes && lanes <= 16
+        requires (unit == 1 || unit == 2 || unit == 4 || unit == 8) && lane < lanes && lanes <= 32
         terminates by (lane, lanes) -> |nat|::Nat::BoundedDistance
     {
         transition this.encoder.is_encoding {
@@ -1230,7 +1308,10 @@ public machine vector_element_scan_bytes_next(
             true -> |simd_lanes|::simd_load_scalar_le(previous_values, byte_off, unit),
             false -> this.operand_value
         };
-        let matched: bool = |simd_lanes|::simd_compare_scalar_u64(lhs, rhs, this.compare_type);
+        let matched: bool = match this.is_floating_point {
+            true -> |simd_lanes_wide|::simd_compare_scalar_float_bits(lhs, rhs, unit, this.compare_type),
+            false -> |simd_lanes|::simd_compare_scalar_u64(lhs, rhs, this.compare_type)
+        };
         transition matched {
             true -> {
                 this.encoder.run_length = ((this.encoder.run_length as u64 + |numeric_policy|::Saturating) + (unit as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
