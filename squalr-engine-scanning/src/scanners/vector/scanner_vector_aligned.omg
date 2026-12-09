@@ -1,5 +1,9 @@
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
 use {omega}/language/core/math/nat.omg;
 use {omega}/language/core/numeric/numeric_policy.omg;
+use {system}/simd/mask.omg as simd_mask;
+use {system}/simd/simd.omg as simd;
+use {system}/simd/u32x4.omg as u32x4;
 use {squalr_engine_api}/src/structures/scanning/comparisons/scan_compare_type_immediate.omg;
 
 use {squalr_engine_api}/src/structures/u64_bounds.omg;
@@ -845,4 +849,324 @@ crashes? Abort
 // exact-arithmetic overflow check.
 machine sat_inc(value: u64) -> u64 {
     ((value as u64 + |numeric_policy|::Saturating) + (1 as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating
+}
+
+// 1:1 raw-byte hardware-SIMD pull driver matching upstream `ScannerVectorAligned<N>`
+// over `&[u8]`. For aligned `u32` Immediate::Equal scans, processes 32 bytes
+// (8 `u32` lanes) per step via two hardware `{system}/simd/u32x4` `vpcmpeqd`
+// compares combined with `vpor_u32x4`, skipping all-false 32-byte blocks in a
+// single check and only walking individual lanes when a match or open run is active.
+public machine vector_element_scan_bytes_next(
+    this: @mutable VectorElementScan,
+    current_values: @[u8],
+    previous_values: @[u8]
+) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion {
+    transition this.finalized_tail {
+        true -> (|snapshot_region_filter_run_length_encoder|::EmittedRegion::Empty),
+        false -> dispatch(this, current_values, previous_values)
+    }
+
+    machine dispatch(
+        this: @mutable VectorElementScan,
+        current_values: @[u8],
+        previous_values: @[u8]
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion {
+        transition this.has_scan_function
+            && !this.is_floating_point
+            && this.data_type_size_bytes == 4
+            && this.stride_bytes == 4
+            && this.length_padding == 0
+        {
+            true -> check_aligned(this, current_values, previous_values),
+            false -> tail_finalize_bytes(this)
+        }
+    }
+
+    machine check_aligned(
+        this: @mutable VectorElementScan,
+        current_values: @[u8],
+        previous_values: @[u8]
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion {
+        transition this.vector_kind {
+            |planned_scan_type_vector|::PlannedScanTypeVector::Aligned -> check_imm_fn(this, current_values, previous_values),
+            _ -> tail_finalize_bytes(this)
+        }
+    }
+
+    machine check_imm_fn(
+        this: @mutable VectorElementScan,
+        current_values: @[u8],
+        previous_values: @[u8]
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion {
+        transition this.scan_function {
+            |scan_function_scalar|::ScanFunctionScalar::Immediate -> check_cmp(this, current_values, previous_values),
+            _ -> tail_finalize_bytes(this)
+        }
+    }
+
+    machine check_cmp(
+        this: @mutable VectorElementScan,
+        current_values: @[u8],
+        previous_values: @[u8]
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion {
+        transition this.compare_type {
+            |scan_compare_type|::ScanCompareType::Immediate { compare_type } -> check_eq(this, current_values, compare_type),
+            _ -> tail_finalize_bytes(this)
+        }
+    }
+
+    machine check_eq(
+        this: @mutable VectorElementScan,
+        current_values: @[u8],
+        compare_type: |scan_compare_type_immediate|::ScanCompareTypeImmediate
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion {
+        transition compare_type {
+            |scan_compare_type_immediate|::ScanCompareTypeImmediate::Equal -> start_u32_simd(this, current_values),
+            _ -> tail_finalize_bytes(this)
+        }
+    }
+
+    machine start_u32_simd(
+        this: @mutable VectorElementScan,
+        current_values: @[u8]
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion {
+        let target: u32 = (this.operand_value & 4294967295) as u32;
+        let target_vec: |simd|::Lanes<u32, 4> = |u32x4|::splat(target);
+        let max_by_buf: u64 = current_values.length / 4;
+        let limit_elems: u64 = match this.element_count < max_by_buf {
+            true -> this.element_count,
+            false -> max_by_buf
+        };
+        let end_bytes: u64 = ((limit_elems as u64 + |numeric_policy|::Saturating) * (4 as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
+        let start_idx: u64 = this.element_index;
+        let start_bytes: u64 = ((start_idx as u64 + |numeric_policy|::Saturating) * (4 as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
+        transition end_bytes <= current_values.length && start_bytes <= end_bytes {
+            true -> simd_loop(this, current_values, start_bytes, end_bytes, target, @target_vec),
+            false -> tail_finalize_bytes(this)
+        }
+    }
+
+    machine simd_loop(
+        this: @mutable VectorElementScan,
+        current_values: @[u8],
+        byte_off: u64,
+        end_bytes: u64,
+        target: u32,
+        target_vec: @|simd|::Lanes<u32, 4>
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
+        requires end_bytes <= current_values.length
+        terminates by (byte_off, end_bytes) -> |nat|::Nat::BoundedDistance
+    {
+        transition end_bytes >= 32 && byte_off <= end_bytes - 32 {
+            true -> simd_step_32(this, current_values, byte_off, end_bytes, target, target_vec),
+            false -> scalar_tail_loop(this, current_values, byte_off, end_bytes, target)
+        }
+    }
+
+    machine simd_step_32(
+        this: @mutable VectorElementScan,
+        current_values: @[u8],
+        byte_off: u64,
+        end_bytes: u64,
+        target: u32,
+        target_vec: @|simd|::Lanes<u32, 4>
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
+        requires end_bytes <= current_values.length && end_bytes >= 32 && byte_off <= end_bytes - 32
+        terminates by (byte_off, end_bytes) -> |nat|::Nat::BoundedDistance
+    {
+        let v0: |simd|::Lanes<u32, 4> = |u32x4|::from_slice_le(current_values, byte_off);
+        let v1: |simd|::Lanes<u32, 4> = |u32x4|::from_slice_le(current_values, byte_off + 16);
+        let m0: |simd_mask|::Mask<u32, 4> = |u32x4|::cmp_eq(@v0, target_vec);
+        let m1: |simd_mask|::Mask<u32, 4> = |u32x4|::cmp_eq(@v1, target_vec);
+        let combined: |simd_mask|::Mask<u32, 4> = |simd_mask|::or_u32x4(@m0, @m1);
+        let any_hit: u32 = combined.lanes[0] | combined.lanes[1] | combined.lanes[2] | combined.lanes[3];
+        transition any_hit == 0u32 {
+            true -> all_miss_32(this, current_values, byte_off, end_bytes, target, target_vec),
+            false -> {
+                let emitted: |snapshot_region_filter_run_length_encoder|::EmittedRegion =
+                    drain_block_32(this, current_values, byte_off, byte_off + 32, target);
+                let has_region: bool = |snapshot_region_filter_run_length_encoder|::emitted_region_is_region(@emitted);
+                transition has_region {
+                    true -> (emitted),
+                    false -> simd_loop(this, current_values, byte_off + 32, end_bytes, target, target_vec)
+                }
+            }
+        }
+    }
+
+    machine all_miss_32(
+        this: @mutable VectorElementScan,
+        current_values: @[u8],
+        byte_off: u64,
+        end_bytes: u64,
+        target: u32,
+        target_vec: @|simd|::Lanes<u32, 4>
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
+        requires end_bytes <= current_values.length && end_bytes >= 32 && byte_off <= end_bytes - 32
+        terminates by (byte_off, end_bytes) -> |nat|::Nat::BoundedDistance
+    {
+        transition this.encoder.is_encoding {
+            true -> {
+                let emitted: |snapshot_region_filter_run_length_encoder|::EmittedRegion =
+                    |snapshot_region_filter_run_length_encoder|::snapshot_region_filter_run_length_encoder_finalize_current_encode(@mutable this.encoder, 32);
+                this.element_index = (byte_off + 32) / 4;
+                let has_region: bool = |snapshot_region_filter_run_length_encoder|::emitted_region_is_region(@emitted);
+                transition has_region {
+                    true -> (emitted),
+                    false -> simd_loop(this, current_values, byte_off + 32, end_bytes, target, target_vec)
+                }
+            },
+            false -> {
+                this.encoder.run_length_current_address =
+                    ((this.encoder.run_length_current_address as u64 + |numeric_policy|::Saturating) + (32 as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
+                transition { _ -> simd_loop(this, current_values, byte_off + 32, end_bytes, target, target_vec) }
+            }
+        }
+    }
+
+    machine drain_block_32(
+        this: @mutable VectorElementScan,
+        current_values: @[u8],
+        byte_off: u64,
+        block_end: u64,
+        target: u32
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
+        requires block_end <= current_values.length
+        terminates by (byte_off, block_end) -> |nat|::Nat::BoundedDistance
+    {
+        transition block_end >= 4 && byte_off <= block_end - 4 {
+            true -> drain_block_step(this, current_values, byte_off, block_end, target),
+            false -> (|snapshot_region_filter_run_length_encoder|::EmittedRegion::Empty)
+        }
+    }
+
+    machine drain_block_step(
+        this: @mutable VectorElementScan,
+        current_values: @[u8],
+        byte_off: u64,
+        block_end: u64,
+        target: u32
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
+        requires block_end <= current_values.length && block_end >= 4 && byte_off <= block_end - 4
+        terminates by (byte_off, block_end) -> |nat|::Nat::BoundedDistance
+    {
+        let value: u32 = |byte_obs|::load_u32_le(current_values, byte_off);
+        transition value == target {
+            true -> {
+                this.encoder.run_length = ((this.encoder.run_length as u64 + |numeric_policy|::Saturating) + (4 as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
+                this.encoder.is_encoding = true;
+                transition { _ -> drain_block_32(this, current_values, byte_off + 4, block_end, target) }
+            },
+            false -> drain_block_miss(this, current_values, byte_off, block_end, target)
+        }
+    }
+
+    machine drain_block_miss(
+        this: @mutable VectorElementScan,
+        current_values: @[u8],
+        byte_off: u64,
+        block_end: u64,
+        target: u32
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
+        requires block_end <= current_values.length && block_end >= 4 && byte_off <= block_end - 4
+        terminates by (byte_off, block_end) -> |nat|::Nat::BoundedDistance
+    {
+        transition this.encoder.is_encoding {
+            true -> {
+                let emitted: |snapshot_region_filter_run_length_encoder|::EmittedRegion =
+                    |snapshot_region_filter_run_length_encoder|::snapshot_region_filter_run_length_encoder_finalize_current_encode(@mutable this.encoder, 4);
+                this.element_index = (byte_off + 4) / 4;
+                let has_region: bool = |snapshot_region_filter_run_length_encoder|::emitted_region_is_region(@emitted);
+                transition has_region {
+                    true -> (emitted),
+                    false -> drain_block_32(this, current_values, byte_off + 4, block_end, target)
+                }
+            },
+            false -> {
+                this.encoder.run_length_current_address =
+                    ((this.encoder.run_length_current_address as u64 + |numeric_policy|::Saturating) + (4 as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
+                transition { _ -> drain_block_32(this, current_values, byte_off + 4, block_end, target) }
+            }
+        }
+    }
+
+    machine scalar_tail_loop(
+        this: @mutable VectorElementScan,
+        current_values: @[u8],
+        byte_off: u64,
+        end_bytes: u64,
+        target: u32
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
+        requires end_bytes <= current_values.length
+        terminates by (byte_off, end_bytes) -> |nat|::Nat::BoundedDistance
+    {
+        transition end_bytes >= 4 && byte_off <= end_bytes - 4 {
+            true -> scalar_tail_step(this, current_values, byte_off, end_bytes, target),
+            false -> {
+                this.element_index = byte_off / 4;
+                transition { _ -> tail_finalize_bytes(this) }
+            }
+        }
+    }
+
+    machine scalar_tail_step(
+        this: @mutable VectorElementScan,
+        current_values: @[u8],
+        byte_off: u64,
+        end_bytes: u64,
+        target: u32
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
+        requires end_bytes <= current_values.length && end_bytes >= 4 && byte_off <= end_bytes - 4
+        terminates by (byte_off, end_bytes) -> |nat|::Nat::BoundedDistance
+    {
+        let value: u32 = |byte_obs|::load_u32_le(current_values, byte_off);
+        transition value == target {
+            true -> {
+                this.encoder.run_length = ((this.encoder.run_length as u64 + |numeric_policy|::Saturating) + (4 as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
+                this.encoder.is_encoding = true;
+                transition { _ -> scalar_tail_loop(this, current_values, byte_off + 4, end_bytes, target) }
+            },
+            false -> scalar_tail_miss(this, current_values, byte_off, end_bytes, target)
+        }
+    }
+
+    machine scalar_tail_miss(
+        this: @mutable VectorElementScan,
+        current_values: @[u8],
+        byte_off: u64,
+        end_bytes: u64,
+        target: u32
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
+        requires end_bytes <= current_values.length && end_bytes >= 4 && byte_off <= end_bytes - 4
+        terminates by (byte_off, end_bytes) -> |nat|::Nat::BoundedDistance
+    {
+        transition this.encoder.is_encoding {
+            true -> {
+                let emitted: |snapshot_region_filter_run_length_encoder|::EmittedRegion =
+                    |snapshot_region_filter_run_length_encoder|::snapshot_region_filter_run_length_encoder_finalize_current_encode(@mutable this.encoder, 4);
+                this.element_index = (byte_off + 4) / 4;
+                let has_region: bool = |snapshot_region_filter_run_length_encoder|::emitted_region_is_region(@emitted);
+                transition has_region {
+                    true -> (emitted),
+                    false -> scalar_tail_loop(this, current_values, byte_off + 4, end_bytes, target)
+                }
+            },
+            false -> {
+                this.encoder.run_length_current_address =
+                    ((this.encoder.run_length_current_address as u64 + |numeric_policy|::Saturating) + (4 as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
+                transition { _ -> scalar_tail_loop(this, current_values, byte_off + 4, end_bytes, target) }
+            }
+        }
+    }
+
+    machine tail_finalize_bytes(this: @mutable VectorElementScan) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion {
+        this.finalized_tail = true;
+        let emitted: |snapshot_region_filter_run_length_encoder|::EmittedRegion =
+            |snapshot_region_filter_run_length_encoder|::snapshot_region_filter_run_length_encoder_finalize_current_encode(@mutable this.encoder, 0);
+        let has_region: bool = |snapshot_region_filter_run_length_encoder|::emitted_region_is_region(@emitted);
+        transition has_region {
+            true -> (emitted),
+            false -> (|snapshot_region_filter_run_length_encoder|::EmittedRegion::Empty)
+        }
+    }
 }

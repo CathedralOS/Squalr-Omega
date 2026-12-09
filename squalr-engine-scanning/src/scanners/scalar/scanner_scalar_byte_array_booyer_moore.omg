@@ -1206,3 +1206,709 @@ machine byte_array_u64_max(a: u64, b: u64) -> u64 {
         _ -> (b)
     }
 }
+
+// 1:1 compact raw-byte Boyer-Moore scanner matching upstream
+// `ScannerScalarByteArrayBooyerMoore` and `ScannerScalarByteArrayBooyerMooreMasked`
+// over `&[u8]` for patterns up to 64 bytes (~1 KiB state instead of 45 KiB).
+public data ScalarByteArrayByteScan {
+    encoder: |snapshot_region_filter_run_length_encoder|::SnapshotRegionFilterRunLengthEncoder;
+    scan_index: u64;
+    region_size: u64;
+    scan_pattern: [u8; 64];
+    scan_mask: [u8; 64];
+    pattern_length: u64;
+    has_mask: bool;
+    memory_alignment_size: u64;
+    data_type_size_padding: u64;
+    mismatch_index_table: [u8; 256];
+    matching_suffix_shift_table: [u64; 64];
+    supported: bool;
+    finalized_tail: bool;
+}
+
+public machine scalar_byte_array_byte_scan_new(
+    snapshot_region_filter: @|snapshot_region_filter|::SnapshotRegionFilter,
+    snapshot_filter_element_scan_plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+    has_mask: bool,
+    pattern: @[u8],
+    mask: @[u8]
+) -> ScalarByteArrayByteScan {
+    let base_addr: u64 = |snapshot_region_filter|::snapshot_region_filter_get_base_address(snapshot_region_filter);
+    let reg_size: u64 = |snapshot_region_filter|::snapshot_region_filter_get_region_size(snapshot_region_filter);
+    let align_enum: |memory_alignment|::MemoryAlignment = |snapshot_filter_element_scan_plan|::snapshot_filter_element_scan_plan_get_memory_alignment(snapshot_filter_element_scan_plan);
+    let align_size: u64 = |memory_alignment|::memory_alignment_get_size_in_bytes(@align_enum);
+    let pat_len: u64 = pattern.length;
+    let mask_ok: bool = match has_mask {
+        true -> mask.length == pat_len,
+        false -> true
+    };
+    let cmp_ok: bool = is_immediate_equal(|snapshot_filter_element_scan_plan|::snapshot_filter_element_scan_plan_get_scan_compare_type(snapshot_filter_element_scan_plan));
+    let is_ok: bool = cmp_ok && mask_ok && pat_len >= 1 && pat_len <= 64 && align_size >= 1;
+    let padding: u64 = ((pat_len as u64 + |numeric_policy|::Saturating) - (align_size as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
+    mutable scan: ScalarByteArrayByteScan = ScalarByteArrayByteScan {
+        encoder: |snapshot_region_filter_run_length_encoder|::snapshot_region_filter_run_length_encoder_new(base_addr),
+        scan_index: 0,
+        region_size: reg_size,
+        pattern_length: pat_len,
+        has_mask: has_mask,
+        memory_alignment_size: align_size,
+        data_type_size_padding: padding,
+        supported: is_ok,
+        finalized_tail: false, ..
+    };
+    transition is_ok {
+        true -> {
+            init_scan(@mutable scan, has_mask, pattern, mask, pat_len, align_size);
+            scan
+        },
+        false -> scan
+    }
+
+    machine is_immediate_equal(cmp: |scan_compare_type|::ScanCompareType) -> bool {
+        transition cmp {
+            |scan_compare_type|::ScanCompareType::Immediate { compare_type } -> check_eq(compare_type),
+            _ -> (false)
+        }
+    }
+
+    machine check_eq(imm: |scan_compare_type_immediate|::ScanCompareTypeImmediate) -> bool {
+        transition imm {
+            |scan_compare_type_immediate|::ScanCompareTypeImmediate::Equal -> (true),
+            _ -> (false)
+        }
+    }
+
+    machine init_scan(
+        this: @mutable ScalarByteArrayByteScan,
+        has_mask: bool,
+        pattern: @[u8],
+        mask: @[u8],
+        pat_len: u64,
+        align_size: u64
+    )
+        requires pat_len >= 1 && pat_len <= 64 && pat_len <= pattern.length && align_size >= 1
+    {
+        copy_pattern(this, has_mask, pattern, mask, 0, pat_len);
+        transition has_mask {
+            true -> {},
+            false -> {
+                fill_mismatch_absent(this, 0);
+                populate_mismatch(this, 0, pat_len);
+                init_suffix_shifts(this, 0, pat_len, byte_array_round_up_to_alignment(pat_len, align_size));
+                prefix_pass(this, pat_len - 1, pat_len, align_size);
+                suffix_pass(this, 0, pat_len, align_size);
+            }
+        }
+    }
+
+    machine copy_pattern(
+        this: @mutable ScalarByteArrayByteScan,
+        has_mask: bool,
+        pattern: @[u8],
+        mask: @[u8],
+        i: u64,
+        pat_len: u64
+    )
+        requires pat_len <= 64 && pat_len <= pattern.length
+        terminates by (i, pat_len) -> |nat|::Nat::BoundedDistance
+    {
+        transition i < pat_len {
+            true -> copy_at(this, has_mask, pattern, mask, i, pat_len),
+            false -> {}
+        }
+    }
+
+    machine copy_at(
+        this: @mutable ScalarByteArrayByteScan,
+        has_mask: bool,
+        pattern: @[u8],
+        mask: @[u8],
+        i: u64,
+        pat_len: u64
+    )
+        requires i < pat_len && pat_len <= 64 && pat_len <= pattern.length
+        terminates by (i, pat_len) -> |nat|::Nat::BoundedDistance
+    {
+        transition has_mask && i < mask.length {
+            true -> {
+                let m: u8 = mask[i];
+                this.scan_mask[i] = m;
+                this.scan_pattern[i] = pattern[i] & m;
+                transition { _ -> copy_pattern(this, has_mask, pattern, mask, i + 1, pat_len) }
+            },
+            false -> {
+                this.scan_pattern[i] = pattern[i];
+                this.scan_mask[i] = 255u8;
+                transition { _ -> copy_pattern(this, has_mask, pattern, mask, i + 1, pat_len) }
+            }
+        }
+    }
+
+    machine fill_mismatch_absent(this: @mutable ScalarByteArrayByteScan, i: u64)
+        terminates by (i, 256u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition i < 256 {
+            true -> {
+                this.mismatch_index_table[i] = 255u8;
+                transition { _ -> fill_mismatch_absent(this, i + 1) }
+            },
+            false -> {}
+        }
+    }
+
+    machine populate_mismatch(this: @mutable ScalarByteArrayByteScan, i: u64, pat_len: u64)
+        requires pat_len <= 64
+        terminates by (i, pat_len) -> |nat|::Nat::BoundedDistance
+    {
+        transition i < pat_len {
+            true -> {
+                let b: u64 = (this.scan_pattern[i]) as u64;
+                this.mismatch_index_table[b] = i as u8;
+                transition { _ -> populate_mismatch(this, i + 1, pat_len) }
+            },
+            false -> {}
+        }
+    }
+
+    machine init_suffix_shifts(this: @mutable ScalarByteArrayByteScan, i: u64, pat_len: u64, default_shift: u64)
+        requires pat_len <= 64
+        terminates by (i, pat_len) -> |nat|::Nat::BoundedDistance
+    {
+        transition i < pat_len {
+            true -> {
+                this.matching_suffix_shift_table[i] = default_shift;
+                transition { _ -> init_suffix_shifts(this, i + 1, pat_len, default_shift) }
+            },
+            false -> {}
+        }
+    }
+
+    machine is_prefix_at(this: @ScalarByteArrayByteScan, start_index: u64, pat_len: u64) -> bool
+        requires pat_len <= 64 && start_index < pat_len
+    {
+        walk_prefix(this, start_index, pat_len - start_index, 0, pat_len)
+    }
+
+    machine walk_prefix(this: @ScalarByteArrayByteScan, rev: u64, suffix_len: u64, fwd: u64, pat_len: u64) -> bool
+        requires pat_len <= 64
+        terminates by (fwd, suffix_len) -> |nat|::Nat::BoundedDistance
+    {
+        transition fwd < suffix_len && rev < pat_len && fwd < pat_len {
+            true -> {
+                transition this.scan_pattern[fwd] != this.scan_pattern[rev] {
+                    true -> (false),
+                    false -> walk_prefix(this, rev + 1, suffix_len, fwd + 1, pat_len)
+                }
+            },
+            false -> (true)
+        }
+    }
+
+    machine prefix_pass(this: @mutable ScalarByteArrayByteScan, start_index: u64, pat_len: u64, align_size: u64)
+        requires pat_len >= 1 && pat_len <= 64 && start_index < pat_len && align_size >= 1
+        terminates by start_index
+    {
+        transition is_prefix_at(this, start_index, pat_len) {
+            true -> {
+                let aligned_shift: u64 = byte_array_round_up_to_alignment(pat_len - start_index, align_size);
+                this.matching_suffix_shift_table[start_index] =
+                    byte_array_u64_min(this.matching_suffix_shift_table[start_index], aligned_shift);
+                transition start_index > 0 {
+                    true -> prefix_pass(this, start_index - 1, pat_len, align_size),
+                    false -> {}
+                }
+            },
+            false -> {
+                transition start_index > 0 {
+                    true -> prefix_pass(this, start_index - 1, pat_len, align_size),
+                    false -> {}
+                }
+            }
+        }
+    }
+
+    machine suffix_len_at(this: @ScalarByteArrayByteScan, match_pos: u64, pat_len: u64) -> u64
+        requires pat_len >= 1 && pat_len <= 64 && match_pos < pat_len
+    {
+        walk_suffix(this, match_pos, pat_len - 1, 0, pat_len)
+    }
+
+    machine walk_suffix(this: @ScalarByteArrayByteScan, si: u64, ei: u64, len: u64, pat_len: u64) -> u64
+        requires pat_len <= 64 && si < pat_len && ei < pat_len
+        terminates by si
+    {
+        transition this.scan_pattern[si] == this.scan_pattern[ei] {
+            true -> {
+                let next_len: u64 = ((len as u64 + |numeric_policy|::Saturating) + (1 as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
+                transition si == 0 || ei == 0 {
+                    true -> (next_len),
+                    false -> walk_suffix(this, si - 1, ei - 1, next_len, pat_len)
+                }
+            },
+            false -> (len)
+        }
+    }
+
+    machine suffix_pass(this: @mutable ScalarByteArrayByteScan, pat_idx: u64, pat_len: u64, align_size: u64)
+        requires pat_len >= 1 && pat_len <= 64 && align_size >= 1
+        terminates by (pat_idx, pat_len) -> |nat|::Nat::BoundedDistance
+    {
+        let last: u64 = pat_len - 1;
+        transition pat_idx < last {
+            true -> {
+                let slen: u64 = suffix_len_at(this, pat_idx, pat_len);
+                let shift_idx: u64 = ((last as u64 + |numeric_policy|::Saturating) - (slen as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
+                let opt_a: u64 = ((pat_len as u64 + |numeric_policy|::Saturating) - (slen as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
+                let opt_b: u64 = ((last as u64 + |numeric_policy|::Saturating) - (pat_idx as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
+                let best: u64 = byte_array_round_up_to_alignment(byte_array_u64_min(opt_a, opt_b), align_size);
+                transition shift_idx < 64 {
+                    true -> {
+                        this.matching_suffix_shift_table[shift_idx] =
+                            byte_array_u64_min(this.matching_suffix_shift_table[shift_idx], best);
+                        transition { _ -> suffix_pass(this, pat_idx + 1, pat_len, align_size) }
+                    },
+                    false -> suffix_pass(this, pat_idx + 1, pat_len, align_size)
+                }
+            },
+            false -> {}
+        }
+    }
+}
+
+public machine scalar_byte_array_byte_scan_next(
+    this: @mutable ScalarByteArrayByteScan,
+    current_values: @[u8]
+) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion {
+    transition this.supported && !this.finalized_tail {
+        true -> start(this, current_values),
+        false -> (|snapshot_region_filter_run_length_encoder|::EmittedRegion::Empty)
+    }
+
+    machine start(
+        this: @mutable ScalarByteArrayByteScan,
+        current_values: @[u8]
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion {
+        let pat_len: u64 = this.pattern_length;
+        let align: u64 = this.memory_alignment_size;
+        let eff_len: u64 = match this.region_size < current_values.length {
+            true -> this.region_size,
+            false -> current_values.length
+        };
+        let start_scan_idx: u64 = this.scan_index;
+        transition pat_len >= 1 && pat_len <= 64 && align >= 1 && eff_len >= 1 && eff_len <= current_values.length && start_scan_idx <= eff_len - 1 {
+            true -> start_checked(this, current_values, start_scan_idx, eff_len - 1, eff_len, pat_len, pat_len - 1, align),
+            false -> finish_tail(this)
+        }
+    }
+
+    machine start_checked(
+        this: @mutable ScalarByteArrayByteScan,
+        current_values: @[u8],
+        start_scan_idx: u64,
+        max_end: u64,
+        eff_len: u64,
+        pat_len: u64,
+        last_idx: u64,
+        align: u64
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
+        requires pat_len >= 1 && pat_len <= 64 && last_idx == pat_len - 1 && align >= 1 && eff_len <= current_values.length && start_scan_idx <= max_end && max_end < eff_len
+    {
+        transition last_idx <= max_end - start_scan_idx {
+            true -> dispatch_mode(this, current_values, start_scan_idx + last_idx, eff_len, pat_len, last_idx, align),
+            false -> finish_tail(this)
+        }
+    }
+
+    machine dispatch_mode(
+        this: @mutable ScalarByteArrayByteScan,
+        current_values: @[u8],
+        end_pos: u64,
+        eff_len: u64,
+        pat_len: u64,
+        last_idx: u64,
+        align: u64
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
+        requires pat_len >= 1 && pat_len <= 64 && last_idx == pat_len - 1 && align >= 1 && eff_len <= current_values.length && last_idx <= end_pos
+    {
+        transition this.has_mask {
+            true -> masked_loop(this, current_values, end_pos, eff_len, pat_len, last_idx, align),
+            false -> unmasked_loop(this, current_values, end_pos, eff_len, pat_len, last_idx, align)
+        }
+    }
+
+    // ---- Unmasked Boyer-Moore tight loop ----
+    // Returns `pat_len` on full match, or the mismatching pattern index `0..pat_len-1`.
+    machine unmasked_probe_idx(
+        this: @ScalarByteArrayByteScan,
+        current_values: @[u8],
+        pos: u64,
+        inv: u64,
+        pat_len: u64
+    ) -> u64
+        requires pat_len >= 1 && pat_len <= 64 && pos < current_values.length && inv < pat_len && inv <= pos
+        terminates by inv
+    {
+        transition current_values[pos] == this.scan_pattern[inv] {
+            true -> {
+                transition inv > 0 {
+                    true -> unmasked_probe_idx(this, current_values, pos - 1, inv - 1, pat_len),
+                    false -> (pat_len)
+                }
+            },
+            false -> (inv)
+        }
+    }
+
+    machine compute_unmasked_shift(
+        this: @ScalarByteArrayByteScan,
+        cur_b: u8,
+        inv: u64,
+        pat_len: u64,
+        align: u64
+    ) -> u64
+        requires pat_len >= 1 && pat_len <= 64 && inv < pat_len && align >= 1
+    {
+        let rm_u8: u8 = this.mismatch_index_table[(cur_b) as u64];
+        let raw_bad: u64 = match rm_u8 == 255u8 {
+            true -> inv + 1,
+            false -> match (rm_u8 as u64) < inv {
+                true -> inv - (rm_u8 as u64),
+                false -> 1
+            }
+        };
+        let bad_shift: u64 = match align == 1 {
+            true -> raw_bad,
+            false -> byte_array_round_up_to_alignment(raw_bad, align)
+        };
+        let good_shift: u64 = match inv + 2 < pat_len {
+            true -> this.matching_suffix_shift_table[inv + 1],
+            false -> 0
+        };
+        let shift_raw: u64 = match good_shift > 0 && good_shift < bad_shift {
+            true -> good_shift,
+            false -> bad_shift
+        };
+        transition shift_raw > align {
+            true -> (shift_raw),
+            false -> (align)
+        }
+    }
+
+    machine unmasked_loop(
+        this: @mutable ScalarByteArrayByteScan,
+        current_values: @[u8],
+        end_pos: u64,
+        eff_len: u64,
+        pat_len: u64,
+        last_idx: u64,
+        align: u64
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
+        requires pat_len >= 1 && pat_len <= 64 && last_idx == pat_len - 1 && align >= 1 && eff_len <= current_values.length && last_idx <= end_pos
+        terminates by (end_pos, eff_len) -> |nat|::Nat::BoundedDistance
+    {
+        transition end_pos < eff_len {
+            true -> unmasked_step(this, current_values, end_pos, eff_len, pat_len, last_idx, align),
+            false -> finish_tail(this)
+        }
+    }
+
+    machine unmasked_step(
+        this: @mutable ScalarByteArrayByteScan,
+        current_values: @[u8],
+        end_pos: u64,
+        eff_len: u64,
+        pat_len: u64,
+        last_idx: u64,
+        align: u64
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
+        requires pat_len >= 1 && pat_len <= 64 && last_idx == pat_len - 1 && align >= 1 && eff_len <= current_values.length && last_idx <= end_pos && end_pos < eff_len
+        terminates by (end_pos, eff_len) -> |nat|::Nat::BoundedDistance
+    {
+        let tail_b: u8 = current_values[end_pos];
+        transition tail_b == this.scan_pattern[last_idx] {
+            false -> {
+                let raw_shift: u64 = compute_unmasked_shift(this, tail_b, last_idx, pat_len, align);
+                transition raw_shift >= 1 {
+                    true -> unmasked_miss(this, current_values, end_pos, eff_len, pat_len, last_idx, align, raw_shift),
+                    false -> unmasked_miss(this, current_values, end_pos, eff_len, pat_len, last_idx, align, 1)
+                }
+            },
+            true -> {
+                let inv: u64 = match last_idx > 0 {
+                    true -> unmasked_probe_idx(this, current_values, end_pos - 1, last_idx - 1, pat_len),
+                    false -> pat_len
+                };
+                transition inv < pat_len {
+                    true -> {
+                        let delta: u64 = last_idx - inv;
+                        let cur_b: u8 = current_values[end_pos - delta];
+                        let raw_shift: u64 = compute_unmasked_shift(this, cur_b, inv, pat_len, align);
+                        transition raw_shift >= 1 {
+                            true -> unmasked_miss(this, current_values, end_pos, eff_len, pat_len, last_idx, align, raw_shift),
+                            false -> unmasked_miss(this, current_values, end_pos, eff_len, pat_len, last_idx, align, 1)
+                        }
+                    },
+                    false -> {
+                        this.encoder.run_length = ((this.encoder.run_length as u64 + |numeric_policy|::Saturating) + (align as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
+                        this.encoder.is_encoding = true;
+                        transition align <= eff_len - end_pos {
+                            true -> {
+                                let next_end: u64 = end_pos + align;
+                                this.scan_index = next_end - last_idx;
+                                transition { _ -> unmasked_loop(this, current_values, next_end, eff_len, pat_len, last_idx, align) }
+                            },
+                            false -> {
+                                this.scan_index = eff_len;
+                                transition { _ -> finish_tail(this) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    machine unmasked_miss(
+        this: @mutable ScalarByteArrayByteScan,
+        current_values: @[u8],
+        end_pos: u64,
+        eff_len: u64,
+        pat_len: u64,
+        last_idx: u64,
+        align: u64,
+        shift: u64
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
+        requires pat_len >= 1 && pat_len <= 64 && last_idx == pat_len - 1 && align >= 1 && eff_len <= current_values.length && last_idx <= end_pos && end_pos < eff_len && shift >= 1
+        terminates by (end_pos, eff_len) -> |nat|::Nat::BoundedDistance
+    {
+        transition this.encoder.is_encoding {
+            true -> {
+                let emitted: |snapshot_region_filter_run_length_encoder|::EmittedRegion =
+                    |snapshot_region_filter_run_length_encoder|::snapshot_region_filter_run_length_encoder_finalize_current_encode_with_padding(@mutable this.encoder, shift, this.data_type_size_padding);
+                let has_region: bool = |snapshot_region_filter_run_length_encoder|::emitted_region_is_region(@emitted);
+                transition shift <= eff_len - end_pos {
+                    true -> {
+                        let next_end: u64 = end_pos + shift;
+                        this.scan_index = next_end - last_idx;
+                        transition has_region {
+                            true -> (emitted),
+                            false -> unmasked_loop(this, current_values, next_end, eff_len, pat_len, last_idx, align)
+                        }
+                    },
+                    false -> {
+                        this.scan_index = eff_len;
+                        transition has_region {
+                            true -> (emitted),
+                            false -> finish_tail(this)
+                        }
+                    }
+                }
+            },
+            false -> {
+                this.encoder.run_length_current_address =
+                    ((this.encoder.run_length_current_address as u64 + |numeric_policy|::Saturating) + (shift as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
+                transition shift <= eff_len - end_pos {
+                    true -> unmasked_loop(this, current_values, end_pos + shift, eff_len, pat_len, last_idx, align),
+                    false -> finish_tail(this)
+                }
+            }
+        }
+    }
+
+    // ---- Masked Boyer-Moore tight loop ----
+    machine masked_probe_idx(
+        this: @ScalarByteArrayByteScan,
+        current_values: @[u8],
+        pos: u64,
+        inv: u64,
+        pat_len: u64
+    ) -> u64
+        requires pat_len >= 1 && pat_len <= 64 && pos < current_values.length && inv < pat_len && inv <= pos
+        terminates by inv
+    {
+        transition (current_values[pos] & this.scan_mask[inv]) == this.scan_pattern[inv] {
+            true -> {
+                transition inv > 0 {
+                    true -> masked_probe_idx(this, current_values, pos - 1, inv - 1, pat_len),
+                    false -> (pat_len)
+                }
+            },
+            false -> (inv)
+        }
+    }
+
+    machine masked_loop(
+        this: @mutable ScalarByteArrayByteScan,
+        current_values: @[u8],
+        end_pos: u64,
+        eff_len: u64,
+        pat_len: u64,
+        last_idx: u64,
+        align: u64
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
+        requires pat_len >= 1 && pat_len <= 64 && last_idx == pat_len - 1 && align >= 1 && eff_len <= current_values.length && last_idx <= end_pos
+        terminates by (end_pos, eff_len) -> |nat|::Nat::BoundedDistance
+    {
+        transition end_pos < eff_len {
+            true -> masked_step(this, current_values, end_pos, eff_len, pat_len, last_idx, align),
+            false -> finish_tail(this)
+        }
+    }
+
+    machine masked_step(
+        this: @mutable ScalarByteArrayByteScan,
+        current_values: @[u8],
+        end_pos: u64,
+        eff_len: u64,
+        pat_len: u64,
+        last_idx: u64,
+        align: u64
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
+        requires pat_len >= 1 && pat_len <= 64 && last_idx == pat_len - 1 && align >= 1 && eff_len <= current_values.length && last_idx <= end_pos && end_pos < eff_len
+        terminates by (end_pos, eff_len) -> |nat|::Nat::BoundedDistance
+    {
+        let tail_b: u8 = current_values[end_pos];
+        transition (tail_b & this.scan_mask[last_idx]) == this.scan_pattern[last_idx] {
+            false -> {
+                let raw_shift: u64 = compute_masked_shift(this, tail_b, last_idx, align);
+                transition raw_shift >= 1 {
+                    true -> masked_miss(this, current_values, end_pos, eff_len, pat_len, last_idx, align, raw_shift),
+                    false -> masked_miss(this, current_values, end_pos, eff_len, pat_len, last_idx, align, 1)
+                }
+            },
+            true -> {
+                let inv: u64 = match last_idx > 0 {
+                    true -> masked_probe_idx(this, current_values, end_pos - 1, last_idx - 1, pat_len),
+                    false -> pat_len
+                };
+                transition inv < pat_len {
+                    true -> {
+                        let delta: u64 = last_idx - inv;
+                        let cur_b: u8 = current_values[end_pos - delta];
+                        let raw_shift: u64 = compute_masked_shift(this, cur_b, inv, align);
+                        transition raw_shift >= 1 {
+                            true -> masked_miss(this, current_values, end_pos, eff_len, pat_len, last_idx, align, raw_shift),
+                            false -> masked_miss(this, current_values, end_pos, eff_len, pat_len, last_idx, align, 1)
+                        }
+                    },
+                    false -> {
+                        this.encoder.run_length = ((this.encoder.run_length as u64 + |numeric_policy|::Saturating) + (align as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
+                        this.encoder.is_encoding = true;
+                        transition align <= eff_len - end_pos {
+                            true -> {
+                                let next_end: u64 = end_pos + align;
+                                this.scan_index = next_end - last_idx;
+                                transition { _ -> masked_loop(this, current_values, next_end, eff_len, pat_len, last_idx, align) }
+                            },
+                            false -> {
+                                this.scan_index = eff_len;
+                                transition { _ -> finish_tail(this) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    machine compute_masked_shift(this: @ScalarByteArrayByteScan, cur_b: u8, inv: u64, align: u64) -> u64
+        requires inv < 64 && align >= 1
+    {
+        let raw_shift: u64 = masked_safe_shift(this, cur_b, inv, align);
+        transition raw_shift > align {
+            true -> (raw_shift),
+            false -> (align)
+        }
+    }
+
+    machine masked_safe_shift(this: @ScalarByteArrayByteScan, cur_b: u8, inv: u64, align: u64) -> u64
+        requires inv < 64 && align >= 1
+    {
+        transition inv > 0 {
+            true -> walk_compat(this, cur_b, inv, inv - 1, align),
+            false -> (align)
+        }
+    }
+
+    machine walk_compat(this: @ScalarByteArrayByteScan, cur_b: u8, inv: u64, compat: u64, align: u64) -> u64
+        requires inv < 64 && compat < inv && align >= 1
+        terminates by compat
+    {
+        transition (cur_b & this.scan_mask[compat]) == this.scan_pattern[compat] {
+            true -> {
+                let raw: u64 = inv - compat;
+                match align == 1 {
+                    true -> raw,
+                    false -> byte_array_round_up_to_alignment(raw, align)
+                }
+            },
+            false -> {
+                transition compat > 0 {
+                    true -> walk_compat(this, cur_b, inv, compat - 1, align),
+                    false -> match align == 1 {
+                        true -> inv + 1,
+                        false -> byte_array_round_up_to_alignment(inv + 1, align)
+                    }
+                }
+            }
+        }
+    }
+
+    machine masked_miss(
+        this: @mutable ScalarByteArrayByteScan,
+        current_values: @[u8],
+        end_pos: u64,
+        eff_len: u64,
+        pat_len: u64,
+        last_idx: u64,
+        align: u64,
+        shift: u64
+    ) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion
+        requires pat_len >= 1 && pat_len <= 64 && last_idx == pat_len - 1 && align >= 1 && eff_len <= current_values.length && last_idx <= end_pos && end_pos < eff_len && shift >= 1
+        terminates by (end_pos, eff_len) -> |nat|::Nat::BoundedDistance
+    {
+        transition this.encoder.is_encoding {
+            true -> {
+                let emitted: |snapshot_region_filter_run_length_encoder|::EmittedRegion =
+                    |snapshot_region_filter_run_length_encoder|::snapshot_region_filter_run_length_encoder_finalize_current_encode_with_padding(@mutable this.encoder, shift, this.data_type_size_padding);
+                let has_region: bool = |snapshot_region_filter_run_length_encoder|::emitted_region_is_region(@emitted);
+                transition shift <= eff_len - end_pos {
+                    true -> {
+                        let next_end: u64 = end_pos + shift;
+                        this.scan_index = next_end - last_idx;
+                        transition has_region {
+                            true -> (emitted),
+                            false -> masked_loop(this, current_values, next_end, eff_len, pat_len, last_idx, align)
+                        }
+                    },
+                    false -> {
+                        this.scan_index = eff_len;
+                        transition has_region {
+                            true -> (emitted),
+                            false -> finish_tail(this)
+                        }
+                    }
+                }
+            },
+            false -> {
+                this.encoder.run_length_current_address =
+                    ((this.encoder.run_length_current_address as u64 + |numeric_policy|::Saturating) + (shift as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
+                transition shift <= eff_len - end_pos {
+                    true -> masked_loop(this, current_values, end_pos + shift, eff_len, pat_len, last_idx, align),
+                    false -> finish_tail(this)
+                }
+            }
+        }
+    }
+
+    machine finish_tail(this: @mutable ScalarByteArrayByteScan) -> |snapshot_region_filter_run_length_encoder|::EmittedRegion {
+        this.finalized_tail = true;
+        let emitted: |snapshot_region_filter_run_length_encoder|::EmittedRegion =
+            |snapshot_region_filter_run_length_encoder|::snapshot_region_filter_run_length_encoder_finalize_current_encode_with_padding(@mutable this.encoder, 0, this.data_type_size_padding);
+        let has_region: bool = |snapshot_region_filter_run_length_encoder|::emitted_region_is_region(@emitted);
+        transition has_region {
+            true -> (emitted),
+            false -> (|snapshot_region_filter_run_length_encoder|::EmittedRegion::Empty)
+        }
+    }
+}
