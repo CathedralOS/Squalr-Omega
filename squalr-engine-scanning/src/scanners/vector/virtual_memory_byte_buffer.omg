@@ -1,0 +1,278 @@
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/memory/extent.omg as extent;
+use {omega}/language/core/memory/run.omg as run;
+use {system}/virtual_memory.omg as vm;
+use {squalr_engine_api}/src/structures/data_types/data_type_ref.omg;
+use {squalr_engine_api}/src/structures/scanning/filters/snapshot_region_filter.omg;
+use {squalr_engine_api}/src/structures/scanning/filters/snapshot_region_filter_collection.omg;
+use {squalr_engine_api}/src/structures/scanning/plans/element_scan/snapshot_filter_element_scan_plan.omg;
+use src/scanners/vector/parallel_region_scanner.omg;
+
+// OS virtual-memory-backed dynamic 4 KiB page buffer (`mmap`/`VirtualAlloc`) for
+// unbounded snapshot region storage and direct hardware-SIMD scanning without
+// fixed inline array capacity limits.
+
+public domain<T> T::ScanPagePlacement;
+
+public data ScanPage4K {
+    bytes: [u8; 4096];
+}
+
+public data VirtualMemoryByteBuffer {
+    storage: |run|::Run<ScanPage4K in ScanPagePlacement, ScanPage4K> in |run|::Run::Live<ScanPage4K in ScanPagePlacement, ScanPage4K>;
+    logical_length: u64;
+}
+
+public data VmByteBufferResult {
+    case Ok(buffer: VirtualMemoryByteBuffer);
+    case Failed(code: i32);
+}
+
+public machine vm_byte_buffer_allocate(min_bytes: u64) -> VmByteBufferResult
+reaches |vm|::OsPageMemory
+crashes? Trap
+crashes? Abort
+{
+    let page_bytes: u64 = |vm|::page_round_up_4k(min_bytes);
+    transition page_bytes == 0u64 {
+        true -> (VmByteBufferResult::Failed { code: -12 }),
+        false -> try_alloc(min_bytes, page_bytes)
+    }
+
+    machine try_alloc(min_bytes: u64, page_bytes: u64) -> VmByteBufferResult
+        reaches |vm|::OsPageMemory
+        crashes? Trap
+        crashes? Abort
+    {
+        transition |vm|::VirtualMemoryHost::try_allocate(page_bytes) {
+            |vm|::VirtualMemoryResult::Ok { extent } -> wrap_extent(move extent, min_bytes),
+            |vm|::VirtualMemoryResult::Failed { code } -> (VmByteBufferResult::Failed { code: code })
+        }
+    }
+
+    machine wrap_extent(
+        storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        logical_length: u64
+    ) -> VmByteBufferResult
+        reaches none
+        crashes? Trap
+        crashes? Abort
+    {
+        let live: |run|::Run<ScanPage4K in ScanPagePlacement, ScanPage4K> in |run|::Run::Live<ScanPage4K in ScanPagePlacement, ScanPage4K> =
+            |run|::Run::initialize_zeroed::<ScanPage4K in ScanPagePlacement, ScanPage4K>(move storage);
+        VmByteBufferResult::Ok {
+            buffer: VirtualMemoryByteBuffer {
+                storage: move live,
+                logical_length: logical_length,
+            },
+        }
+    }
+}
+
+public machine vm_byte_buffer_release(buffer: VirtualMemoryByteBuffer)
+reaches |vm|::OsPageMemory
+crashes? Trap
+crashes? Abort
+{
+    let retired: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant =
+        |run|::Run::retire_plain::<ScanPage4K in ScanPagePlacement, ScanPage4K>(move buffer.storage);
+    |vm|::VirtualMemoryHost::deallocate(move retired);
+}
+
+public machine vm_byte_buffer_logical_length(buffer: @VirtualMemoryByteBuffer) -> u64
+reaches none
+{
+    buffer.logical_length
+}
+
+public machine vm_byte_buffer_page_count(buffer: @VirtualMemoryByteBuffer) -> u64
+reaches none
+{
+    let pages: @[ScanPage4K] = |run|::Run::as_slice(@buffer.storage);
+    pages.length
+}
+
+public machine scan_page_write_bytes(page: @mutable ScanPage4K, src: @[u8]) -> u64
+reaches none
+{
+    copy_page(page, src, 0)
+
+    machine copy_page(page: @mutable ScanPage4K, src: @[u8], i: u64) -> u64
+        requires i <= src.length && i <= 4096
+        terminates by (i, 4096u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition i < src.length && i < 4096 {
+            true -> step(page, src, i),
+            false -> (i)
+        }
+        machine step(page: @mutable ScanPage4K, src: @[u8], i: u64) -> u64
+            requires i < src.length && i < 4096
+            terminates by (i, 4096u64) -> |nat|::Nat::BoundedDistance
+        {
+            page.bytes[i] = src[i];
+            transition { _ -> copy_page(page, src, i + 1) }
+        }
+    }
+}
+
+public machine scan_page_read_bytes(page: @ScanPage4K, dst: @mutable [u8]) -> u64
+reaches none
+{
+    copy_out(page, dst, 0)
+
+    machine copy_out(page: @ScanPage4K, dst: @mutable [u8], i: u64) -> u64
+        requires i <= dst.length && i <= 4096
+        terminates by (i, 4096u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition i < dst.length && i < 4096 {
+            true -> step(page, dst, i),
+            false -> (i)
+        }
+        machine step(page: @ScanPage4K, dst: @mutable [u8], i: u64) -> u64
+            requires i < dst.length && i < 4096
+            terminates by (i, 4096u64) -> |nat|::Nat::BoundedDistance
+        {
+            dst[i] = page.bytes[i];
+            transition { _ -> copy_out(page, dst, i + 1) }
+        }
+    }
+}
+
+public machine scan_page_simd_into(
+    cur_page: @ScanPage4K,
+    prev_page: @ScanPage4K,
+    page_base_address: u64,
+    page_valid_bytes: u64,
+    plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+    data_type_ref: @|data_type_ref|::DataTypeRef,
+    collected: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection
+) -> u64
+reaches none
+crashes? Abort
+{
+    let len: u64 = clamp_4k(page_valid_bytes);
+    transition len > 0 {
+        true -> run(cur_page, prev_page, page_base_address, len, plan, data_type_ref, collected),
+        false -> (0)
+    }
+
+    machine clamp_4k(n: u64) -> u64 ensures result <= 4096 {
+        transition n <= 4096 { true -> (n), false -> (4096) }
+    }
+
+    machine run(
+        cur_page: @ScanPage4K,
+        prev_page: @ScanPage4K,
+        page_base_address: u64,
+        len: u64,
+        plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+        data_type_ref: @|data_type_ref|::DataTypeRef,
+        collected: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection
+    ) -> u64
+        requires len <= 4096
+        reaches none
+        crashes? Abort
+    {
+        let page_filter: |snapshot_region_filter|::SnapshotRegionFilter =
+            |snapshot_region_filter|::snapshot_region_filter_new(page_base_address, len);
+        let page_matches: |snapshot_region_filter_collection|::SnapshotRegionFilterCollection =
+            |parallel_region_scanner|::scan_raw_bytes_single(
+                @page_filter,
+                @cur_page.bytes[0..len],
+                @prev_page.bytes[0..len],
+                plan,
+                data_type_ref
+            );
+        |parallel_region_scanner|::merge_strip_collection_into(collected, @page_matches)
+    }
+}
+
+public machine vm_byte_buffer_write_page(
+    buffer: @mutable VirtualMemoryByteBuffer,
+    page_index: u64,
+    src: @[u8]
+) -> u64
+reaches none
+{
+    let pages: @mutable [ScanPage4K] = |run|::Run::as_mut_slice(@mutable buffer.storage);
+    transition page_index < pages.length {
+        true -> invoke_write(pages, page_index, src),
+        false -> (0)
+    }
+
+    machine invoke_write(pages: @mutable [ScanPage4K], page_index: u64, src: @[u8]) -> u64
+        requires page_index < pages.length
+        reaches none
+    {
+        scan_page_write_bytes(@mutable pages[page_index], src)
+    }
+}
+
+public machine vm_byte_buffer_read_page(
+    buffer: @VirtualMemoryByteBuffer,
+    page_index: u64,
+    dst: @mutable [u8]
+) -> u64
+reaches none
+{
+    let pages: @[ScanPage4K] = |run|::Run::as_slice(@buffer.storage);
+    transition page_index < pages.length {
+        true -> invoke_read(pages, page_index, dst),
+        false -> (0)
+    }
+
+    machine invoke_read(pages: @[ScanPage4K], page_index: u64, dst: @mutable [u8]) -> u64
+        requires page_index < pages.length
+        reaches none
+    {
+        scan_page_read_bytes(@pages[page_index], dst)
+    }
+}
+
+// Scans a single 4 KiB OS-mapped page directly with 128/256-bit integer + IEEE
+// float hardware SIMD and merges contiguous runs across page boundaries.
+public machine vm_byte_buffer_scan_page_into(
+    current_buf: @VirtualMemoryByteBuffer,
+    previous_buf: @VirtualMemoryByteBuffer,
+    page_index: u64,
+    page_base_address: u64,
+    page_valid_bytes: u64,
+    plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+    data_type_ref: @|data_type_ref|::DataTypeRef,
+    collected: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection
+) -> u64
+reaches none
+crashes? Abort
+{
+    let cur_pages: @[ScanPage4K] = |run|::Run::as_slice(@current_buf.storage);
+    let prev_pages: @[ScanPage4K] = |run|::Run::as_slice(@previous_buf.storage);
+    transition page_index < cur_pages.length && page_index < prev_pages.length {
+        true -> invoke_scan(cur_pages, prev_pages, page_index, page_base_address, page_valid_bytes, plan, data_type_ref, collected),
+        false -> (0)
+    }
+
+    machine invoke_scan(
+        cur_pages: @[ScanPage4K],
+        prev_pages: @[ScanPage4K],
+        page_index: u64,
+        page_base_address: u64,
+        page_valid_bytes: u64,
+        plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+        data_type_ref: @|data_type_ref|::DataTypeRef,
+        collected: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection
+    ) -> u64
+        requires page_index < cur_pages.length && page_index < prev_pages.length
+        reaches none
+        crashes? Abort
+    {
+        scan_page_simd_into(
+            @cur_pages[page_index],
+            @prev_pages[page_index],
+            page_base_address,
+            page_valid_bytes,
+            plan,
+            data_type_ref,
+            collected
+        )
+    }
+}
