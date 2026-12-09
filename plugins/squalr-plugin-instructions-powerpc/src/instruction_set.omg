@@ -1,0 +1,803 @@
+use {omega}/language/core/math/nat.omg;
+use {squalr_engine_api}/src/plugins/instruction_set/instruction_sequence_parser.omg;
+use {squalr_engine_api}/src/plugins/instruction_set/parsed_instruction.omg;
+use src/powerpc_memory_operand.omg;
+use src/powerpc_register.omg;
+
+// Port of plugins/squalr-plugin-instructions-powerpc/src/instruction_set.rs:
+// PowerPC32 big-endian assembler and disassembler supporting `nop`, `blr`,
+// `b`/`bl` (with label resolution and label emission on disassembly), `li`,
+// `addi`, `lwz`, `stw`, `mr`, NOP fill, and `tw 31, r0, r0` software breakpoint.
+public data PowerPc32BeInstructionSet [copy] {}
+
+public data PowerPcAssembleResult [copy] {
+    ok: bool;
+    written: u64;
+}
+
+public data PowerPcDisassembleResult [copy] {
+    ok: bool;
+    written: u64;
+}
+
+data EncodedWord [copy] {
+    ok: bool;
+    word: u32;
+}
+
+data DecodedEntry [copy] {
+    is_branch: bool;
+    is_bl: bool;
+    target_address: i64;
+    text: [u8; 48];
+    text_len: u64;
+}
+
+public machine powerpc32be_instruction_set_new() -> PowerPc32BeInstructionSet {
+    PowerPc32BeInstructionSet {}
+}
+
+public machine powerpc32be_get_instruction_set_id() -> @[u8] {
+    "ppc32be"
+}
+
+public machine powerpc32be_get_display_name() -> @[u8] {
+    "PowerPC32 BE"
+}
+
+public machine powerpc32be_get_max_instruction_size() -> u64 {
+    4
+}
+
+public machine powerpc32be_get_first_instruction_length(instruction_bytes: @[u8]) -> u64 {
+    transition instruction_bytes.length >= 4 {
+        true -> (4),
+        false -> (0)
+    }
+}
+
+public machine powerpc32be_build_software_breakpoint(out: @mutable [u8]) -> u64 {
+    transition out.length >= 4 {
+        true -> write_be32(out, 0, 0x7FE00008),
+        false -> (0)
+    }
+}
+
+public machine powerpc32be_build_no_operation_fill(byte_count: u64, out: @mutable [u8]) -> PowerPcAssembleResult {
+    transition {
+        byte_count == 0 -> (PowerPcAssembleResult { ok: true, written: 0 }),
+        byte_count % 4 == 0 && byte_count <= out.length -> fill_loop(0, byte_count, out),
+        _ -> (PowerPcAssembleResult { ok: false, written: 0 })
+    }
+
+    machine fill_loop(pos: u64, byte_count: u64, out: @mutable [u8]) -> PowerPcAssembleResult
+        requires pos <= byte_count && byte_count <= out.length
+        terminates by (pos, byte_count) -> |nat|::Nat::BoundedDistance
+    {
+        transition byte_count >= 4 && pos <= byte_count - 4 {
+            true -> step(pos, byte_count, out),
+            false -> (PowerPcAssembleResult { ok: true, written: pos })
+        }
+    }
+
+    machine step(pos: u64, byte_count: u64, out: @mutable [u8]) -> PowerPcAssembleResult
+        requires byte_count >= 4 && pos <= byte_count - 4 && byte_count <= out.length
+        terminates by (pos, byte_count) -> |nat|::Nat::BoundedDistance
+    {
+        let next: u64 = write_be32(out, pos, 0x60000000);
+        fill_loop(next, byte_count, out)
+    }
+}
+
+machine write_be32(out: @mutable [u8], pos: u64, word: u32) -> u64
+    requires out.length >= 4 && pos <= out.length - 4
+    ensures result == pos + 4
+{
+    out[pos] = ((word >> 24) & 0xFF) as u8;
+    out[pos + 1] = ((word >> 16) & 0xFF) as u8;
+    out[pos + 2] = ((word >> 8) & 0xFF) as u8;
+    out[pos + 3] = (word & 0xFF) as u8;
+    (pos + 4)
+}
+
+machine load_be32(bytes: @[u8], pos: u64) -> u32
+    requires bytes.length >= 4 && pos <= bytes.length - 4
+{
+    let b0: u32 = bytes[pos] as u32;
+    let b1: u32 = bytes[pos + 1] as u32;
+    let b2: u32 = bytes[pos + 2] as u32;
+    let b3: u32 = bytes[pos + 3] as u32;
+    (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+}
+
+machine i16_to_low16_u32(val: i16) -> u32 {
+    let wide: i64 = val as i64;
+    transition wide < 0 {
+        true -> ((wide + 65536) as u32),
+        false -> (wide as u32)
+    }
+}
+
+machine low16_u32_to_i16(word: u32) -> i16 {
+    let low: i64 = (word & 0xFFFF) as i64;
+    transition low >= 32768 {
+        true -> ((low - 65536) as i16),
+        false -> (low as i16)
+    }
+}
+
+machine sign_extend_branch_delta(encoded_delta: u32) -> i64
+    ensures -67108864 <= result && result <= 67108864
+{
+    let raw: u32 = encoded_delta & 0x03FFFFFC;
+    transition (raw & 0x02000000) != 0 {
+        true -> ((raw as i64) - 67108864),
+        false -> (raw as i64)
+    }
+}
+
+machine extract_reg_operand(instr: @|parsed_instruction|::ParsedInstruction, op_idx: u64) -> |powerpc_register|::ParsedPowerPcRegister
+    requires op_idx < 6
+{
+    transition op_idx < instr.operand_count {
+        true -> check_kind(instr, op_idx),
+        false -> (|powerpc_register|::ParsedPowerPcRegister { ok: false, index: 0 })
+    }
+
+    machine check_kind(instr: @|parsed_instruction|::ParsedInstruction, op_idx: u64) -> |powerpc_register|::ParsedPowerPcRegister
+        requires op_idx < 6
+    {
+        let op: |parsed_instruction|::InstructionOperand = instr.operands[op_idx];
+        transition op.kind {
+            |parsed_instruction|::InstructionOperandKind::Identifier -> parse_id(@op),
+            _ -> (|powerpc_register|::ParsedPowerPcRegister { ok: false, index: 0 })
+        }
+    }
+
+    machine parse_id(op: @|parsed_instruction|::InstructionOperand) -> |powerpc_register|::ParsedPowerPcRegister {
+        let len: u64 = match op.identifier_len <= 64 {
+            true -> op.identifier_len,
+            false -> 64
+        };
+        |powerpc_register|::parse_powerpc_register_name(@op.identifier[0..len])
+    }
+}
+
+data ParsedImm16Op [copy] {
+    ok: bool;
+    value: i16;
+}
+
+machine extract_i16_operand(instr: @|parsed_instruction|::ParsedInstruction, op_idx: u64) -> ParsedImm16Op
+    requires op_idx < 6
+{
+    transition op_idx < instr.operand_count {
+        true -> check_kind(instr, op_idx),
+        false -> (ParsedImm16Op { ok: false, value: 0 })
+    }
+
+    machine check_kind(instr: @|parsed_instruction|::ParsedInstruction, op_idx: u64) -> ParsedImm16Op
+        requires op_idx < 6
+    {
+        let op: |parsed_instruction|::InstructionOperand = instr.operands[op_idx];
+        transition op.kind {
+            |parsed_instruction|::InstructionOperandKind::Immediate -> check_range(op.immediate),
+            _ -> (ParsedImm16Op { ok: false, value: 0 })
+        }
+    }
+
+    machine check_range(v: i64) -> ParsedImm16Op {
+        transition v >= -32768 && v <= 32767 {
+            true -> (ParsedImm16Op { ok: true, value: v as i16 }),
+            false -> (ParsedImm16Op { ok: false, value: 0 })
+        }
+    }
+}
+
+machine encode_single_instruction(
+    instr: @|parsed_instruction|::ParsedInstruction,
+    current_addr: i64,
+    seq: @|parsed_instruction|::ParsedInstructionSequence
+) -> EncodedWord
+    requires current_addr >= 0 && current_addr <= 1048576
+{
+    transition {
+        |parsed_instruction|::parsed_instruction_mnemonic_is(instr, "nop") && instr.operand_count == 0 ->
+            (EncodedWord { ok: true, word: 0x60000000 }),
+        |parsed_instruction|::parsed_instruction_mnemonic_is(instr, "blr") && instr.operand_count == 0 ->
+            (EncodedWord { ok: true, word: 0x4E800020 }),
+        |parsed_instruction|::parsed_instruction_mnemonic_is(instr, "b") ->
+            encode_branch(instr, current_addr, seq, false),
+        |parsed_instruction|::parsed_instruction_mnemonic_is(instr, "bl") ->
+            encode_branch(instr, current_addr, seq, true),
+        |parsed_instruction|::parsed_instruction_mnemonic_is(instr, "li") ->
+            encode_li(instr),
+        |parsed_instruction|::parsed_instruction_mnemonic_is(instr, "addi") ->
+            encode_addi(instr),
+        |parsed_instruction|::parsed_instruction_mnemonic_is(instr, "lwz") ->
+            encode_load_store(instr, 0x80000000),
+        |parsed_instruction|::parsed_instruction_mnemonic_is(instr, "stw") ->
+            encode_load_store(instr, 0x90000000),
+        |parsed_instruction|::parsed_instruction_mnemonic_is(instr, "mr") ->
+            encode_mr(instr),
+        _ -> (EncodedWord { ok: false, word: 0 })
+    }
+
+    machine encode_branch(
+        instr: @|parsed_instruction|::ParsedInstruction,
+        current_addr: i64,
+        seq: @|parsed_instruction|::ParsedInstructionSequence,
+        is_bl: bool
+    ) -> EncodedWord
+        requires current_addr >= 0 && current_addr <= 1048576
+    {
+        transition instr.operand_count == 1 {
+            true -> resolve_target(instr, current_addr, seq, is_bl),
+            false -> (EncodedWord { ok: false, word: 0 })
+        }
+    }
+
+    machine resolve_target(
+        instr: @|parsed_instruction|::ParsedInstruction,
+        current_addr: i64,
+        seq: @|parsed_instruction|::ParsedInstructionSequence,
+        is_bl: bool
+    ) -> EncodedWord
+        requires current_addr >= 0 && current_addr <= 1048576
+    {
+        let op: |parsed_instruction|::InstructionOperand = instr.operands[0];
+        transition op.kind {
+            |parsed_instruction|::InstructionOperandKind::Identifier -> resolve_label(@op, current_addr, seq, is_bl),
+            |parsed_instruction|::InstructionOperandKind::Immediate -> finish_branch(op.immediate, current_addr, is_bl),
+            _ -> (EncodedWord { ok: false, word: 0 })
+        }
+    }
+
+    machine resolve_label(
+        op: @|parsed_instruction|::InstructionOperand,
+        current_addr: i64,
+        seq: @|parsed_instruction|::ParsedInstructionSequence,
+        is_bl: bool
+    ) -> EncodedWord
+        requires current_addr >= 0 && current_addr <= 1048576
+    {
+        let len: u64 = match op.identifier_len <= 64 {
+            true -> op.identifier_len,
+            false -> 64
+        };
+        let idx: i64 = |parsed_instruction|::parsed_instruction_sequence_find_label(seq, @op.identifier[0..len]);
+        transition idx >= 0 && idx <= 64 {
+            true -> finish_branch(idx * 4, current_addr, is_bl),
+            false -> (EncodedWord { ok: false, word: 0 })
+        }
+    }
+
+    machine finish_branch(target_addr: i64, current_addr: i64, is_bl: bool) -> EncodedWord
+        requires current_addr >= 0 && current_addr <= 1048576
+    {
+        transition target_addr >= -33554432 && target_addr <= 34603004 {
+            true -> check_delta(target_addr - current_addr, is_bl),
+            false -> (EncodedWord { ok: false, word: 0 })
+        }
+    }
+
+    machine check_delta(delta: i64, is_bl: bool) -> EncodedWord {
+        let base_op: u32 = match is_bl {
+            true -> 0x48000001,
+            false -> 0x48000000
+        };
+        transition delta >= -33554432 && delta <= 33554428 && (delta % 4 == 0) {
+            true -> encode_delta(delta, base_op),
+            false -> (EncodedWord { ok: false, word: 0 })
+        }
+    }
+
+    machine encode_delta(delta: i64, base_op: u32) -> EncodedWord
+        requires delta >= -33554432 && delta <= 33554428
+    {
+        let masked: u32 = match delta < 0 {
+            true -> (((delta + 67108864) as u32) & 0x03FFFFFC),
+            false -> ((delta as u32) & 0x03FFFFFC)
+        };
+        EncodedWord { ok: true, word: base_op | masked }
+    }
+
+    machine encode_li(instr: @|parsed_instruction|::ParsedInstruction) -> EncodedWord {
+        let rd: |powerpc_register|::ParsedPowerPcRegister = extract_reg_operand(instr, 0);
+        let imm: ParsedImm16Op = extract_i16_operand(instr, 1);
+        transition rd.ok && imm.ok {
+            true -> (EncodedWord {
+                ok: true,
+                word: 0x38000000 | ((rd.index as u32) << 21) | i16_to_low16_u32(imm.value)
+            }),
+            false -> (EncodedWord { ok: false, word: 0 })
+        }
+    }
+
+    machine encode_addi(instr: @|parsed_instruction|::ParsedInstruction) -> EncodedWord {
+        let rd: |powerpc_register|::ParsedPowerPcRegister = extract_reg_operand(instr, 0);
+        let ra: |powerpc_register|::ParsedPowerPcRegister = extract_reg_operand(instr, 1);
+        let imm: ParsedImm16Op = extract_i16_operand(instr, 2);
+        transition rd.ok && ra.ok && imm.ok {
+            true -> (EncodedWord {
+                ok: true,
+                word: 0x38000000 | ((rd.index as u32) << 21) | ((ra.index as u32) << 16) | i16_to_low16_u32(imm.value)
+            }),
+            false -> (EncodedWord { ok: false, word: 0 })
+        }
+    }
+
+    machine encode_load_store(instr: @|parsed_instruction|::ParsedInstruction, base_op: u32) -> EncodedWord {
+        let rd: |powerpc_register|::ParsedPowerPcRegister = extract_reg_operand(instr, 0);
+        transition rd.ok && instr.operand_count >= 2 {
+            true -> parse_mem_arg(instr, rd.index, base_op),
+            false -> (EncodedWord { ok: false, word: 0 })
+        }
+    }
+
+    machine parse_mem_arg(instr: @|parsed_instruction|::ParsedInstruction, rd: u8, base_op: u32) -> EncodedWord {
+        let op: |parsed_instruction|::InstructionOperand = instr.operands[1];
+        transition op.kind {
+            |parsed_instruction|::InstructionOperandKind::Identifier -> decode_mem(@op, rd, base_op),
+            _ -> (EncodedWord { ok: false, word: 0 })
+        }
+    }
+
+    machine decode_mem(op: @|parsed_instruction|::InstructionOperand, rd: u8, base_op: u32) -> EncodedWord {
+        let len: u64 = match op.identifier_len <= 64 {
+            true -> op.identifier_len,
+            false -> 64
+        };
+        let mem: |powerpc_memory_operand|::ParsedPowerPcMemoryOperand =
+            |powerpc_memory_operand|::parse_powerpc_memory_operand(@op.identifier[0..len]);
+        transition mem.ok && mem.base_register_len <= 16 {
+            true -> finish_mem(rd, mem, base_op),
+            false -> (EncodedWord { ok: false, word: 0 })
+        }
+    }
+
+    machine finish_mem(
+        rd: u8,
+        mem: |powerpc_memory_operand|::ParsedPowerPcMemoryOperand,
+        base_op: u32
+    ) -> EncodedWord
+        requires mem.base_register_len <= 16
+    {
+        let ra: |powerpc_register|::ParsedPowerPcRegister =
+            |powerpc_register|::parse_powerpc_register_name(@mem.base_register[0..mem.base_register_len]);
+        transition ra.ok {
+            true -> (EncodedWord {
+                ok: true,
+                word: base_op | ((rd as u32) << 21) | ((ra.index as u32) << 16) | i16_to_low16_u32(mem.displacement)
+            }),
+            false -> (EncodedWord { ok: false, word: 0 })
+        }
+    }
+
+    machine encode_mr(instr: @|parsed_instruction|::ParsedInstruction) -> EncodedWord {
+        let rd: |powerpc_register|::ParsedPowerPcRegister = extract_reg_operand(instr, 0);
+        let rs: |powerpc_register|::ParsedPowerPcRegister = extract_reg_operand(instr, 1);
+        transition rd.ok && rs.ok {
+            true -> (EncodedWord {
+                ok: true,
+                word: 0x7C000378 | ((rs.index as u32) << 21) | ((rd.index as u32) << 16) | ((rs.index as u32) << 11)
+            }),
+            false -> (EncodedWord { ok: false, word: 0 })
+        }
+    }
+}
+
+public machine powerpc32be_assemble_into(
+    assembly_source: @[u8],
+    out_bytes: @mutable [u8]
+) -> PowerPcAssembleResult {
+    mutable seq: |parsed_instruction|::ParsedInstructionSequence;
+    let parsed: |instruction_sequence_parser|::ParseInstructionSequenceResult =
+        |instruction_sequence_parser|::parse_instruction_sequence_into(assembly_source, @mutable seq);
+    transition parsed.ok && seq.instruction_count <= 64 {
+        true -> encode_loop(@seq, 0, seq.instruction_count, 0, out_bytes),
+        false -> (PowerPcAssembleResult { ok: false, written: 0 })
+    }
+
+    machine encode_loop(
+        seq: @|parsed_instruction|::ParsedInstructionSequence,
+        idx: u64,
+        count: u64,
+        written: u64,
+        out_bytes: @mutable [u8]
+    ) -> PowerPcAssembleResult
+        requires count <= 64 && idx <= count && written <= out_bytes.length
+        terminates by (idx, count) -> |nat|::Nat::BoundedDistance
+    {
+        transition idx < count {
+            true -> step(seq, idx, count, written, out_bytes),
+            false -> (PowerPcAssembleResult { ok: true, written: written })
+        }
+    }
+
+    machine step(
+        seq: @|parsed_instruction|::ParsedInstructionSequence,
+        idx: u64,
+        count: u64,
+        written: u64,
+        out_bytes: @mutable [u8]
+    ) -> PowerPcAssembleResult
+        requires count <= 64 && idx < count && written <= out_bytes.length
+        terminates by (idx, count) -> |nat|::Nat::BoundedDistance
+    {
+        let instr: |parsed_instruction|::ParsedInstruction = seq.instructions[idx];
+        let enc: EncodedWord = encode_single_instruction(@instr, (idx as i64) * 4, seq);
+        transition enc.ok && out_bytes.length >= 4 && written <= out_bytes.length - 4 {
+            true -> emit_and_next(seq, idx, count, written, enc.word, out_bytes),
+            false -> (PowerPcAssembleResult { ok: false, written: 0 })
+        }
+    }
+
+    machine emit_and_next(
+        seq: @|parsed_instruction|::ParsedInstructionSequence,
+        idx: u64,
+        count: u64,
+        written: u64,
+        word: u32,
+        out_bytes: @mutable [u8]
+    ) -> PowerPcAssembleResult
+        requires count <= 64 && idx < count && out_bytes.length >= 4 && written <= out_bytes.length - 4
+        terminates by (idx, count) -> |nat|::Nat::BoundedDistance
+    {
+        let next_w: u64 = write_be32(out_bytes, written, word);
+        encode_loop(seq, idx + 1, count, next_w, out_bytes)
+    }
+}
+
+machine append_lit(out: @mutable [u8], pos: u64, lit: @[u8]) -> u64
+    requires pos <= out.length
+    ensures result <= out.length
+{
+    walk(out, pos, lit, 0)
+
+    machine walk(out: @mutable [u8], pos: u64, lit: @[u8], idx: u64) -> u64
+        requires pos <= out.length && idx <= lit.length
+        ensures result <= out.length
+        terminates by (idx, lit.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition idx < lit.length && pos < out.length {
+            true -> step(out, pos, lit, idx),
+            false -> (pos)
+        }
+    }
+
+    machine step(out: @mutable [u8], pos: u64, lit: @[u8], idx: u64) -> u64
+        requires pos < out.length && idx < lit.length
+        ensures result <= out.length
+        terminates by (idx, lit.length) -> |nat|::Nat::BoundedDistance
+    {
+        out[pos] = lit[idx];
+        walk(out, pos + 1, lit, idx + 1)
+    }
+}
+
+machine append_i16_decimal(out: @mutable [u8], pos: u64, val: i16) -> u64
+    requires pos <= out.length
+    ensures result <= out.length
+{
+    transition val < 0 {
+        true -> neg_val(out, pos, val),
+        false -> append_u64_dec(out, pos, val as u64)
+    }
+
+    machine neg_val(out: @mutable [u8], pos: u64, val: i16) -> u64
+        requires pos <= out.length && val < 0
+        ensures result <= out.length
+    {
+        let p1: u64 = append_lit(out, pos, "-");
+        let mag: u64 = (-(val as i64)) as u64;
+        append_u64_dec(out, p1, mag)
+    }
+}
+
+machine append_u64_dec(out: @mutable [u8], pos: u64, val: u64) -> u64
+    requires pos <= out.length
+    ensures result <= out.length
+{
+    transition val == 0 {
+        true -> append_lit(out, pos, "0"),
+        false -> collect_and_write(out, pos, val)
+    }
+
+    machine collect_and_write(out: @mutable [u8], pos: u64, val: u64) -> u64
+        requires pos <= out.length && val > 0
+        ensures result <= out.length
+    {
+        mutable rev: [u8; 20];
+        let count: u64 = fill_rev(@mutable rev, val, 0);
+        emit_rev(out, pos, @rev, count)
+    }
+
+    machine fill_rev(rev: @mutable [u8; 20], v: u64, n: u64) -> u64
+        requires n <= 20
+        ensures result <= 20
+        terminates by (n, 20) -> |nat|::Nat::BoundedDistance
+    {
+        transition v > 0 && n < 20 {
+            true -> step_rev(rev, v, n),
+            false -> (n)
+        }
+    }
+
+    machine step_rev(rev: @mutable [u8; 20], v: u64, n: u64) -> u64
+        requires v > 0 && n < 20
+        ensures result <= 20
+        terminates by (n, 20) -> |nat|::Nat::BoundedDistance
+    {
+        rev[n] = (48 + (v % 10)) as u8;
+        fill_rev(rev, v / 10, n + 1)
+    }
+
+    machine emit_rev(out: @mutable [u8], pos: u64, rev: @[u8; 20], remaining: u64) -> u64
+        requires pos <= out.length && remaining <= 20
+        ensures result <= out.length
+        terminates by remaining
+    {
+        transition remaining > 0 && pos < out.length {
+            true -> step_emit(out, pos, rev, remaining),
+            false -> (pos)
+        }
+    }
+
+    machine step_emit(out: @mutable [u8], pos: u64, rev: @[u8; 20], remaining: u64) -> u64
+        requires pos < out.length && remaining > 0 && remaining <= 20
+        ensures result <= out.length
+        terminates by remaining
+    {
+        out[pos] = rev[remaining - 1];
+        emit_rev(out, pos + 1, rev, remaining - 1)
+    }
+}
+
+machine hex_char_upper(nibble: u64) -> u8 {
+    transition {
+        nibble < 10 -> ((48 + nibble) as u8),
+        nibble < 16 -> ((55 + nibble) as u8),
+        _ -> (48)
+    }
+}
+
+machine append_signed_hex(out: @mutable [u8], pos: u64, val: i64) -> u64
+    requires pos <= out.length
+    ensures result <= out.length
+{
+    transition {
+        val == 0 -> append_lit(out, pos, "0x0"),
+        val < 0 && val > -9223372036854775807 -> neg_hex(out, pos, (-val) as u64),
+        val > 0 -> pos_hex(out, pos, val as u64),
+        _ -> append_lit(out, pos, "-0x8000000000000000")
+    }
+
+    machine neg_hex(out: @mutable [u8], pos: u64, mag: u64) -> u64
+        requires pos <= out.length && mag > 0
+        ensures result <= out.length
+    {
+        let p1: u64 = append_lit(out, pos, "-0x");
+        emit_hex_u64(out, p1, mag)
+    }
+
+    machine pos_hex(out: @mutable [u8], pos: u64, mag: u64) -> u64
+        requires pos <= out.length && mag > 0
+        ensures result <= out.length
+    {
+        let p1: u64 = append_lit(out, pos, "0x");
+        emit_hex_u64(out, p1, mag)
+    }
+
+    machine emit_hex_u64(out: @mutable [u8], pos: u64, mag: u64) -> u64
+        requires pos <= out.length && mag > 0
+        ensures result <= out.length
+    {
+        mutable rev: [u8; 16];
+        let count: u64 = fill_rev(@mutable rev, mag, 0);
+        emit_rev(out, pos, @rev, count)
+    }
+
+    machine fill_rev(rev: @mutable [u8; 16], v: u64, n: u64) -> u64
+        requires n <= 16
+        ensures result <= 16
+        terminates by (n, 16) -> |nat|::Nat::BoundedDistance
+    {
+        transition v > 0 && n < 16 {
+            true -> step_rev(rev, v, n),
+            false -> (n)
+        }
+    }
+
+    machine step_rev(rev: @mutable [u8; 16], v: u64, n: u64) -> u64
+        requires v > 0 && n < 16
+        ensures result <= 16
+        terminates by (n, 16) -> |nat|::Nat::BoundedDistance
+    {
+        rev[n] = hex_char_upper(v & 0xF);
+        fill_rev(rev, v >> 4, n + 1)
+    }
+
+    machine emit_rev(out: @mutable [u8], pos: u64, rev: @[u8; 16], remaining: u64) -> u64
+        requires pos <= out.length && remaining <= 16
+        ensures result <= out.length
+        terminates by remaining
+    {
+        transition remaining > 0 && pos < out.length {
+            true -> step_emit(out, pos, rev, remaining),
+            false -> (pos)
+        }
+    }
+
+    machine step_emit(out: @mutable [u8], pos: u64, rev: @[u8; 16], remaining: u64) -> u64
+        requires pos < out.length && remaining > 0 && remaining <= 16
+        ensures result <= out.length
+        terminates by remaining
+    {
+        out[pos] = rev[remaining - 1];
+        emit_rev(out, pos + 1, rev, remaining - 1)
+    }
+}
+
+machine decode_one_word(word: u32, current_addr: i64, out: @mutable [u8], pos: u64) -> PowerPcDisassembleResult
+    requires pos <= out.length && current_addr >= 0 && current_addr <= 1048576
+    ensures result.written <= out.length
+{
+    let primary: u32 = word >> 26;
+    transition {
+        word == 0x60000000 -> (PowerPcDisassembleResult { ok: true, written: append_lit(out, pos, "nop") }),
+        word == 0x4E800020 -> (PowerPcDisassembleResult { ok: true, written: append_lit(out, pos, "blr") }),
+        primary == 18 -> decode_branch(word, current_addr, out, pos),
+        primary == 14 -> decode_addi_li(word, out, pos),
+        primary == 32 -> decode_ls(word, "lwz ", out, pos),
+        primary == 36 -> decode_ls(word, "stw ", out, pos),
+        primary == 31 -> decode_mr(word, out, pos),
+        _ -> (PowerPcDisassembleResult { ok: false, written: pos })
+    }
+
+    machine decode_branch(word: u32, current_addr: i64, out: @mutable [u8], pos: u64) -> PowerPcDisassembleResult
+        requires pos <= out.length && current_addr >= 0 && current_addr <= 1048576
+        ensures result.written <= out.length
+    {
+        let delta: i64 = sign_extend_branch_delta(word & 0x03FFFFFC);
+        let target: i64 = current_addr + delta;
+        let p1: u64 = match (word & 1) != 0 {
+            true -> append_lit(out, pos, "bl "),
+            false -> append_lit(out, pos, "b ")
+        };
+        let p2: u64 = append_signed_hex(out, p1, target);
+        PowerPcDisassembleResult { ok: true, written: p2 }
+    }
+
+    machine decode_addi_li(word: u32, out: @mutable [u8], pos: u64) -> PowerPcDisassembleResult
+        requires pos <= out.length
+        ensures result.written <= out.length
+    {
+        let rd: u8 = ((word >> 21) & 0x1F) as u8;
+        let ra: u8 = ((word >> 16) & 0x1F) as u8;
+        let imm: i16 = low16_u32_to_i16(word);
+        transition ra == 0 {
+            true -> emit_li(rd, imm, out, pos),
+            false -> emit_addi(rd, ra, imm, out, pos)
+        }
+    }
+
+    machine emit_li(rd: u8, imm: i16, out: @mutable [u8], pos: u64) -> PowerPcDisassembleResult
+        requires pos <= out.length
+        ensures result.written <= out.length
+    {
+        let p1: u64 = append_lit(out, pos, "li ");
+        let p2: u64 = |powerpc_register|::format_powerpc_register_into(rd, out, p1);
+        let p3: u64 = append_lit(out, p2, ", ");
+        let p4: u64 = append_i16_decimal(out, p3, imm);
+        PowerPcDisassembleResult { ok: true, written: p4 }
+    }
+
+    machine emit_addi(rd: u8, ra: u8, imm: i16, out: @mutable [u8], pos: u64) -> PowerPcDisassembleResult
+        requires pos <= out.length
+        ensures result.written <= out.length
+    {
+        let p1: u64 = append_lit(out, pos, "addi ");
+        let p2: u64 = |powerpc_register|::format_powerpc_register_into(rd, out, p1);
+        let p3: u64 = append_lit(out, p2, ", ");
+        let p4: u64 = |powerpc_register|::format_powerpc_register_into(ra, out, p3);
+        let p5: u64 = append_lit(out, p4, ", ");
+        let p6: u64 = append_i16_decimal(out, p5, imm);
+        PowerPcDisassembleResult { ok: true, written: p6 }
+    }
+
+    machine decode_ls(word: u32, prefix: @[u8], out: @mutable [u8], pos: u64) -> PowerPcDisassembleResult
+        requires pos <= out.length
+        ensures result.written <= out.length
+    {
+        let rd: u8 = ((word >> 21) & 0x1F) as u8;
+        let ra: u8 = ((word >> 16) & 0x1F) as u8;
+        let disp: i16 = low16_u32_to_i16(word);
+        let p1: u64 = append_lit(out, pos, prefix);
+        let p2: u64 = |powerpc_register|::format_powerpc_register_into(rd, out, p1);
+        let p3: u64 = append_lit(out, p2, ", ");
+        let p4: u64 = append_i16_decimal(out, p3, disp);
+        let p5: u64 = append_lit(out, p4, "(");
+        let p6: u64 = |powerpc_register|::format_powerpc_register_into(ra, out, p5);
+        let p7: u64 = append_lit(out, p6, ")");
+        PowerPcDisassembleResult { ok: true, written: p7 }
+    }
+
+    machine decode_mr(word: u32, out: @mutable [u8], pos: u64) -> PowerPcDisassembleResult
+        requires pos <= out.length
+        ensures result.written <= out.length
+    {
+        let rs: u8 = ((word >> 21) & 0x1F) as u8;
+        let ra: u8 = ((word >> 16) & 0x1F) as u8;
+        let rb: u8 = ((word >> 11) & 0x1F) as u8;
+        let ext: u32 = (word >> 1) & 0x3FF;
+        transition ext == 444 && rs == rb {
+            true -> emit_mr(ra, rs, out, pos),
+            false -> (PowerPcDisassembleResult { ok: false, written: pos })
+        }
+    }
+
+    machine emit_mr(rd: u8, rs: u8, out: @mutable [u8], pos: u64) -> PowerPcDisassembleResult
+        requires pos <= out.length
+        ensures result.written <= out.length
+    {
+        let p1: u64 = append_lit(out, pos, "mr ");
+        let p2: u64 = |powerpc_register|::format_powerpc_register_into(rd, out, p1);
+        let p3: u64 = append_lit(out, p2, ", ");
+        let p4: u64 = |powerpc_register|::format_powerpc_register_into(rs, out, p3);
+        PowerPcDisassembleResult { ok: true, written: p4 }
+    }
+}
+
+public machine powerpc32be_disassemble_into(
+    instruction_bytes: @[u8],
+    out_text: @mutable [u8]
+) -> PowerPcDisassembleResult {
+    transition instruction_bytes.length > 0 && instruction_bytes.length % 4 == 0 && instruction_bytes.length <= 1048576 {
+        true -> walk(instruction_bytes, 0, 0, out_text),
+        false -> (PowerPcDisassembleResult { ok: false, written: 0 })
+    }
+
+    machine maybe_sep(out_text: @mutable [u8], out_pos: u64, byte_pos: u64) -> u64
+        requires out_pos <= out_text.length
+        ensures result <= out_text.length
+    {
+        transition byte_pos > 0 {
+            true -> append_lit(out_text, out_pos, "; "),
+            false -> (out_pos)
+        }
+    }
+
+    machine walk(
+        bytes: @[u8],
+        byte_pos: u64,
+        out_pos: u64,
+        out_text: @mutable [u8]
+    ) -> PowerPcDisassembleResult
+        requires byte_pos <= bytes.length && bytes.length <= 1048576 && out_pos <= out_text.length
+        terminates by (byte_pos, bytes.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition bytes.length >= 4 && byte_pos <= bytes.length - 4 {
+            true -> step(bytes, byte_pos, out_pos, out_text),
+            false -> (PowerPcDisassembleResult { ok: true, written: out_pos })
+        }
+    }
+
+    machine step(
+        bytes: @[u8],
+        byte_pos: u64,
+        out_pos: u64,
+        out_text: @mutable [u8]
+    ) -> PowerPcDisassembleResult
+        requires bytes.length >= 4 && byte_pos <= bytes.length - 4 && bytes.length <= 1048576 && out_pos <= out_text.length
+        terminates by (byte_pos, bytes.length) -> |nat|::Nat::BoundedDistance
+    {
+        let p0: u64 = maybe_sep(out_text, out_pos, byte_pos);
+        let word: u32 = load_be32(bytes, byte_pos);
+        let res: PowerPcDisassembleResult = decode_one_word(word, byte_pos as i64, out_text, p0);
+        transition res.ok && res.written <= out_text.length {
+            true -> walk(bytes, byte_pos + 4, res.written, out_text),
+            false -> (PowerPcDisassembleResult { ok: false, written: 0 })
+        }
+    }
+}
