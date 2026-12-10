@@ -3,7 +3,13 @@ use {omega}/language/core/memory/extent.omg as extent;
 use {omega}/language/core/memory/run.omg as run;
 use {omega}/language/core/numeric/numeric_policy.omg as np;
 use {system}/virtual_memory.omg as vm;
+use {squalr_engine_api}/src/structures/data_types/data_type_ref.omg;
+use {squalr_engine_api}/src/structures/results/snapshot_region_scan_results.omg;
+use {squalr_engine_api}/src/structures/scanning/filters/snapshot_region_filter.omg;
+use {squalr_engine_api}/src/structures/scanning/filters/snapshot_region_filter_collection.omg;
+use {squalr_engine_api}/src/structures/scanning/plans/element_scan/snapshot_filter_element_scan_plan.omg;
 use {squalr_engine_api}/src/structures/snapshots/snapshot_region.omg;
+use src/scanners/element_scan_runner.omg;
 
 // OS virtual-memory-backed multi-region store (`mmap`/`VirtualAlloc`) holding
 // up to 256 `SnapshotRegion` records off the native stack, replacing the legacy
@@ -232,3 +238,388 @@ reaches none
         transition { _ -> sum(store, count, i + 1u64, next) }
     }
 }
+
+public machine vm_region_store_replace(
+    store: @mutable VirtualMemoryRegionStore,
+    index: u64,
+    region: @|snapshot_region|::SnapshotRegion
+) -> bool
+reaches none
+{
+    transition index < store.region_count && index < VM_REGION_STORE_CAPACITY {
+        true -> replace_in_run(@mutable store.storage, index, region),
+        false -> false
+    }
+
+    machine replace_in_run(
+        r: @mutable |run|::Run<RegionSlab256 in SnapshotRegionPagePlacement, RegionSlab256> in |run|::Run::Live<RegionSlab256 in SnapshotRegionPagePlacement, RegionSlab256>,
+        index: u64,
+        region: @|snapshot_region|::SnapshotRegion
+    ) -> bool
+    requires index < 256u64
+    {
+        let sl: @mutable [RegionSlab256] = |run|::Run::as_mut_slice(r);
+        transition sl.length == 1u64 {
+            true -> apply(sl, index, region),
+            false -> false
+        }
+    }
+
+    machine apply(
+        sl: @mutable [RegionSlab256],
+        index: u64,
+        region: @|snapshot_region|::SnapshotRegion
+    ) -> bool
+    requires sl.length == 1u64 && index < 256u64
+    {
+        slab256_write_at(@mutable sl[0u64], index, region)
+    }
+}
+
+machine slab256_compact_nonempty(slab: @mutable RegionSlab256, count: u64) -> u64
+requires count <= 256u64
+reaches none
+{
+    transition { _ -> walk(slab, count, 0u64, 0u64) }
+
+    machine walk(slab: @mutable RegionSlab256, count: u64, read_pos: u64, write_pos: u64) -> u64
+    requires count <= 256u64 && write_pos <= read_pos
+    terminates by (read_pos, count) -> |nat|::Nat::BoundedDistance
+    {
+        transition read_pos < count {
+            true -> inspect(slab, count, read_pos, write_pos),
+            false -> write_pos
+        }
+    }
+
+    machine inspect(slab: @mutable RegionSlab256, count: u64, read_pos: u64, write_pos: u64) -> u64
+    requires count <= 256u64 && read_pos < count && write_pos <= read_pos
+    terminates by (read_pos, count) -> |nat|::Nat::BoundedDistance
+    {
+        let sz: u64 = |snapshot_region|::snapshot_region_get_region_size(@slab.items[read_pos]);
+        transition sz > 0u64 {
+            true -> keep(slab, count, read_pos, write_pos),
+            false -> walk(slab, count, read_pos + 1u64, write_pos)
+        }
+    }
+
+    machine keep(slab: @mutable RegionSlab256, count: u64, read_pos: u64, write_pos: u64) -> u64
+    requires count <= 256u64 && read_pos < count && write_pos <= read_pos
+    terminates by (read_pos, count) -> |nat|::Nat::BoundedDistance
+    {
+        transition write_pos < read_pos {
+            true -> {
+                let copy: |snapshot_region|::SnapshotRegion = |snapshot_region|::snapshot_region_clone(@slab.items[read_pos]);
+                |snapshot_region|::snapshot_region_clone_from(@mutable slab.items[write_pos], @copy);
+                transition { _ -> walk(slab, count, read_pos + 1u64, write_pos + 1u64) }
+            },
+            false -> walk(slab, count, read_pos + 1u64, write_pos + 1u64)
+        }
+    }
+}
+
+// Upstream `Snapshot::discard_empty_regions` over all OS-page-backed regions:
+// compacts regions with `region_size > 0` in place, preserving address order.
+public machine vm_region_store_discard_empty_regions(store: @mutable VirtualMemoryRegionStore)
+reaches none
+{
+    let count: u64 = store.region_count;
+    transition count <= VM_REGION_STORE_CAPACITY {
+        true -> {
+            let kept: u64 = compact_run(@mutable store.storage, count);
+            store.region_count = kept;
+        },
+        false -> {}
+    }
+
+    machine compact_run(
+        r: @mutable |run|::Run<RegionSlab256 in SnapshotRegionPagePlacement, RegionSlab256> in |run|::Run::Live<RegionSlab256 in SnapshotRegionPagePlacement, RegionSlab256>,
+        count: u64
+    ) -> u64
+    requires count <= 256u64
+    {
+        let sl: @mutable [RegionSlab256] = |run|::Run::as_mut_slice(r);
+        transition sl.length == 1u64 {
+            true -> apply(sl, count),
+            false -> count
+        }
+    }
+
+    machine apply(sl: @mutable [RegionSlab256], count: u64) -> u64
+    requires sl.length == 1u64 && count <= 256u64
+    {
+        slab256_compact_nonempty(@mutable sl[0u64], count)
+    }
+}
+
+public machine vm_region_store_get_region_result_count(store: @VirtualMemoryRegionStore, index: u64) -> u64
+reaches none
+crashes? Abort
+{
+    let reg: |snapshot_region|::SnapshotRegion = vm_region_store_clone_region(store, index);
+    let results: |snapshot_region_scan_results|::SnapshotRegionScanResults =
+        |snapshot_region|::snapshot_region_get_scan_results(@reg);
+    |snapshot_region_scan_results|::snapshot_region_scan_results_get_number_of_results(@results)
+}
+
+public machine vm_region_store_total_result_count(store: @VirtualMemoryRegionStore) -> u64
+reaches none
+crashes? Abort
+{
+    let count: u64 = store.region_count;
+    transition { _ -> sum(store, count, 0u64, 0u64) }
+
+    machine sum(store: @VirtualMemoryRegionStore, count: u64, idx: u64, acc: u64) -> u64
+    terminates by (idx, count) -> |nat|::Nat::BoundedDistance
+    crashes? Abort
+    {
+        transition idx < count {
+            true -> step(store, count, idx, acc),
+            false -> acc
+        }
+    }
+
+    machine step(store: @VirtualMemoryRegionStore, count: u64, idx: u64, acc: u64) -> u64
+    requires idx < count
+    terminates by (idx, count) -> |nat|::Nat::BoundedDistance
+    crashes? Abort
+    {
+        let rcount: u64 = vm_region_store_get_region_result_count(store, idx);
+        let next: u64 = ((acc as u64 + |np|::Saturating) + (rcount as u64 + |np|::Saturating)) as - |np|::Saturating;
+        transition { _ -> sum(store, count, idx + 1u64, next) }
+    }
+}
+
+machine append_filter_collection(
+    dst: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+    src: @|snapshot_region_filter_collection|::SnapshotRegionFilterCollection
+)
+reaches none
+{
+    let n: u64 = |snapshot_region_filter_collection|::snapshot_region_filter_collection_get_filter_count(src);
+    transition { _ -> walk(dst, src, n, 0u64) }
+
+    machine walk(
+        dst: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        src: @|snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        n: u64,
+        idx: u64
+    )
+    terminates by (idx, n) -> |nat|::Nat::BoundedDistance
+    {
+        transition idx < n {
+            true -> push_one(dst, src, n, idx),
+            false -> {}
+        }
+    }
+
+    machine push_one(
+        dst: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        src: @|snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        n: u64,
+        idx: u64
+    )
+    requires idx < n
+    terminates by (idx, n) -> |nat|::Nat::BoundedDistance
+    {
+        let flt: |snapshot_region_filter|::SnapshotRegionFilter =
+            |snapshot_region_filter_collection|::snapshot_region_filter_collection_get_filter(src, idx);
+        _ = |snapshot_region_filter_collection|::snapshot_region_filter_collection_push_filter(dst, @flt);
+        transition { _ -> walk(dst, src, n, idx + 1u64) }
+    }
+}
+
+machine scan_single_stored_region(
+    reg: @mutable |snapshot_region|::SnapshotRegion,
+    plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+    data_type_ref: @|data_type_ref|::DataTypeRef,
+    discard_empty: bool
+) -> u64
+reaches none
+crashes? Abort
+{
+    let existing: |snapshot_region_scan_results|::SnapshotRegionScanResults =
+        |snapshot_region|::snapshot_region_get_scan_results(reg);
+    let col_count: u64 =
+        |snapshot_region_scan_results|::snapshot_region_scan_results_get_collection_count(@existing);
+    mutable merged: |snapshot_region_filter_collection|::SnapshotRegionFilterCollection =
+        |snapshot_region_filter_collection|::snapshot_region_filter_collection_empty(
+            |data_type_ref|::data_type_ref_clone(data_type_ref),
+            |snapshot_filter_element_scan_plan|::snapshot_filter_element_scan_plan_get_memory_alignment(plan),
+            |snapshot_filter_element_scan_plan|::snapshot_filter_element_scan_plan_get_unit_size_in_bytes(plan)
+        );
+    transition col_count == 0u64 {
+        true -> run_initial(reg, plan, data_type_ref, @mutable merged, discard_empty),
+        false -> run_narrowed(reg, @existing, plan, data_type_ref, @mutable merged, discard_empty)
+    }
+
+    machine run_initial(
+        reg: @mutable |snapshot_region|::SnapshotRegion,
+        plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+        data_type_ref: @|data_type_ref|::DataTypeRef,
+        merged: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        discard_empty: bool
+    ) -> u64
+    crashes? Abort
+    {
+        let whole: |snapshot_region_filter|::SnapshotRegionFilter =
+            |snapshot_region_filter|::snapshot_region_filter_new(
+                |snapshot_region|::snapshot_region_get_base_address(reg),
+                |snapshot_region|::snapshot_region_get_region_size(reg)
+            );
+        let produced: |snapshot_region_filter_collection|::SnapshotRegionFilterCollection =
+            |element_scan_runner|::element_scan_runner_run_region(reg, @whole, plan, data_type_ref);
+        append_filter_collection(merged, @produced);
+        finalize_region(reg, merged, discard_empty)
+    }
+
+    machine run_narrowed(
+        reg: @mutable |snapshot_region|::SnapshotRegion,
+        existing: @|snapshot_region_scan_results|::SnapshotRegionScanResults,
+        plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+        data_type_ref: @|data_type_ref|::DataTypeRef,
+        merged: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        discard_empty: bool
+    ) -> u64
+    crashes? Abort
+    {
+        let prior_col: |snapshot_region_filter_collection|::SnapshotRegionFilterCollection =
+            |snapshot_region_scan_results|::snapshot_region_scan_results_get_filter_collection(existing, 0u64);
+        let filter_count: u64 =
+            |snapshot_region_filter_collection|::snapshot_region_filter_collection_get_filter_count(@prior_col);
+        walk_filters(reg, @prior_col, filter_count, 0u64, plan, data_type_ref, merged);
+        finalize_region(reg, merged, discard_empty)
+    }
+
+    machine walk_filters(
+        reg: @mutable |snapshot_region|::SnapshotRegion,
+        prior_col: @|snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        filter_count: u64,
+        idx: u64,
+        plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+        data_type_ref: @|data_type_ref|::DataTypeRef,
+        merged: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection
+    )
+    terminates by (idx, filter_count) -> |nat|::Nat::BoundedDistance
+    crashes? Abort
+    {
+        transition idx < filter_count {
+            true -> step_filter(reg, prior_col, filter_count, idx, plan, data_type_ref, merged),
+            false -> {}
+        }
+    }
+
+    machine step_filter(
+        reg: @mutable |snapshot_region|::SnapshotRegion,
+        prior_col: @|snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        filter_count: u64,
+        idx: u64,
+        plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+        data_type_ref: @|data_type_ref|::DataTypeRef,
+        merged: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection
+    )
+    requires idx < filter_count
+    terminates by (idx, filter_count) -> |nat|::Nat::BoundedDistance
+    crashes? Abort
+    {
+        let flt: |snapshot_region_filter|::SnapshotRegionFilter =
+            |snapshot_region_filter_collection|::snapshot_region_filter_collection_get_filter(prior_col, idx);
+        let produced: |snapshot_region_filter_collection|::SnapshotRegionFilterCollection =
+            |element_scan_runner|::element_scan_runner_run_region(reg, @flt, plan, data_type_ref);
+        append_filter_collection(merged, @produced);
+        transition { _ -> walk_filters(reg, prior_col, filter_count, idx + 1u64, plan, data_type_ref, merged) }
+    }
+
+    machine finalize_region(
+        reg: @mutable |snapshot_region|::SnapshotRegion,
+        merged: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        discard_empty: bool
+    ) -> u64
+    crashes? Abort
+    {
+        let count: u64 = |snapshot_region_filter_collection|::snapshot_region_filter_collection_get_number_of_results(merged);
+        mutable next_results: |snapshot_region_scan_results|::SnapshotRegionScanResults =
+            |snapshot_region_scan_results|::snapshot_region_scan_results_empty();
+        transition count > 0u64 {
+            true -> {
+                _ = |snapshot_region_scan_results|::snapshot_region_scan_results_push_collection(@mutable next_results, merged);
+                |snapshot_region|::snapshot_region_set_scan_results(reg, @next_results);
+                count
+            },
+            false -> {
+                |snapshot_region|::snapshot_region_set_scan_results(reg, @next_results);
+                transition discard_empty {
+                    true -> {
+                        |snapshot_region|::snapshot_region_set_region_size(reg, 0u64);
+                        0u64
+                    },
+                    false -> 0u64
+                }
+            }
+        }
+    }
+}
+
+// Multi-region scan driver over all OS-page-backed `SnapshotRegion` entries in
+// `VirtualMemoryRegionStore`. Runs initial whole-region scans or narrows
+// existing filter collections on successive rescans, updates each region's
+// `SnapshotRegionScanResults` in place, optionally compacts away empty regions,
+// and returns the total surviving match count across all regions.
+public machine vm_region_store_scan_all_regions(
+    store: @mutable VirtualMemoryRegionStore,
+    plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+    data_type_ref: @|data_type_ref|::DataTypeRef,
+    discard_empty: bool
+) -> u64
+reaches none
+crashes? Abort
+{
+    let count: u64 = store.region_count;
+    let total: u64 = walk(store, count, 0u64, 0u64, plan, data_type_ref, discard_empty);
+    transition discard_empty {
+        true -> {
+            vm_region_store_discard_empty_regions(store);
+            total
+        },
+        false -> total
+    }
+
+    machine walk(
+        store: @mutable VirtualMemoryRegionStore,
+        count: u64,
+        idx: u64,
+        acc: u64,
+        plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+        data_type_ref: @|data_type_ref|::DataTypeRef,
+        discard_empty: bool
+    ) -> u64
+    terminates by (idx, count) -> |nat|::Nat::BoundedDistance
+    crashes? Abort
+    {
+        transition idx < count {
+            true -> step(store, count, idx, acc, plan, data_type_ref, discard_empty),
+            false -> acc
+        }
+    }
+
+    machine step(
+        store: @mutable VirtualMemoryRegionStore,
+        count: u64,
+        idx: u64,
+        acc: u64,
+        plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+        data_type_ref: @|data_type_ref|::DataTypeRef,
+        discard_empty: bool
+    ) -> u64
+    requires idx < count
+    terminates by (idx, count) -> |nat|::Nat::BoundedDistance
+    crashes? Abort
+    {
+        mutable reg: |snapshot_region|::SnapshotRegion = vm_region_store_clone_region(store, idx);
+        let found: u64 = scan_single_stored_region(@mutable reg, plan, data_type_ref, discard_empty);
+        _ = vm_region_store_replace(store, idx, @reg);
+        let next: u64 = ((acc as u64 + |np|::Saturating) + (found as u64 + |np|::Saturating)) as - |np|::Saturating;
+        transition { _ -> walk(store, count, idx + 1u64, next, plan, data_type_ref, discard_empty) }
+    }
+}
+
