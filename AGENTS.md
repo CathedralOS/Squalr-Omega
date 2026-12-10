@@ -26,6 +26,8 @@ relationships should remain recognizable.
   Omega, follow its AGENTS.md and landing reservation protocol for the parent pin.
 - TASKS.md contains unfinished work only, not a landed-work diary. Record genuine
   language decisions in Omega's OWNER_QUESTIONS.md, not as silent app semantics.
-- Host tooling is written in pure Omega under `tools/` and executed via
-  `omega run` across Linux, macOS, and Windows; scripts invoke the compiler,
-  they do not implement an alternate compiler.
+- **No Python in Squalr-Omega.** Do not add `.py` files or Python dependencies
+  anywhere in this repository. All host tooling, verification harnesses, and
+  helper scripts must be written in pure Omega under `tools/` and executed via
+  `omega run` across Linux, macOS, and Windows; scripts invoke the compiler or
+  built executables, they do not implement an alternate compiler.
