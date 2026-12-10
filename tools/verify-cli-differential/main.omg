@@ -1,0 +1,779 @@
+// Pure-Omega differential one-shot CLI verifier (`omega run`).
+//
+// Compares pinned upstream Rust `squalr-cli` and/or native Omega `squalr-cli`
+// across synchronous one-shot flags, process/settings queries, and on-disk
+// project creation/deletion without any Python dependency.
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {omega}/language/core/numeric/numeric_policy.omg as np;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {omega}/language/core/process/program_launch.omg as prog_auth;
+use {system}/arguments.omg as args_svc;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/program_launch.omg as plaunch;
+use {system}/stderr.omg as stderr;
+
+const TOK_CAP: u64 = 256;
+const MAX_TOKENS: u64 = 24;
+const OUT_CAP: u64 = 65536;
+const ERR_CAP: u64 = 65536;
+const PATH_CAP: u64 = 256;
+const LINE_CAP: u64 = 512;
+
+data Token [copy] {
+    bytes: [u8; 256];
+    len: u64;
+}
+
+data ArgList {
+    items: [Token; 24];
+    count: u64;
+}
+
+data DiffConfig {
+    ok: bool;
+    self_test: bool;
+    rust_bin: [u8; 256];
+    rust_len: u64;
+    omega_bin: [u8; 256];
+    omega_len: u64;
+    work_dir: [u8; 256];
+    work_len: u64;
+    timeout_ms: u64;
+}
+
+data RunBuffers {
+    stdout_buf: [u8; 65536];
+    stderr_buf: [u8; 65536];
+}
+
+data Tally [copy] {
+    passed: u64;
+    total: u64;
+}
+
+data LineBuf {
+    bytes: [u8; 512];
+    len: u64;
+}
+
+machine slice_eq(a: @[u8], b: @[u8]) -> bool
+reaches none
+terminates? {
+    transition a.length == b.length {
+        true -> walk(a, b, 0),
+        _ -> false
+    }
+    machine walk(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length
+    terminates? {
+        transition i < a.length {
+            true -> step(a, b, i),
+            _ -> true
+        }
+    }
+    machine step(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i < a.length
+    terminates? {
+        transition a[i] == b[i] {
+            true -> walk(a, b, i + 1),
+            _ -> false
+        }
+    }
+}
+
+machine contains_bytes(haystack: @[u8], needle: @[u8]) -> bool
+reaches none
+terminates? {
+    transition {
+        needle.length == 0 -> true,
+        needle.length <= haystack.length -> scan(haystack, needle, 0, haystack.length - needle.length),
+        _ -> false
+    }
+    machine scan(h: @[u8], n: @[u8], i: u64, limit: u64) -> bool
+    requires n.length <= h.length && limit == h.length - n.length
+    terminates? {
+        transition i <= limit {
+            true -> check_at(h, n, i, limit),
+            _ -> false
+        }
+    }
+    machine check_at(h: @[u8], n: @[u8], i: u64, limit: u64) -> bool
+    requires n.length <= h.length && limit == h.length - n.length && i <= limit
+    terminates? {
+        transition slice_eq(@h[i..i + n.length], n) {
+            true -> true,
+            _ -> next(h, n, i, limit)
+        }
+    }
+    machine next(h: @[u8], n: @[u8], i: u64, limit: u64) -> bool
+    requires n.length <= h.length && limit == h.length - n.length && i <= limit
+    terminates? {
+        transition i < limit {
+            true -> scan(h, n, i + 1, limit),
+            _ -> false
+        }
+    }
+}
+
+machine copy_clamped(src: @[u8], dst: @mutable [u8]) -> u64
+reaches none
+terminates? {
+    let n: u64 = match src.length <= dst.length { true -> src.length, _ -> dst.length };
+    walk(src, dst, n, 0);
+    n
+    machine walk(src: @[u8], dst: @mutable [u8], n: u64, i: u64)
+    requires n <= src.length && n <= dst.length && i <= n
+    terminates? {
+        transition i < n {
+            true -> step(src, dst, n, i),
+            _ -> {}
+        }
+    }
+    machine step(src: @[u8], dst: @mutable [u8], n: u64, i: u64)
+    requires n <= src.length && n <= dst.length && i < n
+    terminates? {
+        dst[i] = src[i];
+        transition { _ -> walk(src, dst, n, i + 1) }
+    }
+}
+
+machine line_push_bytes(lb: @mutable LineBuf, s: @[u8])
+reaches none
+terminates? {
+    walk(lb, s, 0)
+    machine walk(lb: @mutable LineBuf, s: @[u8], i: u64)
+    terminates? {
+        transition i < s.length && lb.len < LINE_CAP {
+            true -> step(lb, s, i),
+            _ -> {}
+        }
+    }
+    machine step(lb: @mutable LineBuf, s: @[u8], i: u64)
+    requires i < s.length && lb.len < LINE_CAP
+    terminates? {
+        lb.bytes[lb.len] = s[i];
+        lb.len = lb.len + 1;
+        transition { _ -> walk(lb, s, i + 1) }
+    }
+}
+
+machine line_push_u64(lb: @mutable LineBuf, v: u64)
+reaches none
+terminates? {
+    transition v == 0 {
+        true -> line_push_bytes(lb, "0"),
+        _ -> encode(lb, v)
+    }
+    machine encode(lb: @mutable LineBuf, v: u64)
+    terminates? {
+        mutable rev: [u8; 24];
+        let count: u64 = extract(v, @mutable rev, 0);
+        emit(lb, @rev, count)
+    }
+    machine extract(v: u64, rev: @mutable [u8; 24], count: u64) -> u64
+    terminates? {
+        transition v > 0 && count < 24 {
+            true -> take_digit(v, rev, count),
+            _ -> count
+        }
+    }
+    machine take_digit(v: u64, rev: @mutable [u8; 24], count: u64) -> u64
+    requires count < 24
+    terminates? {
+        let d: u64 = v % 10;
+        let ch: u8 = ((48 as u64 + |np|::Wrapping) + (d as u64 + |np|::Wrapping)) as - |np|::Wrapping as u8;
+        rev[count] = ch;
+        transition { _ -> extract(v / 10, rev, count + 1) }
+    }
+    machine emit(lb: @mutable LineBuf, rev: @[u8; 24], rem: u64)
+    terminates? {
+        transition rem > 0 && rem <= 24 && lb.len < LINE_CAP {
+            true -> put_one(lb, rev, rem),
+            _ -> {}
+        }
+    }
+    machine put_one(lb: @mutable LineBuf, rev: @[u8; 24], rem: u64)
+    requires rem > 0 && rem <= 24 && lb.len < LINE_CAP
+    terminates? {
+        lb.bytes[lb.len] = rev[rem - 1];
+        lb.len = lb.len + 1;
+        transition { _ -> emit(lb, rev, rem - 1) }
+    }
+}
+
+machine parse_decimal_u64(s: @[u8]) -> u64
+reaches none
+terminates? {
+    transition s.length > 0 {
+        true -> walk(s, 0, 0),
+        _ -> 0
+    }
+    machine walk(s: @[u8], i: u64, acc: u64) -> u64
+    terminates? {
+        transition i < s.length {
+            true -> step(s, i, acc),
+            _ -> acc
+        }
+    }
+    machine step(s: @[u8], i: u64, acc: u64) -> u64
+    requires i < s.length
+    terminates? {
+        let c: u8 = s[i];
+        transition c >= 48 && c <= 57 {
+            true -> {
+                let d: u64 = (c - 48) as u64;
+                let next: u64 = (((acc as u64 + |np|::Saturating) * (10 as u64 + |np|::Saturating)) + (d as u64 + |np|::Saturating)) as - |np|::Saturating;
+                walk(s, i + 1, next)
+            },
+            _ -> 0
+        }
+    }
+}
+
+machine join_path_buf(base: @[u8], leaf: @[u8], dst: @mutable [u8; 256]) -> u64
+reaches none
+terminates? {
+    let n0: u64 = copy_clamped(base, @mutable dst[..]);
+    transition n0 < PATH_CAP {
+        true -> add_sep(n0, leaf, dst),
+        _ -> n0
+    }
+    machine add_sep(n0: u64, leaf: @[u8], dst: @mutable [u8; 256]) -> u64
+    requires n0 < PATH_CAP
+    terminates? {
+        let has_sep: bool = n0 > 0 && (dst[n0 - 1] == 47 || dst[n0 - 1] == 92);
+        transition has_sep {
+            true -> append_leaf(n0, leaf, dst, 0),
+            _ -> {
+                dst[n0] = 47;
+                append_leaf(n0 + 1, leaf, dst, 0)
+            }
+        }
+    }
+    machine append_leaf(pos: u64, leaf: @[u8], dst: @mutable [u8; 256], i: u64) -> u64
+    terminates? {
+        transition pos < PATH_CAP && i < leaf.length {
+            true -> put_b(pos, leaf, dst, i),
+            _ -> pos
+        }
+    }
+    machine put_b(pos: u64, leaf: @[u8], dst: @mutable [u8; 256], i: u64) -> u64
+    requires pos < PATH_CAP && i < leaf.length
+    terminates? {
+        dst[pos] = leaf[i];
+        transition { _ -> append_leaf(pos + 1, leaf, dst, i + 1) }
+    }
+}
+
+machine tokenize(raw: @[u8], out: @mutable ArgList)
+reaches none
+terminates? {
+    out.count = 0;
+    skip_ws(raw, 0, out)
+    machine is_ws(c: u8) -> bool reaches none { c == 32 || c == 9 || c == 10 || c == 13 }
+    machine skip_ws(raw: @[u8], pos: u64, out: @mutable ArgList)
+    requires pos <= raw.length
+    terminates? {
+        transition pos < raw.length && out.count < MAX_TOKENS {
+            true -> check_ws(raw, pos, out),
+            _ -> {}
+        }
+    }
+    machine check_ws(raw: @[u8], pos: u64, out: @mutable ArgList)
+    requires pos < raw.length && out.count < MAX_TOKENS
+    terminates? {
+        let idx: u64 = out.count;
+        transition is_ws(raw[pos]) {
+            true -> skip_ws(raw, pos + 1, out),
+            _ -> start_tok(raw, pos, out, idx)
+        }
+    }
+    machine start_tok(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
+    requires pos < raw.length && idx < MAX_TOKENS
+    terminates? {
+        out.items[idx].len = 0;
+        transition raw[pos] == 34 {
+            true -> read_quoted(raw, pos + 1, out, idx),
+            _ -> read_plain(raw, pos, out, idx)
+        }
+    }
+    machine read_quoted(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
+    requires pos <= raw.length && idx < MAX_TOKENS
+    terminates? {
+        transition pos < raw.length {
+            true -> step_q(raw, pos, out, idx),
+            _ -> finish_tok(raw, pos, out, idx)
+        }
+    }
+    machine step_q(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
+    requires pos < raw.length && idx < MAX_TOKENS
+    terminates? {
+        transition raw[pos] == 34 {
+            true -> finish_tok(raw, pos + 1, out, idx),
+            _ -> push_q(raw, pos, out, idx)
+        }
+    }
+    machine push_q(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
+    requires pos < raw.length && idx < MAX_TOKENS
+    terminates? {
+        let cur: u64 = out.items[idx].len;
+        match cur < TOK_CAP {
+            true -> {
+                out.items[idx].bytes[cur] = raw[pos];
+                out.items[idx].len = cur + 1;
+            },
+            _ -> {}
+        };
+        transition { _ -> read_quoted(raw, pos + 1, out, idx) }
+    }
+    machine read_plain(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
+    requires pos <= raw.length && idx < MAX_TOKENS
+    terminates? {
+        transition pos < raw.length {
+            true -> step_p(raw, pos, out, idx),
+            _ -> finish_tok(raw, pos, out, idx)
+        }
+    }
+    machine step_p(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
+    requires pos < raw.length && idx < MAX_TOKENS
+    terminates? {
+        transition is_ws(raw[pos]) {
+            true -> finish_tok(raw, pos + 1, out, idx),
+            _ -> push_p(raw, pos, out, idx)
+        }
+    }
+    machine push_p(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
+    requires pos < raw.length && idx < MAX_TOKENS
+    terminates? {
+        let cur: u64 = out.items[idx].len;
+        match cur < TOK_CAP {
+            true -> {
+                out.items[idx].bytes[cur] = raw[pos];
+                out.items[idx].len = cur + 1;
+            },
+            _ -> {}
+        };
+        transition { _ -> read_plain(raw, pos + 1, out, idx) }
+    }
+    machine finish_tok(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
+    requires pos <= raw.length && idx < MAX_TOKENS
+    terminates? {
+        out.count = idx + 1;
+        transition { _ -> skip_ws(raw, pos, out) }
+    }
+}
+
+machine parse_cfg(al: @ArgList, cfg: @mutable DiffConfig)
+reaches none
+terminates? {
+    cfg.ok = true;
+    cfg.self_test = false;
+    cfg.rust_len = 0;
+    cfg.omega_len = 0;
+    cfg.work_len = copy_clamped(".", @mutable cfg.work_dir[..]);
+    cfg.timeout_ms = 15000;
+    walk(al, 1, cfg);
+    match !cfg.self_test && cfg.rust_len == 0 && cfg.omega_len == 0 {
+        true -> { cfg.ok = false; },
+        _ -> {}
+    };
+
+    machine walk(al: @ArgList, i: u64, cfg: @mutable DiffConfig)
+    terminates? {
+        transition i < al.count && i < MAX_TOKENS && cfg.ok {
+            true -> do_one(al, i, cfg),
+            _ -> {}
+        }
+    }
+    machine do_one(al: @ArgList, i: u64, cfg: @mutable DiffConfig)
+    requires i < al.count && i < MAX_TOKENS
+    terminates? {
+        let next_i: u64 = step_one(al, i, cfg);
+        transition next_i > i && next_i <= MAX_TOKENS {
+            true -> walk(al, next_i, cfg),
+            _ -> {}
+        }
+    }
+    machine step_one(al: @ArgList, i: u64, cfg: @mutable DiffConfig) -> u64
+    requires i < al.count && i < MAX_TOKENS
+    terminates? {
+        let t: Token = al.items[i];
+        let tl: u64 = t.len;
+        match tl <= TOK_CAP {
+            true -> check_flag(@t.bytes[0..tl], al, i, cfg),
+            _ -> {
+                cfg.ok = false;
+                0
+            }
+        }
+    }
+    machine check_flag(f: @[u8], al: @ArgList, i: u64, cfg: @mutable DiffConfig) -> u64
+    requires i < al.count && i < MAX_TOKENS
+    terminates? {
+        transition slice_eq(f, "--self-test") {
+            true -> {
+                cfg.self_test = true;
+                i + 1
+            },
+            _ -> read_val(f, al, i, cfg)
+        }
+    }
+    machine read_val(f: @[u8], al: @ArgList, i: u64, cfg: @mutable DiffConfig) -> u64
+    requires i < al.count && i < MAX_TOKENS
+    terminates? {
+        transition i + 1 < al.count && i + 1 < MAX_TOKENS {
+            true -> apply_val(f, al, i, cfg),
+            _ -> {
+                cfg.ok = false;
+                0
+            }
+        }
+    }
+    machine apply_val(f: @[u8], al: @ArgList, i: u64, cfg: @mutable DiffConfig) -> u64
+    requires i < MAX_TOKENS && i + 1 < al.count && i + 1 < MAX_TOKENS
+    terminates? {
+        let v: Token = al.items[i + 1];
+        let vl: u64 = v.len;
+        match vl <= TOK_CAP {
+            true -> set_field(f, @v.bytes[0..vl], i, cfg),
+            _ -> {
+                cfg.ok = false;
+                0
+            }
+        }
+    }
+    machine set_field(f: @[u8], vs: @[u8], i: u64, cfg: @mutable DiffConfig) -> u64
+    requires i < MAX_TOKENS && i + 1 < MAX_TOKENS
+    terminates? {
+        transition {
+            slice_eq(f, "--rust-bin") -> {
+                cfg.rust_len = copy_clamped(vs, @mutable cfg.rust_bin[..]);
+                i + 2
+            },
+            slice_eq(f, "--omega-bin") -> {
+                cfg.omega_len = copy_clamped(vs, @mutable cfg.omega_bin[..]);
+                i + 2
+            },
+            slice_eq(f, "--work-dir") -> {
+                cfg.work_len = copy_clamped(vs, @mutable cfg.work_dir[..]);
+                i + 2
+            },
+            slice_eq(f, "--timeout-ms") -> {
+                let parsed: u64 = parse_decimal_u64(vs);
+                match parsed > 0 {
+                    true -> { cfg.timeout_ms = parsed; },
+                    _ -> { cfg.ok = false; }
+                };
+                i + 2
+            },
+            _ -> {
+                cfg.ok = false;
+                0
+            }
+        }
+    }
+}
+
+machine path_is_file(p: @[u8]) -> bool
+blocks?
+reaches |fs_auth|::FilesystemMetadataQuery {
+    transition |byte_obs|::no_nul(p) {
+        true -> blocks? check(p),
+        _ -> false
+    }
+    machine check(p: @[u8]) -> bool
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    reaches |fs_auth|::FilesystemMetadataQuery {
+        let mr: |fs|::MetadataResult = blocks? |fs|::Filesystem::metadata_path(p as + |paths|::Path);
+        transition mr {
+            |fs|::MetadataResult::Ok { meta } -> |fs|::metadata_is_file(@meta),
+            _ -> false
+        }
+    }
+}
+
+machine path_exists(p: @[u8]) -> bool
+blocks?
+reaches |fs_auth|::FilesystemMetadataQuery {
+    transition |byte_obs|::no_nul(p) {
+        true -> blocks? check(p),
+        _ -> false
+    }
+    machine check(p: @[u8]) -> bool
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    reaches |fs_auth|::FilesystemMetadataQuery {
+        blocks? |fs|::Filesystem::exists(p as + |paths|::Path)
+    }
+}
+
+machine record_check(tally: @mutable Tally, label: @[u8], name: @[u8], ok: bool)
+reaches |proc_auth|::StandardOutput
+terminates? {
+    tally.total = ((tally.total as u64 + |np|::Saturating) + (1 as u64 + |np|::Saturating)) as - |np|::Saturating;
+    match ok {
+        true -> {
+            tally.passed = ((tally.passed as u64 + |np|::Saturating) + (1 as u64 + |np|::Saturating)) as - |np|::Saturating;
+        },
+        _ -> {}
+    };
+    mutable lb: LineBuf;
+    lb.len = 0;
+    match ok {
+        true -> line_push_bytes(@mutable lb, "[PASS] "),
+        _ -> line_push_bytes(@mutable lb, "[FAIL] ")
+    };
+    line_push_bytes(@mutable lb, label);
+    line_push_bytes(@mutable lb, ":");
+    line_push_bytes(@mutable lb, name);
+    let n: u64 = match lb.len <= LINE_CAP { true -> lb.len, _ -> LINE_CAP };
+    |console|::Console::write_line(@lb.bytes[0..n]);
+}
+
+machine out_contains_marker(bufs: @RunBuffers, res: |plaunch|::CapturedRunResult, marker: @[u8]) -> bool
+reaches none
+terminates? {
+    let olen: u64 = match res.stdout_len <= OUT_CAP { true -> res.stdout_len, _ -> OUT_CAP };
+    let elen: u64 = match res.stderr_len <= ERR_CAP { true -> res.stderr_len, _ -> ERR_CAP };
+    contains_bytes(@bufs.stdout_buf[0..olen], marker) || contains_bytes(@bufs.stderr_buf[0..elen], marker)
+}
+
+machine outcome_is_zero(res: |plaunch|::CapturedRunResult) -> bool
+reaches none {
+    match res.outcome {
+        |plaunch|::RunResult::Exited { status } -> status == 0,
+        _ -> false
+    }
+}
+
+machine outcome_is_nonzero(res: |plaunch|::CapturedRunResult) -> bool
+reaches none {
+    match res.outcome {
+        |plaunch|::RunResult::Exited { status } -> status != 0,
+        _ -> false
+    }
+}
+
+machine verify_one_binary(
+    label: @[u8],
+    bin_path: @[u8],
+    work_dir: @[u8],
+    proj_leaf: @[u8],
+    timeout_ms: u64,
+    bufs: @mutable RunBuffers,
+    tally: @mutable Tally
+)
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |prog_auth|::ProgramLaunch
+      + |fs_auth|::FilesystemMetadataQuery {
+    // 1. --help
+    let a_help: [@[u8]; 1] = ["--help"];
+    let r_help: |plaunch|::CapturedRunResult = blocks? |plaunch|::ProgramLauncher::launch_captured(
+        bin_path, @a_help[..], timeout_ms, @mutable bufs.stdout_buf[..], @mutable bufs.stderr_buf[..]
+    );
+    let ok_help: bool = outcome_is_zero(r_help)
+        && out_contains_marker(bufs, r_help, "USAGE:")
+        && out_contains_marker(bufs, r_help, "SUBCOMMANDS:");
+    record_check(tally, label, "help", ok_help);
+
+    // 2. -V
+    let a_ver: [@[u8]; 1] = ["-V"];
+    let r_ver: |plaunch|::CapturedRunResult = blocks? |plaunch|::ProgramLauncher::launch_captured(
+        bin_path, @a_ver[..], timeout_ms, @mutable bufs.stdout_buf[..], @mutable bufs.stderr_buf[..]
+    );
+    let ok_ver: bool = outcome_is_zero(r_ver) && out_contains_marker(bufs, r_ver, "0.4.0");
+    record_check(tally, label, "version", ok_ver);
+
+    // 3. --bogus-flag -> nonzero exit
+    let a_bad: [@[u8]; 1] = ["--bogus-flag"];
+    let r_bad: |plaunch|::CapturedRunResult = blocks? |plaunch|::ProgramLauncher::launch_captured(
+        bin_path, @a_bad[..], timeout_ms, @mutable bufs.stdout_buf[..], @mutable bufs.stderr_buf[..]
+    );
+    record_check(tally, label, "invalid_flag_exit_nonzero", outcome_is_nonzero(r_bad));
+
+    // 4. process list
+    let a_plist: [@[u8]; 2] = ["process", "list"];
+    let r_plist: |plaunch|::CapturedRunResult = blocks? |plaunch|::ProgramLauncher::launch_captured(
+        bin_path, @a_plist[..], timeout_ms, @mutable bufs.stdout_buf[..], @mutable bufs.stderr_buf[..]
+    );
+    let ok_plist: bool = outcome_is_zero(r_plist) && out_contains_marker(bufs, r_plist, "process_id");
+    record_check(tally, label, "process_list", ok_plist);
+
+    // 5. settings general list
+    let a_sgen: [@[u8]; 3] = ["settings", "general", "list"];
+    let r_sgen: |plaunch|::CapturedRunResult = blocks? |plaunch|::ProgramLauncher::launch_captured(
+        bin_path, @a_sgen[..], timeout_ms, @mutable bufs.stdout_buf[..], @mutable bufs.stderr_buf[..]
+    );
+    let ok_sgen: bool = outcome_is_zero(r_sgen) && out_contains_marker(bufs, r_sgen, "debug_engine_request_delay_ms");
+    record_check(tally, label, "settings_general_list", ok_sgen);
+
+    // 6. settings memory list
+    let a_smem: [@[u8]; 3] = ["settings", "memory", "list"];
+    let r_smem: |plaunch|::CapturedRunResult = blocks? |plaunch|::ProgramLauncher::launch_captured(
+        bin_path, @a_smem[..], timeout_ms, @mutable bufs.stdout_buf[..], @mutable bufs.stderr_buf[..]
+    );
+    let ok_smem: bool = outcome_is_zero(r_smem) && out_contains_marker(bufs, r_smem, "memory_type_private");
+    record_check(tally, label, "settings_memory_list", ok_smem);
+
+    // 7. settings scan list
+    let a_sscan: [@[u8]; 3] = ["settings", "scan", "list"];
+    let r_sscan: |plaunch|::CapturedRunResult = blocks? |plaunch|::ProgramLauncher::launch_captured(
+        bin_path, @a_sscan[..], timeout_ms, @mutable bufs.stdout_buf[..], @mutable bufs.stderr_buf[..]
+    );
+    let ok_sscan: bool = outcome_is_zero(r_sscan) && out_contains_marker(bufs, r_sscan, "results_page_size");
+    record_check(tally, label, "settings_scan_list", ok_sscan);
+
+    // 8. Disk project create + project.json verification + delete
+    mutable proj_buf: [u8; 256];
+    let proj_len: u64 = join_path_buf(work_dir, proj_leaf, @mutable proj_buf);
+    mutable pjson_buf: [u8; 256];
+    let pjson_len: u64 = match proj_len <= PATH_CAP {
+        true -> join_path_buf(@proj_buf[0..proj_len], "project.json", @mutable pjson_buf),
+        _ -> 0
+    };
+    let ok_proj: bool = match proj_len > 0 && proj_len <= PATH_CAP && pjson_len > 0 && pjson_len <= PATH_CAP {
+        true -> blocks? check_disk_project(bin_path, @proj_buf[0..proj_len], @pjson_buf[0..pjson_len], timeout_ms, bufs),
+        _ -> false
+    };
+    record_check(tally, label, "project_disk_create_delete", ok_proj);
+
+    machine check_disk_project<'p>(
+        bin_path: @[u8],
+        proj_dir: @'p [u8],
+        pjson_path: @[u8],
+        timeout_ms: u64,
+        bufs: @mutable RunBuffers
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |prog_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery {
+        let a_cr: [@'p [u8]; 4] = ["project", "create", "-p", proj_dir];
+        let r_cr: |plaunch|::CapturedRunResult = blocks? |plaunch|::ProgramLauncher::launch_captured(
+            bin_path, @a_cr[..], timeout_ms, @mutable bufs.stdout_buf[..], @mutable bufs.stderr_buf[..]
+        );
+        let has_json: bool = blocks? path_is_file(pjson_path);
+        let a_del: [@'p [u8]; 4] = ["project", "delete", "-p", proj_dir];
+        let r_del: |plaunch|::CapturedRunResult = blocks? |plaunch|::ProgramLauncher::launch_captured(
+            bin_path, @a_del[..], timeout_ms, @mutable bufs.stdout_buf[..], @mutable bufs.stderr_buf[..]
+        );
+        let gone: bool = !(blocks? path_exists(proj_dir));
+        outcome_is_zero(r_cr) && has_json && outcome_is_zero(r_del) && gone
+    }
+}
+
+public machine main()
+blocks?
+terminates?
+reaches |proc_auth|::ProcessArguments
+      + |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |proc_exit|::ProcessExit
+      + |prog_auth|::ProgramLaunch
+      + |fs_auth|::DirectoryEnumeration
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemNamespaceMutation {
+    mutable raw: [u8; 4096];
+    let n: u64 = |args_svc|::CommandLine::read_command_line(@mutable raw);
+    mutable al: ArgList;
+    tokenize(@raw[0..n], @mutable al);
+    mutable cfg: DiffConfig;
+    parse_cfg(@al, @mutable cfg);
+    let code: i32 = match {
+        !cfg.ok -> usage(),
+        cfg.self_test -> run_self_test(),
+        _ -> blocks? run_diff(@cfg)
+    };
+    |proc_exit|::ProcessExit::exit_process(code);
+
+    machine usage() -> i32 reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("usage: verify-cli-differential [--rust-bin <logical-path>] [--omega-bin <logical-path>] [--work-dir <dir>] [--timeout-ms <ms>] | --self-test");
+        2
+    }
+
+    machine run_self_test() -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        let ok1: bool = contains_bytes("USAGE:\nSUBCOMMANDS:\n", "SUBCOMMANDS:");
+        let ok2: bool = !contains_bytes("USAGE:\n", "SUBCOMMANDS:");
+        mutable al: ArgList;
+        tokenize("tool --rust-bin /tools/rust-cli --omega-bin /tools/omega-cli --work-dir /tmp --timeout-ms 9000", @mutable al);
+        mutable c: DiffConfig;
+        parse_cfg(@al, @mutable c);
+        let ok3: bool = c.ok
+            && c.rust_len <= TOK_CAP && slice_eq(@c.rust_bin[0..c.rust_len], "/tools/rust-cli")
+            && c.omega_len <= TOK_CAP && slice_eq(@c.omega_bin[0..c.omega_len], "/tools/omega-cli")
+            && c.work_len <= TOK_CAP && slice_eq(@c.work_dir[0..c.work_len], "/tmp")
+            && c.timeout_ms == 9000;
+        mutable pbuf: [u8; 256];
+        let plen: u64 = join_path_buf("/tmp/proj", "project.json", @mutable pbuf);
+        let ok4: bool = plen <= PATH_CAP && slice_eq(@pbuf[0..plen], "/tmp/proj/project.json");
+        mutable lb: LineBuf;
+        lb.len = 0;
+        line_push_bytes(@mutable lb, "Summary: ");
+        line_push_u64(@mutable lb, 16);
+        line_push_bytes(@mutable lb, "/");
+        line_push_u64(@mutable lb, 16);
+        let ok5: bool = lb.len <= LINE_CAP && slice_eq(@lb.bytes[0..lb.len], "Summary: 16/16");
+        transition ok1 && ok2 && ok3 && ok4 && ok5 {
+            true -> {
+                |console|::Console::write_line("PASS: verify-cli-differential self-tests");
+                0
+            },
+            _ -> {
+                |stderr|::ErrorConsole::write_line("FAIL: verify-cli-differential self-tests");
+                1
+            }
+        }
+    }
+
+    machine run_diff(cfg: @DiffConfig) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |prog_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemMetadataQuery {
+        mutable bufs: RunBuffers;
+        mutable tally: Tally = Tally { passed: 0, total: 0 };
+        let wl: u64 = match cfg.work_len <= PATH_CAP { true -> cfg.work_len, _ -> PATH_CAP };
+        let rl: u64 = match cfg.rust_len <= TOK_CAP { true -> cfg.rust_len, _ -> TOK_CAP };
+        let ol: u64 = match cfg.omega_len <= TOK_CAP { true -> cfg.omega_len, _ -> TOK_CAP };
+        match rl > 0 {
+            true -> blocks? verify_one_binary(
+                "rust", @cfg.rust_bin[0..rl], @cfg.work_dir[0..wl],
+                ".squalr_cli_diff_rust", cfg.timeout_ms, @mutable bufs, @mutable tally
+            ),
+            _ -> {}
+        };
+        match ol > 0 {
+            true -> blocks? verify_one_binary(
+                "omega", @cfg.omega_bin[0..ol], @cfg.work_dir[0..wl],
+                ".squalr_cli_diff_omega", cfg.timeout_ms, @mutable bufs, @mutable tally
+            ),
+            _ -> {}
+        };
+        mutable summary: LineBuf;
+        summary.len = 0;
+        line_push_bytes(@mutable summary, "Summary: ");
+        line_push_u64(@mutable summary, tally.passed);
+        line_push_bytes(@mutable summary, "/");
+        line_push_u64(@mutable summary, tally.total);
+        line_push_bytes(@mutable summary, " checks passed.");
+        let sn: u64 = match summary.len <= LINE_CAP { true -> summary.len, _ -> LINE_CAP };
+        |console|::Console::write_line(@summary.bytes[0..sn]);
+        match tally.total > 0 && tally.passed == tally.total {
+            true -> 0,
+            _ -> 1
+        }
+    }
+}
