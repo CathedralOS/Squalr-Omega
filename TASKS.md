@@ -17,11 +17,10 @@ remaining unfinished work only. See PORTING.md and upstream.json.
   `Snapshot` / `ElementScanRequestExecutor` / `ScanResultsListRequestExecutor`
   so live multi-region scans and repeated scans lift the legacy 1-region inline
   `Snapshot` bound end-to-end without fixed-capacity limits.
-- **SQUALR-TESTS-NATIVE-FULL-PIPELINE.** Move the parked command-dispatch legs
-  in `squalr-tests/src/command_driver.omg` (`scan new`, `scan element-scan`,
-  `scan-results delete`, `scan-results list`, exact-result paging) onto the
-  normal native `squalr-tests` acceptance run and verify native/Psi agreement
-  once the Psi `VerifiedValueMissing` issue is resolved.
+- **SQUALR-TESTS-NATIVE-PSI-AGREEMENT.** Verify native/Psi agreement on
+  `squalr-tests` once the upstream Psi `VerifiedValueMissing` issue clears
+  (the native production `CommandDriver` pipeline already runs in
+  `squalr-tests`).
 - **CROSS-HOST-NATIVE-TARGETS.** Add the Windows CLI entry leg
   (`WindowsFilesystemHost` binding for `windows_x86_64`/`windows_arm64`),
   complete non-Linux live OS process/memory target providers (`macos_*`,
