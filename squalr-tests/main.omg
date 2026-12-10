@@ -139,6 +139,7 @@ use {squalr_engine_scanning}/src/scanners/scalar/scanner_scalar_iterative.omg as
 use {squalr_engine_scanning}/src/scanners/vector/scanner_vector_aligned.omg as vec_scan;
 use {squalr_engine_scanning}/src/scanners/vector/simd_lanes_wide.omg as simd_wide;
 use {squalr_engine_scanning}/src/scanners/vector/virtual_memory_byte_buffer.omg as vm_buf;
+use {squalr_engine_scanning}/src/scanners/vector/virtual_memory_region_store.omg as vm_rstore;
 use {squalr_engine_scanning}/src/scanners/vector/worker_pool_coordinator.omg as wpc;
 use {squalr_engine_scanning}/src/scanners/structures/snapshot_region_filter_run_length_encoder.omg as rle;
 use {squalr_engine_scanning}/src/pointer_scans/pointer_scan_dispatcher.omg as pdisp;
@@ -184,13 +185,27 @@ crashes? Abort
 
     machine run_vm_and_snapshot()
     reaches |process_authority|::StandardOutput + |process_exit|::ProcessExit + |vm|::OsPageMemory
+    terminates?
     crashes? Trap
     crashes? Abort
     {
         let vm_ok: bool = run_vm_byte_buffer_test();
         transition vm_ok {
-            true -> run_symbol_catalog_codec(),
+            true -> run_vm_region_store(),
             false -> fail_msg("FAIL: VirtualMemoryByteBuffer cross-page SIMD")
+        }
+    }
+
+    machine run_vm_region_store()
+    reaches |process_authority|::StandardOutput + |process_exit|::ProcessExit + |vm|::OsPageMemory
+    terminates?
+    crashes? Trap
+    crashes? Abort
+    {
+        let rstore_ok: bool = run_vm_region_store_test();
+        transition rstore_ok {
+            true -> run_symbol_catalog_codec(),
+            false -> fail_msg("FAIL: VirtualMemoryRegionStore multi-region dynamic growth")
         }
     }
 
@@ -246,32 +261,26 @@ requires off <= 4088u64
     buf[off + 7u64] = 50u8;
 }
 
-// Exercises OS virtual-memory-backed `VirtualMemoryByteBuffer` (`mmap`/`munmap`),
-// 4 KiB page read/write round-trip, and direct 256-bit SIMD scanning with
-// cross-4KiB-page-boundary run coalescing.
+// Exercises OS virtual-memory-backed `VirtualMemoryByteBuffer` allocated and
+// released directly across the transitive `squalr_engine_scanning -> system`
+// `OsPageMemory` boundary, 4 KiB page read/write round-trip, and direct
+// 256-bit SIMD scanning with cross-4KiB-page-boundary run coalescing.
 machine run_vm_byte_buffer_test() -> bool
 reaches |vm|::OsPageMemory
 crashes? Trap
 crashes? Abort
 {
-    transition |vm|::VirtualMemoryHost::try_allocate(8192u64) {
-        |vm|::VirtualMemoryResult::Ok { extent } -> test_allocated(move extent),
-        |vm|::VirtualMemoryResult::Failed { code as _ } -> (false)
+    transition |vm_buf|::vm_byte_buffer_allocate(8192u64) {
+        |vm_buf|::VmByteBufferResult::Ok { buffer } -> test_allocated(move buffer),
+        |vm_buf|::VmByteBufferResult::Failed { code as _ } -> (false)
     }
 
-    machine test_allocated(
-        storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant
-    ) -> bool
+    machine test_allocated(buffer: |vm_buf|::VirtualMemoryByteBuffer) -> bool
     reaches |vm|::OsPageMemory
     crashes? Trap
     crashes? Abort
     {
-        let live: |run|::Run<u8 in |vm_buf|::ScanPagePlacement, u8> in |run|::Run::Live<u8 in |vm_buf|::ScanPagePlacement, u8> =
-            |run|::Run::initialize_zeroed_bytes::<u8 in |vm_buf|::ScanPagePlacement>(move storage);
-        mutable buf: |vm_buf|::VirtualMemoryByteBuffer = |vm_buf|::VirtualMemoryByteBuffer {
-            storage: move live,
-            logical_length: 8192u64,
-        };
+        mutable buf: |vm_buf|::VirtualMemoryByteBuffer = move buffer;
         let len_ok: bool = |vm_buf|::vm_byte_buffer_logical_length(@buf) == 8192u64
             && |vm_buf|::vm_byte_buffer_page_count(@buf) == 2u64;
 
@@ -331,10 +340,58 @@ crashes? Abort
             && |snapshot_region_filter|::snapshot_region_filter_get_base_address(@f1) == 69696u64
             && |snapshot_region_filter|::snapshot_region_filter_get_region_size(@f1) == 8u64;
 
-        let retired: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant =
-            |run|::Run::retire_byte_run(move buf.storage);
-        |vm|::VirtualMemoryHost::deallocate(move retired);
+        |vm_buf|::vm_byte_buffer_release(move buf);
         (len_ok && rw_ok && scan_ok)
+    }
+}
+
+// Exercises OS virtual-memory-backed multi-region `VirtualMemoryRegionStore`:
+// allocates a 256-slot OS-page-backed store across the transitive
+// `squalr_engine_scanning -> system` `OsPageMemory` boundary, pushes 6 regions
+// (well beyond the legacy 1-region inline cap), verifies every region's
+// base/size + total byte coverage, clears, and releases OS pages.
+machine run_vm_region_store_test() -> bool
+reaches |vm|::OsPageMemory
+crashes? Trap
+crashes? Abort
+{
+    transition |vm_rstore|::vm_region_store_allocate(64u64) {
+        |vm_rstore|::VmRegionStoreResult::Ok { store } -> push_and_verify(move store),
+        |vm_rstore|::VmRegionStoreResult::Failed { code as _ } -> (false)
+    }
+
+    machine push_and_verify(initial: |vm_rstore|::VirtualMemoryRegionStore) -> bool
+    reaches |vm|::OsPageMemory
+    crashes? Trap
+    crashes? Abort
+    {
+        mutable s: |vm_rstore|::VirtualMemoryRegionStore = move initial;
+        let r0: |snap_reg|::SnapshotRegion = |snap_reg|::snapshot_region_new(65536u64, 4096u64);
+        let r1: |snap_reg|::SnapshotRegion = |snap_reg|::snapshot_region_new(131072u64, 8192u64);
+        let r2: |snap_reg|::SnapshotRegion = |snap_reg|::snapshot_region_new(196608u64, 4096u64);
+        let r3: |snap_reg|::SnapshotRegion = |snap_reg|::snapshot_region_new(262144u64, 8192u64);
+        let r4: |snap_reg|::SnapshotRegion = |snap_reg|::snapshot_region_new(327680u64, 12288u64);
+        let r5: |snap_reg|::SnapshotRegion = |snap_reg|::snapshot_region_new(393216u64, 16384u64);
+        let p0: bool = |vm_rstore|::vm_region_store_push(@mutable s, @r0);
+        let p1: bool = |vm_rstore|::vm_region_store_push(@mutable s, @r1);
+        let p2: bool = |vm_rstore|::vm_region_store_push(@mutable s, @r2);
+        let p3: bool = |vm_rstore|::vm_region_store_push(@mutable s, @r3);
+        let p4: bool = |vm_rstore|::vm_region_store_push(@mutable s, @r4);
+        let p5: bool = |vm_rstore|::vm_region_store_push(@mutable s, @r5);
+        let check_ok: bool = p0 && p1 && p2 && p3 && p4 && p5
+            && |vm_rstore|::vm_region_store_len(@s) == 6u64
+            && |vm_rstore|::vm_region_store_capacity(@s) == 256u64
+            && |vm_rstore|::vm_region_store_get_base_address(@s, 0u64) == 65536u64
+            && |vm_rstore|::vm_region_store_get_size(@s, 0u64) == 4096u64
+            && |vm_rstore|::vm_region_store_get_base_address(@s, 1u64) == 131072u64
+            && |vm_rstore|::vm_region_store_get_size(@s, 1u64) == 8192u64
+            && |vm_rstore|::vm_region_store_get_base_address(@s, 5u64) == 393216u64
+            && |vm_rstore|::vm_region_store_get_size(@s, 5u64) == 16384u64
+            && |vm_rstore|::vm_region_store_total_bytes(@s) == 53248u64;
+        |vm_rstore|::vm_region_store_clear(@mutable s);
+        let clear_ok: bool = |vm_rstore|::vm_region_store_len(@s) == 0u64;
+        |vm_rstore|::vm_region_store_release(move s);
+        (check_ok && clear_ok)
     }
 }
 

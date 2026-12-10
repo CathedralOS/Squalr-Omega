@@ -1,0 +1,234 @@
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/memory/extent.omg as extent;
+use {omega}/language/core/memory/run.omg as run;
+use {omega}/language/core/numeric/numeric_policy.omg as np;
+use {system}/virtual_memory.omg as vm;
+use {squalr_engine_api}/src/structures/snapshots/snapshot_region.omg;
+
+// OS virtual-memory-backed multi-region store (`mmap`/`VirtualAlloc`) holding
+// up to 256 `SnapshotRegion` records off the native stack, replacing the legacy
+// 1-region inline `Snapshot` bound while keeping stack frames tiny.
+
+public const VM_REGION_STORE_CAPACITY: u64 = 256u64;
+
+public domain<T> T::SnapshotRegionPagePlacement;
+
+data RegionSlab256 {
+    items: [|snapshot_region|::SnapshotRegion; 256];
+}
+
+public data VirtualMemoryRegionStore [linear] {
+    storage: |run|::Run<RegionSlab256 in SnapshotRegionPagePlacement, RegionSlab256> in |run|::Run::Live<RegionSlab256 in SnapshotRegionPagePlacement, RegionSlab256>;
+    region_count: u64;
+}
+
+public data VmRegionStoreResult {
+    case Ok(store: VirtualMemoryRegionStore);
+    case Failed(code: i32);
+}
+
+public machine vm_region_store_allocate(min_regions: u64) -> VmRegionStoreResult
+reaches |vm|::OsPageMemory
+crashes? Trap
+crashes? Abort
+{
+    transition min_regions == 0u64 || min_regions > VM_REGION_STORE_CAPACITY {
+        true -> (VmRegionStoreResult::Failed { code: -12 }),
+        false -> try_alloc()
+    }
+
+    machine try_alloc() -> VmRegionStoreResult
+    reaches |vm|::OsPageMemory
+    crashes? Trap
+    crashes? Abort
+    {
+        let page_bytes: u64 = |vm|::page_round_up_4k(size_of::<RegionSlab256>());
+        transition |vm|::VirtualMemoryHost::try_allocate(page_bytes) {
+            |vm|::VirtualMemoryResult::Ok { extent } -> wrap_extent(move extent),
+            |vm|::VirtualMemoryResult::Failed { code } -> (VmRegionStoreResult::Failed { code: code })
+        }
+    }
+
+    machine wrap_extent(
+        storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant
+    ) -> VmRegionStoreResult
+    reaches none
+    crashes? Trap
+    crashes? Abort
+    {
+        let live: |run|::Run<RegionSlab256 in SnapshotRegionPagePlacement, RegionSlab256> in |run|::Run::Live<RegionSlab256 in SnapshotRegionPagePlacement, RegionSlab256> =
+            |run|::Run::initialize_zeroed::<RegionSlab256 in SnapshotRegionPagePlacement, RegionSlab256>(move storage);
+        VmRegionStoreResult::Ok {
+            store: VirtualMemoryRegionStore {
+                storage: move live,
+                region_count: 0u64,
+            },
+        }
+    }
+}
+
+public machine vm_region_store_release(store: VirtualMemoryRegionStore)
+reaches |vm|::OsPageMemory
+crashes? Trap
+crashes? Abort
+{
+    let retired: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant =
+        |run|::Run::retire_plain::<RegionSlab256 in SnapshotRegionPagePlacement, RegionSlab256>(move store.storage);
+    |vm|::VirtualMemoryHost::deallocate(move retired);
+}
+
+public machine vm_region_store_capacity(store: @VirtualMemoryRegionStore) -> u64
+reaches none
+{
+    let sl: @[RegionSlab256] = |run|::Run::as_slice(@store.storage);
+    match sl.length == 1u64 {
+        true -> VM_REGION_STORE_CAPACITY,
+        false -> 0u64
+    }
+}
+
+public machine vm_region_store_len(store: @VirtualMemoryRegionStore) -> u64
+reaches none
+{
+    store.region_count
+}
+
+public machine vm_region_store_clear(store: @mutable VirtualMemoryRegionStore)
+reaches none
+{
+    store.region_count = 0u64;
+}
+
+machine slab256_write_at(
+    slab: @mutable RegionSlab256,
+    pos: u64,
+    region: @|snapshot_region|::SnapshotRegion
+) -> bool
+requires pos < 256u64
+reaches none
+{
+    |snapshot_region|::snapshot_region_clone_from(@mutable slab.items[pos], region);
+    true
+}
+
+public machine vm_region_store_push(
+    store: @mutable VirtualMemoryRegionStore,
+    region: @|snapshot_region|::SnapshotRegion
+) -> bool
+reaches none
+{
+    let pos: u64 = store.region_count;
+    let ok: bool = push_into_run(@mutable store.storage, pos, region);
+    transition ok && pos < VM_REGION_STORE_CAPACITY {
+        true -> {
+            store.region_count = pos + 1u64;
+            true
+        },
+        false -> false
+    }
+
+    machine push_into_run(
+        r: @mutable |run|::Run<RegionSlab256 in SnapshotRegionPagePlacement, RegionSlab256> in |run|::Run::Live<RegionSlab256 in SnapshotRegionPagePlacement, RegionSlab256>,
+        pos: u64,
+        region: @|snapshot_region|::SnapshotRegion
+    ) -> bool
+    {
+        let sl: @mutable [RegionSlab256] = |run|::Run::as_mut_slice(r);
+        transition sl.length == 1u64 && pos < 256u64 {
+            true -> apply(sl, pos, region),
+            false -> false
+        }
+    }
+
+    machine apply(
+        sl: @mutable [RegionSlab256],
+        pos: u64,
+        region: @|snapshot_region|::SnapshotRegion
+    ) -> bool
+    requires sl.length == 1u64 && pos < 256u64
+    {
+        slab256_write_at(@mutable sl[0u64], pos, region)
+    }
+}
+
+machine slab256_clone_at(
+    slab: @RegionSlab256,
+    index: u64
+) -> |snapshot_region|::SnapshotRegion
+requires index < 256u64
+reaches none
+{
+    |snapshot_region|::snapshot_region_clone(@slab.items[index])
+}
+
+public machine vm_region_store_clone_region(
+    store: @VirtualMemoryRegionStore,
+    index: u64
+) -> |snapshot_region|::SnapshotRegion
+reaches none
+{
+    transition index < store.region_count {
+        true -> read_from_run(@store.storage, index),
+        false -> |snapshot_region|::snapshot_region_new(0u64, 0u64)
+    }
+
+    machine read_from_run(
+        r: @|run|::Run<RegionSlab256 in SnapshotRegionPagePlacement, RegionSlab256> in |run|::Run::Live<RegionSlab256 in SnapshotRegionPagePlacement, RegionSlab256>,
+        index: u64
+    ) -> |snapshot_region|::SnapshotRegion
+    {
+        let sl: @[RegionSlab256] = |run|::Run::as_slice(r);
+        transition sl.length == 1u64 && index < 256u64 {
+            true -> read_it(sl, index),
+            false -> |snapshot_region|::snapshot_region_new(0u64, 0u64)
+        }
+    }
+
+    machine read_it(
+        sl: @[RegionSlab256],
+        index: u64
+    ) -> |snapshot_region|::SnapshotRegion
+    requires sl.length == 1u64 && index < 256u64
+    {
+        slab256_clone_at(@sl[0u64], index)
+    }
+}
+
+public machine vm_region_store_get_base_address(store: @VirtualMemoryRegionStore, index: u64) -> u64
+reaches none
+{
+    let reg: |snapshot_region|::SnapshotRegion = vm_region_store_clone_region(store, index);
+    |snapshot_region|::snapshot_region_get_base_address(@reg)
+}
+
+public machine vm_region_store_get_size(store: @VirtualMemoryRegionStore, index: u64) -> u64
+reaches none
+{
+    let reg: |snapshot_region|::SnapshotRegion = vm_region_store_clone_region(store, index);
+    |snapshot_region|::snapshot_region_get_region_size(@reg)
+}
+
+public machine vm_region_store_total_bytes(store: @VirtualMemoryRegionStore) -> u64
+reaches none
+{
+    let count: u64 = store.region_count;
+    transition { _ -> sum(store, count, 0u64, 0u64) }
+
+    machine sum(store: @VirtualMemoryRegionStore, count: u64, i: u64, acc: u64) -> u64
+    terminates by (i, count) -> |nat|::Nat::BoundedDistance
+    {
+        transition i < count {
+            true -> step(store, count, i, acc),
+            false -> acc
+        }
+    }
+
+    machine step(store: @VirtualMemoryRegionStore, count: u64, i: u64, acc: u64) -> u64
+    requires i < count
+    terminates by (i, count) -> |nat|::Nat::BoundedDistance
+    {
+        let sz: u64 = vm_region_store_get_size(store, i);
+        let next: u64 = ((acc as u64 + |np|::Saturating) + (sz as u64 + |np|::Saturating)) as - |np|::Saturating;
+        transition { _ -> sum(store, count, i + 1u64, next) }
+    }
+}
