@@ -10,6 +10,7 @@ use {squalr_engine_api}/src/structures/memory/memory_alignment.omg;
 use {squalr_engine_api}/src/structures/memory/normalized_region.omg;
 use {squalr_engine_api}/src/structures/processes/opened_process_info.omg;
 use {squalr_engine_api}/src/structures/results/snapshot_region_scan_results.omg;
+use {squalr_engine_api}/src/structures/scan_results/scan_results_metadata.omg;
 use {squalr_engine_api}/src/structures/scanning/comparisons/scan_compare_type.omg;
 use {squalr_engine_api}/src/structures/scanning/filters/snapshot_region_filter.omg;
 use {squalr_engine_api}/src/structures/scanning/filters/snapshot_region_filter_collection.omg;
@@ -19,9 +20,11 @@ use {squalr_engine_api}/src/structures/snapshots/element_window.omg;
 use {squalr_engine_api}/src/structures/snapshots/snapshot.omg;
 use {squalr_engine_api}/src/structures/snapshots/snapshot_region.omg;
 use {squalr_engine_scanning}/src/scanners/vector/virtual_memory_byte_buffer.omg;
+use {squalr_engine_scanning}/src/scanners/vector/virtual_memory_region_store.omg;
 use {squalr_engine_scanning}/src/scanners/vector/worker_pool_coordinator.omg;
 use {squalr_engine_session}/src/engine_privileged_state.omg;
 use {squalr_engine_session}/src/os/engine_os_provider.omg;
+use {squalr_engine_session}/src/os/supplied_memory_source.omg;
 use {squalr_engine_targets}/src/target_providers.omg;
 
 // Unbounded live OS process memory scanner backed by the 8-worker OS thread
@@ -2132,5 +2135,319 @@ crashes? Abort
                 type_idx + 1u64, type_count, summary_add(summary, s)
             )
         }
+    }
+}
+
+// Populates an OS-page-backed `VirtualMemoryRegionStore` from all readable
+// regions in a `SuppliedMemorySource` without collapsing them to the legacy
+// 1-region inline `Snapshot` limit.
+public machine live_process_region_scanner_populate_region_store_from_supplied(
+    supplied: @|supplied_memory_source|::SuppliedMemorySource,
+    store: @mutable |virtual_memory_region_store|::VirtualMemoryRegionStore
+) -> u64
+reaches none
+{
+    |virtual_memory_region_store|::vm_region_store_clear(store);
+    let count: u64 = |supplied_memory_source|::supplied_memory_source_get_region_count(supplied);
+    (walk(supplied, store, count, 0u64, 0u64))
+
+    machine walk(
+        supplied: @|supplied_memory_source|::SuppliedMemorySource,
+        store: @mutable |virtual_memory_region_store|::VirtualMemoryRegionStore,
+        count: u64,
+        idx: u64,
+        populated: u64
+    ) -> u64
+        requires populated <= idx
+        terminates by (idx, 4u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition idx < count && idx < 4u64 {
+            true -> step(supplied, store, count, idx, populated),
+            false -> (populated)
+        }
+    }
+
+    machine step(
+        supplied: @|supplied_memory_source|::SuppliedMemorySource,
+        store: @mutable |virtual_memory_region_store|::VirtualMemoryRegionStore,
+        count: u64,
+        idx: u64,
+        populated: u64
+    ) -> u64
+        requires idx < 4u64 && populated <= idx
+        terminates by (idx, 4u64) -> |nat|::Nat::BoundedDistance
+    {
+        let readable: bool = supplied.regions[idx].is_readable;
+        transition readable {
+            true -> push_one(supplied, store, count, idx, populated),
+            false -> walk(supplied, store, count, idx + 1u64, populated)
+        }
+    }
+
+    machine push_one(
+        supplied: @|supplied_memory_source|::SuppliedMemorySource,
+        store: @mutable |virtual_memory_region_store|::VirtualMemoryRegionStore,
+        count: u64,
+        idx: u64,
+        populated: u64
+    ) -> u64
+        requires idx < 4u64 && populated <= idx
+        terminates by (idx, 4u64) -> |nat|::Nat::BoundedDistance
+    {
+        let base_addr: u64 = |supplied_memory_source|::supplied_region_get_base_address(@supplied.regions[idx]);
+        let reg_size: u64 = |supplied_memory_source|::supplied_region_get_region_size(@supplied.regions[idx]);
+        mutable region: |snapshot_region|::SnapshotRegion =
+            |snapshot_region|::snapshot_region_new(base_addr, reg_size);
+        |snapshot_region|::snapshot_region_set_current_values(@mutable region, @supplied.regions[idx].elements);
+        let ok: bool = |virtual_memory_region_store|::vm_region_store_push(store, @region);
+        transition ok {
+            true -> walk(supplied, store, count, idx + 1u64, populated + 1u64),
+            false -> walk(supplied, store, count, idx + 1u64, populated)
+        }
+    }
+}
+
+// Captures live OS memory page bounds (up to `VM_REGION_STORE_CAPACITY` = 256
+// regions) directly from `EngineOsProviders` into an OS-page-backed
+// `VirtualMemoryRegionStore`, lifting the legacy 1-region inline `Snapshot`
+// cap on live OS process region enumeration.
+public machine live_process_region_scanner_capture_os_regions_into_store(
+    providers: @mutable |engine_os_provider|::EngineOsProviders,
+    opened_process: @|opened_process_info|::OpenedProcessInfo,
+    mode_tag: u8,
+    store: @mutable |virtual_memory_region_store|::VirtualMemoryRegionStore
+) -> u64
+reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+terminates?
+{
+    |virtual_memory_region_store|::vm_region_store_clear(store);
+    let open_res: |target_providers|::MemoryBoundsOpen =
+        |engine_os_provider|::engine_os_providers_open_page_bounds(providers, opened_process, mode_tag);
+    transition |target_providers|::memory_bounds_open_is_opened(@open_res) {
+        true -> stream(providers, store, 0u64),
+        false -> (0u64)
+    }
+
+    machine stream(
+        providers: @mutable |engine_os_provider|::EngineOsProviders,
+        store: @mutable |virtual_memory_region_store|::VirtualMemoryRegionStore,
+        captured: u64
+    ) -> u64
+        requires captured <= 256u64
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+    {
+        transition captured < 256u64 {
+            true -> next_region(providers, store, captured),
+            false -> finish(providers, captured)
+        }
+    }
+
+    machine next_region(
+        providers: @mutable |engine_os_provider|::EngineOsProviders,
+        store: @mutable |virtual_memory_region_store|::VirtualMemoryRegionStore,
+        captured: u64
+    ) -> u64
+        requires captured < 256u64
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+    {
+        mutable bounds: |normalized_region|::NormalizedRegion = |normalized_region|::normalized_region_new(0u64, 0u64);
+        let step_res: |target_providers|::MemoryBoundsStep =
+            |engine_os_provider|::engine_os_providers_next_page_bounds_region(providers, @mutable bounds);
+        transition |target_providers|::memory_bounds_step_is_region(@step_res) {
+            true -> push_bounds(
+                providers,
+                store,
+                captured,
+                |normalized_region|::normalized_region_get_base_address(@bounds),
+                |normalized_region|::normalized_region_get_region_size(@bounds)
+            ),
+            false -> finish(providers, captured)
+        }
+    }
+
+    machine push_bounds(
+        providers: @mutable |engine_os_provider|::EngineOsProviders,
+        store: @mutable |virtual_memory_region_store|::VirtualMemoryRegionStore,
+        captured: u64,
+        base_addr: u64,
+        reg_size: u64
+    ) -> u64
+        requires captured < 256u64
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+    {
+        transition reg_size > 0u64 {
+            true -> do_push(providers, store, captured, base_addr, reg_size),
+            false -> stream(providers, store, captured)
+        }
+    }
+
+    machine do_push(
+        providers: @mutable |engine_os_provider|::EngineOsProviders,
+        store: @mutable |virtual_memory_region_store|::VirtualMemoryRegionStore,
+        captured: u64,
+        base_addr: u64,
+        reg_size: u64
+    ) -> u64
+        requires captured < 256u64
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+        terminates?
+    {
+        let region: |snapshot_region|::SnapshotRegion =
+            |snapshot_region|::snapshot_region_new(base_addr, reg_size);
+        let ok: bool = |virtual_memory_region_store|::vm_region_store_push(store, @region);
+        transition ok {
+            true -> stream(providers, store, captured + 1u64),
+            false -> finish(providers, captured)
+        }
+    }
+
+    machine finish(
+        providers: @mutable |engine_os_provider|::EngineOsProviders,
+        captured: u64
+    ) -> u64
+        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    {
+        |engine_os_provider|::engine_os_providers_close_page_bounds(providers);
+        (captured)
+    }
+}
+
+// Executes a finalized multi-type `ElementScanPlan` across all OS-page-backed
+// regions in `VirtualMemoryRegionStore`: commits pending tombstones first,
+// runs every planned constraint per data type across all stored regions,
+// discards regions left empty, and returns the exact cross-region
+// `ScanResultsMetadata`.
+public machine live_process_region_scanner_scan_region_store_with_plan(
+    store: @mutable |virtual_memory_region_store|::VirtualMemoryRegionStore,
+    element_scan_plan: @|element_scan_plan|::ElementScanPlan
+) -> |scan_results_metadata|::ScanResultsMetadata
+reaches none
+crashes? Abort
+{
+    _ = |virtual_memory_region_store|::vm_region_store_commit_deleted_indices(store);
+    let type_count: u64 = |element_scan_plan|::element_scan_plan_get_data_type_ref_count(element_scan_plan);
+    walk_types(store, element_scan_plan, type_count, 0u64);
+    let region_count: u64 = |virtual_memory_region_store|::vm_region_store_len(store);
+    mark_empty_regions(store, region_count, 0u64);
+    |virtual_memory_region_store|::vm_region_store_discard_empty_regions(store);
+    |scan_results_metadata|::ScanResultsMetadata {
+        result_count: |virtual_memory_region_store|::vm_region_store_total_result_count(store),
+        total_size_in_bytes: |virtual_memory_region_store|::vm_region_store_total_bytes(store),
+    }
+
+    machine mark_empty_regions(
+        store: @mutable |virtual_memory_region_store|::VirtualMemoryRegionStore,
+        region_count: u64,
+        idx: u64
+    )
+        terminates by (idx, region_count) -> |nat|::Nat::BoundedDistance
+        crashes? Abort
+    {
+        transition idx < region_count {
+            true -> check_empty_region(store, region_count, idx),
+            false -> {}
+        }
+    }
+
+    machine check_empty_region(
+        store: @mutable |virtual_memory_region_store|::VirtualMemoryRegionStore,
+        region_count: u64,
+        idx: u64
+    )
+        requires idx < region_count
+        terminates by (idx, region_count) -> |nat|::Nat::BoundedDistance
+        crashes? Abort
+    {
+        let rcount: u64 = |virtual_memory_region_store|::vm_region_store_get_region_result_count(store, idx);
+        transition rcount == 0u64 {
+            true -> zero_region(store, region_count, idx),
+            false -> mark_empty_regions(store, region_count, idx + 1u64)
+        }
+    }
+
+    machine zero_region(
+        store: @mutable |virtual_memory_region_store|::VirtualMemoryRegionStore,
+        region_count: u64,
+        idx: u64
+    )
+        requires idx < region_count
+        terminates by (idx, region_count) -> |nat|::Nat::BoundedDistance
+        crashes? Abort
+    {
+        mutable reg: |snapshot_region|::SnapshotRegion =
+            |virtual_memory_region_store|::vm_region_store_clone_region(store, idx);
+        |snapshot_region|::snapshot_region_set_region_size(@mutable reg, 0u64);
+        _ = |virtual_memory_region_store|::vm_region_store_replace(store, idx, @reg);
+        transition { _ -> mark_empty_regions(store, region_count, idx + 1u64) }
+    }
+
+    machine walk_types(
+        store: @mutable |virtual_memory_region_store|::VirtualMemoryRegionStore,
+        element_scan_plan: @|element_scan_plan|::ElementScanPlan,
+        type_count: u64,
+        type_idx: u64
+    )
+        terminates by (type_idx, 4u64) -> |nat|::Nat::BoundedDistance
+        crashes? Abort
+    {
+        transition type_idx < type_count && type_idx < 4u64 {
+            true -> step_type(store, element_scan_plan, type_count, type_idx),
+            false -> {}
+        }
+    }
+
+    machine step_type(
+        store: @mutable |virtual_memory_region_store|::VirtualMemoryRegionStore,
+        element_scan_plan: @|element_scan_plan|::ElementScanPlan,
+        type_count: u64,
+        type_idx: u64
+    )
+        requires type_idx < 4u64
+        terminates by (type_idx, 4u64) -> |nat|::Nat::BoundedDistance
+        crashes? Abort
+    {
+        let data_type_ref: |data_type_ref|::DataTypeRef =
+            |element_scan_plan|::element_scan_plan_get_data_type_ref(element_scan_plan, type_idx);
+        let plan_list: |element_scan_plan|::TypePlanList =
+            |element_scan_plan|::element_scan_plan_get_plan_list(element_scan_plan, type_idx);
+        let plan_count: u64 = |element_scan_plan|::type_plan_list_get_plan_count(@plan_list);
+        walk_plans(store, @data_type_ref, @plan_list, plan_count, 0u64);
+        transition { _ -> walk_types(store, element_scan_plan, type_count, type_idx + 1u64) }
+    }
+
+    machine walk_plans(
+        store: @mutable |virtual_memory_region_store|::VirtualMemoryRegionStore,
+        data_type_ref: @|data_type_ref|::DataTypeRef,
+        plan_list: @|element_scan_plan|::TypePlanList,
+        plan_count: u64,
+        plan_idx: u64
+    )
+        terminates by (plan_idx, 4u64) -> |nat|::Nat::BoundedDistance
+        crashes? Abort
+    {
+        transition plan_idx < plan_count && plan_idx < 4u64 {
+            true -> step_plan(store, data_type_ref, plan_list, plan_count, plan_idx),
+            false -> {}
+        }
+    }
+
+    machine step_plan(
+        store: @mutable |virtual_memory_region_store|::VirtualMemoryRegionStore,
+        data_type_ref: @|data_type_ref|::DataTypeRef,
+        plan_list: @|element_scan_plan|::TypePlanList,
+        plan_count: u64,
+        plan_idx: u64
+    )
+        requires plan_idx < 4u64
+        terminates by (plan_idx, 4u64) -> |nat|::Nat::BoundedDistance
+        crashes? Abort
+    {
+        let scan_plan: |snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan =
+            |element_scan_plan|::type_plan_list_get_plan(plan_list, plan_idx);
+        _ = |virtual_memory_region_store|::vm_region_store_scan_all_regions(store, @scan_plan, data_type_ref, false);
+        transition { _ -> walk_plans(store, data_type_ref, plan_list, plan_count, plan_idx + 1u64) }
     }
 }
