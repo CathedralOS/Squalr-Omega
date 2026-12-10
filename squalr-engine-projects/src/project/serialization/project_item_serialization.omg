@@ -3,6 +3,7 @@ use {omega}/language/core/authority/filesystem_authority.omg;
 use {squalr_engine_api}/src/structures/projects/project_items/project_item.omg;
 use src/project/serialization/project_json_codec.omg;
 use src/project/serialization/serializable_project_file.omg;
+use {system}/filesystem.omg as filesystem;
 use {system}/filesystem_host.omg;
 use {system}/families/posix/filesystem_host.omg as posix_filesystem_host;
 
@@ -216,31 +217,190 @@ reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::
     }
 }
 
-public machine project_item_load_from_path(
-    project_item_path: @[u8] in |filesystem_host|::Path
-) -> ProjectItemLoad
+// Portable save of a `ProjectItem` via `{system}/filesystem.omg`:
+// - If `project_item_path` does not exist, creates a directory there (matching
+//   upstream `project_item_serialization.rs`).
+// - If `project_item_path` is a regular file, writes upstream-compatible pretty
+//   JSON via `Filesystem::write_all` and clears `has_unsaved_changes`.
+// - If `project_item_path` is an existing directory, returns `Stored`.
+public machine project_item_save_to_path_portable(
+    this: @mutable |project_item|::ProjectItem,
+    project_item_path: @[u8] in |filesystem_host|::Path,
+    save_even_if_unchanged: bool
+) -> |serializable_project_file|::ProjectFileSave
+blocks?
+terminates?
 reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
 {
-    let fd: i32 = |posix_filesystem_host|::PosixFilesystemHost::open(project_item_path, 0);
-    transition fd >= 0 {
-        true -> fill(fd),
-        _ -> (ProjectItemLoad::Refused)
+    transition save_even_if_unchanged || this.has_unsaved_changes {
+        true -> blocks? probe(this, project_item_path),
+        false -> (|serializable_project_file|::ProjectFileSave::Stored)
     }
 
-    machine fill(fd: i32) -> ProjectItemLoad {
-        mutable project_item: |project_item|::ProjectItem = |project_item|::project_item_default();
-        let ok: bool = project_item_fill_and_decode(@mutable project_item, fd);
-        let _closed: i32 = |posix_filesystem_host|::PosixFilesystemHost::close(fd);
-        transition ok {
-            true -> clean(project_item),
-            _ -> (ProjectItemLoad::Refused)
+    machine probe(
+        this: @mutable |project_item|::ProjectItem,
+        project_item_path: @[u8] in |filesystem_host|::Path
+    ) -> |serializable_project_file|::ProjectFileSave
+    blocks?
+    terminates?
+    {
+        let meta_res: |filesystem|::MetadataResult = blocks? |filesystem|::Filesystem::metadata_path(project_item_path);
+        transition meta_res {
+            |filesystem|::MetadataResult::Ok { meta } -> blocks? check_kind(this, project_item_path, meta),
+            |filesystem|::MetadataResult::Error { kind as _ } -> blocks? make_dir(project_item_path)
         }
     }
 
-    machine clean(project_item: |project_item|::ProjectItem) -> ProjectItemLoad {
-        mutable carried: |project_item|::ProjectItem = project_item;
-        |project_item|::project_item_set_has_unsaved_changes(@mutable carried, false);
-        (ProjectItemLoad::Loaded { project_item: carried })
+    machine make_dir(
+        project_item_path: @[u8] in |filesystem_host|::Path
+    ) -> |serializable_project_file|::ProjectFileSave
+    blocks?
+    {
+        let created: |filesystem|::UnitResult = blocks? |filesystem|::Filesystem::create_dir(project_item_path);
+        transition created {
+            |filesystem|::UnitResult::Ok -> (|serializable_project_file|::ProjectFileSave::Stored),
+            |filesystem|::UnitResult::Error { kind as _ } -> (|serializable_project_file|::ProjectFileSave::Refused)
+        }
+    }
+
+    machine check_kind(
+        this: @mutable |project_item|::ProjectItem,
+        project_item_path: @[u8] in |filesystem_host|::Path,
+        meta: |filesystem|::Metadata
+    ) -> |serializable_project_file|::ProjectFileSave
+    blocks?
+    terminates?
+    {
+        transition |filesystem|::metadata_is_file(@meta) {
+            true -> blocks? emit(this, project_item_path),
+            false -> (|serializable_project_file|::ProjectFileSave::Stored)
+        }
+    }
+
+    machine emit(
+        this: @mutable |project_item|::ProjectItem,
+        project_item_path: @[u8] in |filesystem_host|::Path
+    ) -> |serializable_project_file|::ProjectFileSave
+    blocks?
+    terminates?
+    {
+        mutable json_buf: [u8; 65536];
+        let json_len: u64 = |project_json_codec|::encode_project_item_json(this, @mutable json_buf[..]);
+        transition json_len > 0u64 && json_len <= 65536u64 {
+            true -> blocks? write_file(this, project_item_path, @json_buf, json_len),
+            false -> (|serializable_project_file|::ProjectFileSave::Refused)
+        }
+    }
+
+    machine write_file(
+        this: @mutable |project_item|::ProjectItem,
+        project_item_path: @[u8] in |filesystem_host|::Path,
+        json_buf: @[u8; 65536],
+        json_len: u64
+    ) -> |serializable_project_file|::ProjectFileSave
+        requires json_len <= 65536u64
+        blocks?
+        terminates?
+    {
+        let wrote: |filesystem|::UnitResult = blocks? |filesystem|::Filesystem::write_all(
+            project_item_path,
+            @json_buf[0u64..json_len]
+        );
+        transition wrote {
+            |filesystem|::UnitResult::Ok -> clean(this),
+            |filesystem|::UnitResult::Error { kind as _ } -> (|serializable_project_file|::ProjectFileSave::Refused)
+        }
+    }
+
+    machine clean(this: @mutable |project_item|::ProjectItem) -> |serializable_project_file|::ProjectFileSave {
+        this.has_unsaved_changes = false;
+        (|serializable_project_file|::ProjectFileSave::Stored)
+    }
+}
+
+// Portable in-place load of a regular `ProjectItem` JSON file via
+// `{system}/filesystem.omg::Filesystem::metadata_path` + `read_all`. Refuses
+// directories and missing files and clears `has_unsaved_changes` on success.
+public machine project_item_load_into_from_path(
+    out_item: @mutable |project_item|::ProjectItem,
+    project_item_path: @[u8] in |filesystem_host|::Path
+) -> bool
+blocks?
+reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+{
+    let meta_res: |filesystem|::MetadataResult = blocks? |filesystem|::Filesystem::metadata_path(project_item_path);
+    transition meta_res {
+        |filesystem|::MetadataResult::Ok { meta } -> blocks? check_file(out_item, project_item_path, meta),
+        |filesystem|::MetadataResult::Error { kind as _ } -> (false)
+    }
+
+    machine check_file(
+        out_item: @mutable |project_item|::ProjectItem,
+        project_item_path: @[u8] in |filesystem_host|::Path,
+        meta: |filesystem|::Metadata
+    ) -> bool
+    blocks?
+    {
+        transition |filesystem|::metadata_is_file(@meta) {
+            true -> blocks? read_and_decode(out_item, project_item_path),
+            false -> (false)
+        }
+    }
+
+    machine read_and_decode(
+        out_item: @mutable |project_item|::ProjectItem,
+        project_item_path: @[u8] in |filesystem_host|::Path
+    ) -> bool
+    blocks?
+    {
+        mutable json_buf: [u8; 65536];
+        let read_res: |filesystem|::IoResult = blocks? |filesystem|::Filesystem::read_all(
+            project_item_path,
+            @mutable json_buf[..],
+            65536u64
+        );
+        let got: u64 = match read_res {
+            |filesystem|::IoResult::Ok { count } -> count,
+            |filesystem|::IoResult::Error { kind as _ } -> 0u64
+        };
+        transition got > 0u64 && got <= 65536u64 {
+            true -> decode(out_item, @json_buf, got),
+            false -> (false)
+        }
+    }
+
+    machine decode(
+        out_item: @mutable |project_item|::ProjectItem,
+        json_buf: @[u8; 65536],
+        got: u64
+    ) -> bool
+        requires got <= 65536u64
+    {
+        $out_item = |project_item|::project_item_default();
+        let ok: bool = |project_json_codec|::decode_project_item_json(@json_buf[0u64..got], out_item);
+        transition ok {
+            true -> clean(out_item),
+            false -> (false)
+        }
+    }
+
+    machine clean(out_item: @mutable |project_item|::ProjectItem) -> bool {
+        out_item.has_unsaved_changes = false;
+        (true)
+    }
+}
+
+public machine project_item_load_from_path(
+    project_item_path: @[u8] in |filesystem_host|::Path
+) -> ProjectItemLoad
+blocks?
+reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+{
+    mutable project_item: |project_item|::ProjectItem = |project_item|::project_item_default();
+    let ok: bool = blocks? project_item_load_into_from_path(@mutable project_item, project_item_path);
+    transition ok {
+        true -> (ProjectItemLoad::Loaded { project_item: project_item }),
+        false -> (ProjectItemLoad::Refused)
     }
 }
 
