@@ -94,6 +94,13 @@ Any overlap with another known field rejects the edit. The pinned engine
 can grow a module in memory before rejecting an overlap. A rejected edit
 does not itself write the project file.
 
+Display names are case-sensitive. Absolute addresses have a shared name
+scope. Each module has its own scope for both fields and claims. A duplicate
+takes the first free decimal suffix starting at `_0`. Creation reserves the
+old name even when replacing a field at the same offset. Rename and update
+ignore records with the exact locator key being edited. If a suffix would
+take the name beyond 256 bytes, the port rejects the edit. Rust strings grow.
+
 Deletion matches trimmed, case-sensitive locator keys and removes all matching
 claims. As in Rust, the CLI exposes keys and module names. Engine requests
 can also shift byte ranges left or clear them to unassigned space. Shifts
