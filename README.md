@@ -191,9 +191,11 @@ displays the active workspace, its focus order and the focused pane. It accepts
 VT sequences for F1–F7, Tab, Shift+Tab and Ctrl+Q or Ctrl+C. All three standard
 streams must be attached to an interactive terminal. The shell saves the
 terminal settings, enables raw input and restores the original settings on
-exit. Linux and macOS use termios. Windows uses virtual terminal input and
-output modes. Resize handling and engine-backed pane contents remain open.
-Run the navigation checks with
+exit. Linux and macOS use termios. Windows reads console input records
+and uses virtual terminal output. The shell polls for input and size changes
+every 100 ms. It lays out the workspace panes below a seven-row header and
+clips text to the available width. Engine-backed pane contents remain open.
+Run the layout and navigation checks with
 `omega build --compare-tests squalr-tui/build.omg` on a supported host.
 
 Tests may supply captured bytes, deterministic allocation/target failures and

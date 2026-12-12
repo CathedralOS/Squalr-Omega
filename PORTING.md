@@ -20,6 +20,15 @@ the shared engine. Route third-party functionality through ordinary Omega
 packages and implement each replacement alongside a real consumer. Use
 software rendering for graphical views.
 
+The TUI reserves seven rows for the Info block. Until the engine session
+is connected, it shows the focused pane and navigation keys there. Other
+blocks use the pinned workspace split percentages and the TuiTheme palette.
+The terminal renderer rounds cumulative pane boundaries to whole cells.
+The event loop checks for dimension changes after input and after a 100 ms
+idle wait. Windows uses visible console bounds, and POSIX uses TIOCGWINSZ.
+The macOS ARM64 binding places the variadic size pointer on the stack per
+[Apple's ARM64 calling convention](https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms).
+
 The interactive CLI processes the final unterminated line once and exits
 on EOF. The pinned Rust loop keeps trying to parse empty commands on a
 closed input stream. Exiting avoids a busy loop and unbounded error output
