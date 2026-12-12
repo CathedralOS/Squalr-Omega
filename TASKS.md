@@ -7,7 +7,7 @@ and upstream.json.
   `linux_x86_64` CLI with pinned Rust revision
   `568aa7589b68b2fd4621cc66c6dde23fa14c7f50`. Extend the comparisons in
   `tools/verify-cli-e2e` to custom value parsers,
-  project items, symbols and non-default persisted settings.
+  project items and symbols.
 - **CLI-INPUT-PARITY.** Match Rust error streams and system-specific causes
   on stdin, HTTP resolution and bind failures. Lift remaining command-specific
   token limits, match Unicode trimming on REPL lines and verify each
@@ -29,7 +29,9 @@ and upstream.json.
   (the native production `CommandDriver` pipeline already runs in
   `squalr-tests`).
 - **CROSS-HOST-NATIVE-TARGETS.** Add the Windows CLI entry leg
-  (`WindowsFilesystemHost` binding for `windows_x86_64`/`windows_arm64`),
+  and portable executable-relative settings storage. Lift the 4096-byte
+  settings document limit. Complete the Windows filesystem binding
+  (`WindowsFilesystemHost` for `windows_x86_64`/`windows_arm64`),
   complete non-Linux live OS process/memory target providers (`macos_*`,
   `windows_*`), and run native host verification across hosted targets.
 - **TUI.** Acquire and restore terminal modes, process resize and tick events,

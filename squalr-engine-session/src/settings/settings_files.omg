@@ -1,0 +1,199 @@
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/numeric/numeric_conversion.omg as numbers;
+use {omega}/language/core/authority/filesystem_authority.omg;
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+use {system}/filesystem_host.omg as paths;
+use {system}/families/posix/filesystem_host.omg as posix;
+use {squalr_engine_projects}/src/project/serialization/project_json_codec.omg as io;
+use {squalr_engine_targets_native}/src/config/memory_settings_config.omg as memory_config;
+use {squalr_engine_api}/src/structures/settings/memory_settings.omg as memory;
+
+// The CLI opts its engine session into executable-relative storage.
+// Supplied-memory sessions and tests start with no storage directory.
+public data SettingsFiles {
+    directory: [u8; 4096];
+    length: u64;
+    general_changed: bool;
+    memory_changed: bool;
+    scan_changed: bool;
+    legacy_general: bool;
+}
+
+public machine locate(files: @mutable SettingsFiles)
+    reaches |filesystem_authority|::FilesystemMetadataQuery
+{
+    files.length = 0;
+    files.general_changed = false;
+    files.memory_changed = false;
+    files.scan_changed = false;
+    files.legacy_general = false;
+    // Linux readlink returns the number of bytes without a terminator.
+    // A full buffer might contain a truncated path.
+    let path: @[u8] in |paths|::Path = "/proc/self/exe" as + |paths|::Path;
+    let count: i64 = |posix|::PosixFilesystemHost::read_link(path, @mutable files.directory[..], 4096);
+    transition count > 0 && count < 4096 && files.directory[0] == 47 {
+        true -> {
+            let end: u64 = |numbers|::narrow_i64_to_u64_wrapping(count);
+            let length: u64 = parent(@files.directory[..], end);
+            files.length = length;
+        },
+        false -> {}
+    }
+
+    machine parent(path: @[u8], end: u64) -> u64
+        terminates by end
+    {
+        transition end > 0 && end <= path.length {
+            true -> {
+                transition path[end - 1] == 47 {
+                    true -> end,
+                    false -> parent(path, end - 1)
+                }
+            },
+            false -> (0)
+        }
+    }
+}
+
+public data File [copy] {
+    case General;
+    case Memory;
+    case Scan;
+}
+
+machine name(file: File) -> @[u8] {
+    transition file {
+        File::General -> "general_settings.json",
+        File::Memory -> "memory_settings.json",
+        File::Scan -> "scan_settings.json"
+    }
+}
+
+machine make_path(files: @SettingsFiles, file: File, out: @mutable [u8; 4096]) -> u64 {
+    let leaf: @[u8] = name(file);
+    transition files.length > 0 && files.length < 4096 && leaf.length < 4096 - files.length {
+        true -> {
+            copy(@files.directory[0..files.length], out, 0, 0);
+            copy(leaf, out, files.length, 0);
+            (files.length + leaf.length)
+        },
+        false -> (0)
+    }
+
+    machine copy(input: @[u8], out: @mutable [u8; 4096], offset: u64, index: u64)
+        terminates by (index, input.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < input.length && offset < 4096 {
+            true -> {
+                out[offset] = input[index];
+                copy(input, out, offset + 1, index + 1)
+            },
+            false -> {}
+        }
+    }
+}
+
+public machine read(files: @SettingsFiles, file: File, out: @mutable [u8]) -> u64
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+{
+    mutable path: [u8; 4096];
+    let length: u64 = make_path(files, file, @mutable path);
+    transition length > 0 && length < 4096 {
+        true -> open_file(@path[0..length], out),
+        false -> (0)
+    }
+
+    machine open_file(path: @[u8], out: @mutable [u8]) -> u64 {
+        transition |bytes|::no_nul(path) {
+            true -> read_file(path, out),
+            false -> (0)
+        }
+    }
+
+    machine read_file(path: @[u8], out: @mutable [u8]) -> u64
+        requires |bytes|::no_nul(path)
+    {
+        // O_RDONLY | O_NONBLOCK | O_NOFOLLOW
+        let fd: i32 = |posix|::PosixFilesystemHost::open(path as + |paths|::Path, 133120);
+        transition fd >= 0 {
+            true -> {
+                let count: u64 = |io|::project_fd_read_all(fd, out);
+                let closed: i32 = |posix|::PosixFilesystemHost::close(fd);
+                transition closed == 0 && count < out.length {
+                    true -> count,
+                    false -> (0)
+                }
+            },
+            false -> (0)
+        }
+    }
+}
+
+// Write a complete sibling before replacing an existing configuration.
+// An existing temporary file belongs to another writer. Leave it alone.
+public machine save(files: @SettingsFiles, file: File, json: @[u8]) -> bool
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+{
+    mutable target: [u8; 4096];
+    let length: u64 = make_path(files, file, @mutable target);
+    transition length > 0 && length <= 4091 && json.length > 0 {
+        true -> {
+            mutable temporary: [u8; 4096] = target;
+            temporary[length] = 46;
+            temporary[length + 1] = 116;
+            temporary[length + 2] = 109;
+            temporary[length + 3] = 112;
+            let migrate: bool = match file {
+                File::General -> files.legacy_general && !files.general_changed,
+                _ -> false
+            };
+            publish(@target[0..length], @temporary[0..length + 4], json, migrate)
+        },
+        false -> (false)
+    }
+
+    machine publish(target: @[u8], temporary: @[u8], json: @[u8], migrate: bool) -> bool {
+        transition |bytes|::no_nul(target) && |bytes|::no_nul(temporary) {
+            true -> commit(target, temporary, json, migrate),
+            false -> (false)
+        }
+    }
+
+    machine commit(target: @[u8], temporary: @[u8], json: @[u8], migrate: bool) -> bool
+        requires |bytes|::no_nul(target) && |bytes|::no_nul(temporary)
+    {
+        // O_WRONLY | O_CREAT | O_EXCL, mode 0600.
+        let fd: i32 = |posix|::PosixFilesystemHost::open_create(temporary as + |paths|::Path, 193, 384);
+        transition fd >= 0 {
+            true -> {
+                let written: bool = |io|::project_fd_write_all(fd, json);
+                let closed: i32 = |posix|::PosixFilesystemHost::close(fd);
+                // Migration must never overwrite an unreadable general
+                // file, or one created since this session started.
+                let complete: bool = written && closed == 0;
+                let saved: bool = match migrate {
+                    true -> complete && |posix|::PosixFilesystemHost::hard_link(
+                        temporary as + |paths|::Path, target as + |paths|::Path
+                    ) == 0,
+                    false -> complete && |posix|::PosixFilesystemHost::rename(
+                        temporary as + |paths|::Path, target as + |paths|::Path
+                    ) == 0
+                };
+                match migrate || !saved {
+                    true -> { _ = |posix|::PosixFilesystemHost::remove(temporary as + |paths|::Path); },
+                    false -> {}
+                };
+                saved
+            },
+            false -> (false)
+        }
+    }
+}
+
+public machine load_memory(input: @[u8]) -> |memory|::MemorySettings {
+    mutable settings: |memory|::MemorySettings = |memory|::memory_settings_default();
+    transition input.length > 0 && |memory_config|::decode_memory_settings_json(input, @mutable settings) {
+        true -> settings,
+        false -> |memory|::memory_settings_default()
+    }
+}
