@@ -76,6 +76,15 @@ engine's freeze handler. Address and pointer rows start with the stored
 freeze value or `??`, matching the initial Rust tree. Pointer targets and
 live previews from virtual snapshots are pending.
 
+The tree uses the project name editor for new directories and scans
+the target's children for the first free name in the sequence
+`New Folder`, `New Folder 2`, and so on. It applies the same name limits
+as the project editor. The create and delete requests use paths relative
+to the opened project directory, including the `project_items` component.
+The pane keeps a pending delete confirmation by path across refreshes
+while the item exists. Confirming it consumes the pending path. Opening
+another project clears it. The pane refuses to remove the synthetic root.
+
 The TUI reads all three settings categories at standalone startup. F3 uses
 the CLI's typed list and set executors synchronously. Edits send the full
 selected category. A pending numeric edit grows in page-backed storage.
