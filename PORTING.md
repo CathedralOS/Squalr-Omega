@@ -94,6 +94,12 @@ Any overlap with another known field rejects the edit. The pinned engine
 can grow a module in memory before rejecting an overlap. A rejected edit
 does not itself write the project file.
 
+Symbolic fields accept an inferred, fixed or resolver-backed array length.
+The optional modifiers follow the pinned grammar, for example
+`items:Entity*(u32)[resolver(count)] display resolver(shown) active resolver(alive) format address @ resolver(offset)`.
+The display count is independent of the storage count. The CLI accepts all 64
+fields in its request list. A longer list is refused before the edit runs.
+
 Layout upserts sort identifiers stably using ASCII case folding. Renames
 and deletions retarget exact type references in claims, module fields and
 nested layouts. A nested pointer or array keeps its container and uses the
