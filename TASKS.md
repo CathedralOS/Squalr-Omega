@@ -33,13 +33,18 @@ and upstream.json.
 - **TUI.** Acquire and restore terminal modes, process resize and tick events,
   implement pane-specific commands and rendering, and connect the workspace
   shell to engine sessions. Verify on interactive terminals.
-- **GUI.** Port the pinned `squalr` application with a software-rendered
-  window, reusable widgets and layout, engine sessions and all tool views.
+- **GUI.** Connect the desktop to the command session, implement tool panes
+  beyond Plugins and support plugin details, ordering and activation. Add
+  movable and persistent docks, keyboard navigation, scrolling, Unicode
+  text, DPI scaling and Linux, macOS and Windows ARM64 presentation.
 - **UPSTREAM-OMEGA-COMPILER-BLOCKERS.** Track and clear remaining upstream
   `CathedralOS/Omega` issues affecting standalone package checks and execution:
-  - Native CLI lowering exceeds 40 GiB with two workers. Reduce the cost of
-    by-value stack arguments and retest the full Linux executable.
+  - Identify and remove the oversized native Linux CLI frame. Frame planning
+    reports `FrameExceedsAddressableExtent` at 2,869,402,232 bytes with and
+    without optimization. Retest the full Linux executable.
   - Stage 05 (`05_prepared-typed-trees-to-lowered-program`) `ForeignIdentity`
-    ICE on standalone `squalr-engine-projects/build.omg` and
-    `squalr-engine-api/build.omg` (`squalr-engine` and `squalr-cli` check clean).
+    ICE on standalone `squalr-engine-projects/build.omg`. The standalone
+    `squalr-engine-api/build.omg` check needs a general binder or region
+    proof for `SymbolicStructResolverLocalCallbacks` in
+    `symbolic_struct_resolver.omg`.
   - Psi interpreter `VerifiedValueMissing(ValueId(8))` on `squalr-tests`.
