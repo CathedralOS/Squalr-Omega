@@ -4,7 +4,7 @@ An essentially 1:1 port of [Squalr](https://github.com/Squalr/Squalr) from Rust 
 Omega, starting with CLI and headless use. This is an application and a compiler
 customer, not a collection of compiler-shaped demos.
 
-The workspace has 17 headless packages and 37 internal dependency edges, with
+The workspace has 18 packages and 40 internal dependency edges, with
 source for snapshots, scalar scanning, result encoding, command execution and
 target access. The CLI entry and its read/dispatch/print loop are also present.
 Source presence does not establish native acceptance or complete Rust parity.
@@ -102,11 +102,21 @@ workspaces, package-local aliases, dependency diamonds and independent roots.
 | `squalr-engine-session`, `squalr-engine`, `squalr-engine-projects` | Sessions, command execution and project data |
 | `plugins/*` | Existing headless plugin package boundaries; implementation unported |
 | `squalr-cli`, `squalr-tests` | CLI application and headless acceptance application |
+| `squalr-tui` | Terminal workspace navigation, key decoding and focus rendering |
 
-Port behavior, package responsibilities and data structures faithfully. Translate
-Rust idioms into ordinary Omega mechanisms; do not preserve Rust syntax at the
-expense of semantics. Preserve the CLI command model rather than inventing a
-new user interface for the port. GUI, TUI and installer work is out of scope.
+Preserve the CLI command model, terminal workspaces and graphical workflows of
+the pinned Rust source. Use software rendering for the GUI. The installer stays
+outside the port.
+
+### Terminal navigation
+
+Build the shell with `omega build squalr-tui/build.omg`. The current shell
+displays the active workspace, its focus order and the focused pane. It accepts
+VT sequences for F1–F7, Tab, Shift+Tab and Ctrl+Q or Ctrl+C. The host must
+deliver these input bytes. A terminal in line mode can buffer or intercept
+keystrokes. Raw mode, resize handling and engine-backed pane contents remain
+open. Run the navigation checks with
+`omega build --compare-tests squalr-tui/build.omg` on a supported host.
 
 Tests may supply captured bytes, deterministic allocation/target failures and
 controlled child processes. They must still exercise the production scan engine.
