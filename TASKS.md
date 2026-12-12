@@ -8,11 +8,9 @@ and upstream.json.
   `568aa7589b68b2fd4621cc66c6dde23fa14c7f50`. Extend the comparisons in
   `tools/verify-cli-e2e` to parser diagnostics, subcommand help,
   project export, project items, symbols and non-default persisted settings.
-- **CLI-INPUT-PARITY.** Replace the 512-byte interactive framer with a growing
-  line buffer. Verify a command across a page boundary, EOF without a newline
-  and input errors. Match error streams and system-specific causes on HTTP
-  resolution or bind failure. Lift remaining command-specific token limits
-  and match Rust whitespace and quoting rules.
+- **CLI-INPUT-PARITY.** Match Rust error streams and system-specific causes
+  on stdin, HTTP resolution and bind failures. Lift remaining command-specific
+  token limits and match Rust whitespace and quoting rules.
 - **PROJECT-STORAGE.** Move the remaining large project and command
   temporaries off the native stack. Lift the project list, path, metadata
   file, pending directory and project item limits.

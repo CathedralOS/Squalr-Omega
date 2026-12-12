@@ -1,7 +1,10 @@
 use {omega}/language/core/math/nat.omg;
 use {omega}/language/core/authority/filesystem_authority.omg;
 use {omega}/language/core/authority/process_authority.omg;
-use {omega}/language/core/process/process_exit.omg;
+use {omega}/language/core/memory/run.omg;
+use {omega}/language/core/collections/byte_observation.omg;
+use {system}/virtual_memory.omg as vm;
+use {squalr_engine_scanning}/src/scanners/vector/virtual_memory_byte_buffer.omg as storage;
 use {squalr_engine_api}/src/commands/command_line/args_utils.omg;
 use {squalr_engine_api}/src/commands/command_line/command_line_command.omg;
 use {squalr_engine_api}/src/commands/command_line/command_line_parser.omg;
@@ -23,9 +26,7 @@ use src/response_handlers/mod.omg;
 // pipeline, and formats every response family via `response_handlers`.
 public data Cli {
     engine: |squalr_engine|::SqualrEngine;
-    line_buffer: [u8; 512];
     response_mailbox: |privileged_response_mailbox|::PrivilegedResponseMailbox;
-    framer: |command_framer|::CommandFramer;
 }
 
 public machine cli_init(
@@ -35,7 +36,6 @@ public machine cli_init(
     // owns the invocation-id allocator and the dispatch pipeline rides it.
     |squalr_engine|::squalr_engine_init_standalone(@mutable this.engine);
     this.response_mailbox = |privileged_response_mailbox|::privileged_response_mailbox_default();
-    this.framer = |command_framer|::command_framer_new();
 }
 
 public machine cli_init_privileged_shell(
@@ -43,7 +43,6 @@ public machine cli_init_privileged_shell(
 ) {
     |squalr_engine|::squalr_engine_init_privileged_shell(@mutable this.engine);
     this.response_mailbox = |privileged_response_mailbox|::privileged_response_mailbox_default();
-    this.framer = |command_framer|::command_framer_new();
 }
 
 // Rust Cli::handle_input treats the three trimmed, case-insensitive names
@@ -60,15 +59,12 @@ public machine cli_is_exit_line(
     )
 }
 
-// Upstream `Cli::run_loop`: read stdin lines, `exit`/`close`/`quit`
-// (case-insensitive) breaks, each line parses to a privileged command and
-// dispatches through the engine. Scan responses print nothing —
-// upstream's empty scan handlers — and `scan-results list` prints one
-// `0x<address> = <current>` line per result.
+// A single line can span any number of console reads. Keep the page
+// allocation for the next line and give it back on exit or read failure.
 public machine cli_run(
     this: @mutable Cli
 )
-    reaches |process_authority|::StandardInput + |process_authority|::StandardOutput + |process_exit|::ProcessExit
+    reaches |process_authority|::StandardInput + |process_authority|::StandardOutput + |vm|::OsPageMemory
     reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
     reaches |wait_wake|::WaitWake
     blocks?
@@ -76,207 +72,134 @@ public machine cli_run(
     crashes? Abort
     crashes? Trap
 {
-    transition {
-        _ -> blocks? read(this)
+    transition |storage|::vm_byte_buffer_allocate(4096) {
+        |storage|::VmByteBufferResult::Ok { buffer } -> blocks? read(this, move buffer, 0),
+        |storage|::VmByteBufferResult::Failed { .. } -> allocation_error()
     }
 
-    // framer_v2: stdin arrives one byte per `Console::read_byte`; each
-    // offered byte may complete a frame — its own 0x0a delimiter, or a
-    // saturated pending extent (the Full-style partial boundary). The
-    // framer owns the buffering `read_line` used to do; the
-    // got_line/bound_count/parsed chain is unchanged.
     machine read(
-        this: @mutable Cli
+        this: @mutable Cli,
+        buffer: |storage|::VirtualMemoryByteBuffer,
+        used: u64
     )
         blocks?
         terminates?
-        crashes? Abort
         crashes? Trap
+        crashes? Abort
     {
-        let observed: |console|::ByteRead = blocks? |console|::Console::read_byte();
-        // Union scrutinees are admitted on params, not let-bound locals —
-        // the case split rides a hop state.
-        transition {
-            _ -> blocks? read_kind(this, observed)
+        mutable active: |storage|::VirtualMemoryByteBuffer = move buffer;
+        let capacity: u64 = |storage|::vm_byte_buffer_byte_length(@active);
+        let result: |console|::LineReadResult = blocks? |command_framer|::read_tail(@mutable active, used);
+        transition result {
+            |console|::LineReadResult::LineComplete { count } -> blocks? line(this, move active, used, capacity, count, false),
+            |console|::LineReadResult::EndOfInput { count } -> blocks? line(this, move active, used, capacity, count, true),
+            |console|::LineReadResult::Full { count } -> blocks? grow(this, move active, used, capacity, count),
+            _ -> read_error(move active)
         }
     }
 
-    machine read_kind(
+    machine line(
         this: @mutable Cli,
-        observed: |console|::ByteRead
-    )
-        blocks?
-        terminates?
-        crashes? Abort
-        crashes? Trap
-    {
-        transition observed {
-            |console|::ByteRead::Byte { value } -> blocks? offer_byte(this, value),
-            |console|::ByteRead::Eof -> blocks? flush(this),
-            _ -> blocks? read(this)
-        }
-    }
-
-    machine offer_byte(
-        this: @mutable Cli,
-        value: i32
-    )
-        blocks?
-        terminates?
-        crashes? Abort
-        crashes? Trap
-    {
-        transition value >= 0 && value <= 255 {
-            true -> blocks? offer_valid_byte(this, value),
-            _ -> blocks? read(this)
-        }
-    }
-
-    machine offer_valid_byte(
-        this: @mutable Cli,
-        value: i32
-    )
-        requires value >= 0 && value <= 255
-        blocks?
-        terminates?
-        crashes? Abort
-        crashes? Trap
-    {
-        // Offer refused means the pending extent is saturated — take emits
-        // the 512-byte Full-style partial so the refused byte re-offers
-        // next as the head of the retained remainder.
-        let accepted: bool = |command_framer|::command_framer_offer_byte(@mutable this.framer, (value as u8));
-        transition accepted {
-            true -> blocks? check_boundary(this, value),
-            _ -> blocks? take_frame(this, false)
-        }
-    }
-
-    machine check_boundary(
-        this: @mutable Cli,
-        value: i32
-    )
-        blocks?
-        terminates?
-        crashes? Abort
-        crashes? Trap
-    {
-        // pending never holds a delimiter between takes (each 0x0a takes
-        // immediately), so only the just-offered byte can complete a frame.
-        transition value == 10 {
-            true -> blocks? take_frame(this, false),
-            _ -> blocks? read(this)
-        }
-    }
-
-    machine take_frame(
-        this: @mutable Cli,
-        end_after: bool
-    )
-        blocks?
-        terminates?
-        crashes? Abort
-        crashes? Trap
-    {
-        // The framer holds the emitted frame; bytes land in line_buffer
-        // through the admitted indexed field-store shape (no `&mut this.
-        // <field>` argument crosses a machine call — pad_line's deviation).
-        let count: u64 = |command_framer|::command_framer_try_take_frame(@mutable this.framer);
-        transition {
-            _ -> blocks? copy_frame(this, 0, count, end_after)
-        }
-    }
-
-    machine copy_frame(
-        this: @mutable Cli,
-        at: u64,
+        buffer: |storage|::VirtualMemoryByteBuffer,
+        used: u64,
+        capacity: u64,
         count: u64,
-        end_after: bool
+        eof: bool
     )
         blocks?
         terminates?
-        crashes? Abort
         crashes? Trap
-    {
-        transition at < count && at < 512 {
-            true -> blocks? copy_byte(this, at, count, end_after),
-            _ -> blocks? got_line(this, count, end_after)
-        }
-    }
-
-    machine copy_byte(
-        this: @mutable Cli,
-        at: u64,
-        count: u64,
-        end_after: bool
-    )
-        requires at < 512
-        blocks?
-        terminates?
         crashes? Abort
-        crashes? Trap
     {
-        let byte: u8 = |command_framer|::command_framer_get_frame_byte(@this.framer, at);
-        this.line_buffer[at] = byte;
         transition {
-            _ -> blocks? copy_frame(this, at + 1, count, end_after)
-        }
-    }
-
-    machine flush(
-        this: @mutable Cli
-    )
-        blocks?
-        terminates?
-        crashes? Abort
-        crashes? Trap
-    {
-        // EOF: `close` flushes pending bytes as the final frame (upstream's
-        // `Ok(n>0)` without the delimiter); empty pending ends the stream.
-        let count: u64 = |command_framer|::command_framer_close(@mutable this.framer);
-        transition count > 0 {
-            true -> blocks? copy_frame(this, 0, count, true),
-            _ -> exit(this)
-        }
-    }
-
-    machine got_line(
-        this: @mutable Cli,
-        count: u64,
-        end_after: bool
-    )
-        blocks?
-        terminates?
-        crashes? Abort
-        crashes? Trap
-    {
-        transition count <= 512 {
-            true -> {
-                let line: @[u8] = @this.line_buffer[0..count];
-                transition cli_is_exit_line(line) {
-                    true -> exit(this),
-                    false -> {
-                        _ = cli_parse_and_execute(@mutable this.engine, @mutable this.response_mailbox, line, true);
-                        transition end_after {
-                            true -> exit(this),
-                            false -> blocks? read(this)
+            eof && used == 0 && count == 0 -> finish(move buffer),
+            used <= capacity && count <= capacity - used -> {
+                let length: u64 = used + count;
+                let bytes: @[u8] = |run|::Run::as_slice(@buffer.storage);
+                transition length <= bytes.length {
+                    true -> {
+                        let text: @[u8] = @bytes[0..length];
+                        let start: u64 = |args_utils|::arg_trim_start(text);
+                        let end: u64 = |args_utils|::arg_trim_end(text, start);
+                        let command: @[u8] = @text[start..end];
+                        transition {
+                            !|byte_observation|::valid_utf8(text) -> invalid_utf8(move buffer),
+                            cli_is_exit_line(command) -> finish(move buffer),
+                            _ -> {
+                                _ = cli_parse_and_execute(@mutable this.engine, @mutable this.response_mailbox, command, true);
+                                transition eof {
+                                    true -> finish(move buffer),
+                                    false -> blocks? read(this, move buffer, 0)
+                                }
+                            }
                         }
+                    },
+                    false -> read_error(move buffer)
+                }
+            },
+            _ -> read_error(move buffer)
+        }
+    }
+
+    machine grow(
+        this: @mutable Cli,
+        buffer: |storage|::VirtualMemoryByteBuffer,
+        used: u64,
+        capacity: u64,
+        count: u64
+    )
+        blocks?
+        terminates?
+        crashes? Trap
+        crashes? Abort
+    {
+        transition used < capacity && count == capacity - used && capacity <= 9223372036854775807 {
+            true -> {
+                transition |storage|::vm_byte_buffer_allocate(capacity * 2) {
+                    |storage|::VmByteBufferResult::Ok { buffer as replacement } -> {
+                        mutable larger: |storage|::VirtualMemoryByteBuffer = move replacement;
+                        let copied: bool = |command_framer|::copy_buffer(@mutable larger, @buffer);
+                        |storage|::vm_byte_buffer_release(move buffer);
+                        transition copied {
+                            true -> blocks? read(this, move larger, capacity),
+                            false -> read_error(move larger)
+                        }
+                    },
+                    |storage|::VmByteBufferResult::Failed { .. } -> {
+                        |storage|::vm_byte_buffer_release(move buffer);
+                        allocation_error()
                     }
                 }
             },
-            false -> {
-                crash Trap;
-            }
+            false -> read_error(move buffer)
         }
     }
 
-    machine exit(
-        this: @mutable Cli
-    )
-        crashes? Abort
+    machine finish(buffer: |storage|::VirtualMemoryByteBuffer)
         crashes? Trap
+        crashes? Abort
     {
-        |process_exit|::ProcessExit::exit_process(0);
+        |storage|::vm_byte_buffer_release(move buffer);
+    }
+
+    machine invalid_utf8(buffer: |storage|::VirtualMemoryByteBuffer)
+        crashes? Trap
+        crashes? Abort
+    {
+        |storage|::vm_byte_buffer_release(move buffer);
+        |console|::Console::write_line("Error reading input stream did not contain valid UTF-8");
+    }
+
+    machine read_error(buffer: |storage|::VirtualMemoryByteBuffer)
+        crashes? Trap
+        crashes? Abort
+    {
+        |storage|::vm_byte_buffer_release(move buffer);
+        |console|::Console::write_line("Error reading input");
+    }
+
+    machine allocation_error() {
+        |console|::Console::write_line("Failed to allocate command input.");
     }
 }
 

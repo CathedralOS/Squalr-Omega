@@ -20,6 +20,14 @@ the shared engine. Route third-party functionality through ordinary Omega
 packages and implement each replacement alongside a real consumer. Use
 software rendering for graphical views.
 
+The interactive CLI processes the final unterminated line once and exits
+on EOF. The pinned Rust loop keeps trying to parse empty commands on a
+closed input stream. Exiting avoids a busy loop and unbounded error output
+when a pipeline ends. A read error stops the session, and invalid UTF-8
+is diagnosed before dispatch. The console provider exposes a read-failure
+flag without the OS error number. The separate IPC shell continues to wait
+independently of standard input.
+
 The current project list owns each validated `project.json` and its resolved
 file path. Use `project_list_response_get_entry` and
 `project_list_entry_decode_into` to materialize a selected `ProjectInfo`
