@@ -63,6 +63,14 @@ is diagnosed before dispatch. The console provider exposes a read-failure
 flag without the OS error number. The separate IPC shell continues to wait
 independently of standard input.
 
+The nine command options that accept an `AnonymousValueString` use the
+same parser for validation and request construction. The rightmost two
+semicolons delimit the format and container. The CLI keeps offsets into the
+original word until required arguments and help have been checked. It then
+decodes the failing word for the diagnostic. A stored anonymous value still
+has room for 4096 bytes of text. Some command-specific token buffers are
+smaller.
+
 The current project list owns each validated `project.json` and its resolved
 file path. Use `project_list_response_get_entry` and
 `project_list_entry_decode_into` to materialize a selected `ProjectInfo`
