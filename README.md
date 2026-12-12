@@ -227,6 +227,12 @@ when a freeze fails. Check the status line for failed targets. Press `r`
 to refresh from the running engine or `c` to close the project and return
 to the list.
 
+Press `n` in the tree to create a folder in the selected directory or
+beside the selected file. Enter accepts the suggested name, Ctrl+U clears
+it and Escape cancels. To delete an item, press `x` or Delete twice on
+the same path. **Confirming deletion of a folder removes its contents.**
+The `project_items` root stays in place.
+
 Press F3 to edit General, Memory and Scan settings. Left and Right or
 `[` and `]` change category. Up, Down, Home and End select a field. Space
 toggles a switch, `+` and `-` step a number, and `<` and `>` cycle choices.
