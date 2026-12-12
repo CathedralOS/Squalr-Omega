@@ -6,9 +6,8 @@ and upstream.json.
 - **NATIVE-CLI-AND-DIFFERENTIAL-VERIFICATION.** Finish comparing the native
   `linux_x86_64` CLI with pinned Rust revision
   `568aa7589b68b2fd4621cc66c6dde23fa14c7f50`. Extend the comparisons in
-  `tools/verify-cli-e2e` to hexadecimal integers, patch bytes, symbolic
-  struct definitions and project item commands including move, rename
-  and activation.
+  `tools/verify-cli-e2e` to symbolic struct definitions and project item
+  commands including move, rename and activation.
 - **PROJECT-SYMBOLS.** Lift the module, layout, resolver and field limits,
   including the 32-byte nested type identifier limit and the path, link
   and name bounds on stored chains. Match the pinned JSON parser's error

@@ -79,6 +79,17 @@ option validation and builds the stored operand only for the request.
 The CLI prints the underlying format or container error before the option
 error. Repeated result references are individual unsigned decimal values.
 
+The shared integer parser reports the first invalid digit or overflow for
+each target width. Options that accept hexadecimal input recognize `0x` and
+`0X` before the optional plus sign. Patch bytes parse as unsigned 64-bit
+integers before the separate range check. Diagnostics keep the original
+spelling even when request decoding can skip leading zeroes.
+
+When distinct options each have an invalid value, fresh processes of the
+pinned Rust CLI can report different options for the same input. Omega
+reports the first invalid value in input order. The verifier isolates
+these failures and checks ordering within a repeated option.
+
 The current project list owns each validated `project.json` and its resolved
 file path. Use `project_list_response_get_entry` and
 `project_list_entry_decode_into` to materialize a selected `ProjectInfo`
