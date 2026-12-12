@@ -44,6 +44,17 @@ project. The walk can currently hold 64 pending directories and a project
 can hold 256 items including its root. Exceeding either limit fails the load.
 Rust uses a recursive walk and a growable map.
 
+Project export writes the full `project_info` and `project_items` records.
+The pinned Rust exporter opens the file, then serde_json rejects the
+`ProjectItemRef` map keys with `key must be a string`. Even an otherwise
+empty project contains its root directory, so the result is incomplete.
+Omega uses the reference's single path field as the JSON key and finishes
+serialization in a measured page buffer before opening the file. The
+exported paths are the keys of the open project, including the root.
+This is an intentional format difference. Ordinary `project.json` and
+per-item files retain their existing schemas. Opening the export folder
+on request is still pending.
+
 ## Executable progression
 
 1. Preserve primitive region/filter geometry and cross-package headless tests.

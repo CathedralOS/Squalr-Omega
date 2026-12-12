@@ -1,5 +1,9 @@
 use {omega}/language/core/authority/filesystem_authority.omg;
 use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/memory/run.omg;
+use {system}/virtual_memory.omg as vm;
+use {squalr_engine_scanning}/src/scanners/vector/virtual_memory_byte_buffer.omg as storage;
+use {squalr_engine_api}/src/commands/command_line/args_utils.omg;
 use {squalr_engine_api}/src/commands/project/export/project_export_request.omg;
 use {squalr_engine_api}/src/commands/project/export/project_export_response.omg;
 use {squalr_engine_api}/src/structures/projects/project.omg;
@@ -22,9 +26,9 @@ machine append_suffix(
     out: @mutable [u8; 512]
 ) -> u64 {
     let base_len: u64 = |project_path_utils|::copy_path_bytes(base, out);
-    transition base_len <= 512 {
+    transition base_len == base.length && base_len <= 512 && suffix.length <= 512 - base_len {
         true -> walk(suffix, out, base_len, 0),
-        false -> (512)
+        false -> (0)
     }
 
     machine walk(
@@ -63,6 +67,9 @@ public machine project_export_request_executor_execute(
     _request: @|project_export_request|::ProjectExportRequest
 ) -> |project_export_response|::ProjectExportResponse
     reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    reaches |vm|::OsPageMemory
+    crashes? Trap
+    crashes? Abort
 {
     let project_manager: @|project_manager|::ProjectManager = |engine_unprivileged_state|::engine_unprivileged_state_get_project_manager(engine_unprivileged_state);
     transition |project_manager|::project_manager_get_has_opened_project(project_manager) {
@@ -80,114 +87,83 @@ public machine project_export_request_executor_execute(
 
     machine export_opened(
         opened: @|project|::Project
-    ) -> |project_export_response|::ProjectExportResponse {
-        let info: @|project_info|::ProjectInfo = |project|::project_get_project_info(opened);
+    ) -> |project_export_response|::ProjectExportResponse
+        crashes? Trap
+        crashes? Abort
+    {
+        // Finish serialization before opening the destination for truncation.
+        // Only the borrowed project and the mapped output are live here.
+        let size: u64 = |project_json_codec|::measure_project_json(opened);
+        transition size > 0 {
+            true -> {
+                transition |storage|::vm_byte_buffer_allocate(size) {
+                    |storage|::VmByteBufferResult::Ok { buffer } -> {
+                        mutable output: |storage|::VirtualMemoryByteBuffer = move buffer;
+                        let written: bool = encode_and_save(opened, size, |run|::Run::as_mut_slice(@mutable output.storage));
+                        |storage|::vm_byte_buffer_release(move output);
+                        make_response(written)
+                    },
+                    |storage|::VmByteBufferResult::Failed { .. } -> make_response(false)
+                }
+            },
+            false -> make_response(false)
+        }
+    }
+
+    machine encode_and_save(
+        opened: @|project|::Project,
+        size: u64,
+        output: @mutable [u8]
+    ) -> bool {
+        let encoded: u64 = |project_json_codec|::encode_project_json(opened, output);
+        transition encoded > 0 && encoded == size && encoded <= output.length {
+            true -> save(|project|::project_get_project_info(opened), @output[0..encoded]),
+            false -> (false)
+        }
+    }
+
+    machine save(info: @|project_info|::ProjectInfo, bytes: @[u8]) -> bool {
         let file_path: @[u8] = |project_info|::project_info_get_project_file_path(info);
         let parent_len: u64 = |project_path_utils|::path_parent_len(file_path);
-        transition parent_len > 0 && parent_len <= file_path.length {
-            true -> build_paths(info, file_path, parent_len),
-            false -> make_response(false)
+        let name: @[u8] = |project_info|::project_info_get_name(info);
+        // Refuse an incomplete directory or a name that is not a single
+        // component. append_path_component otherwise stops at byte 512.
+        transition parent_len > 0 && parent_len <= file_path.length && parent_len <= 505
+            && name.length > 0 && |args_utils|::arg_find_byte(name, 47) == name.length
+            && |args_utils|::arg_find_byte(name, 0) == name.length {
+            true -> {
+                mutable directory: [u8; 512];
+                let dir_len: u64 = |project_serialization|::append_path_component(@file_path[0..parent_len], "export", @mutable directory);
+                mutable file: [u8; 512];
+                let file_len: u64 = append_suffix(name, ".json", @mutable file);
+                transition dir_len > 0 && dir_len <= 512 && file_len > 0 && file_len <= 512 {
+                    true -> write_file(@directory[0..dir_len], @file[0..file_len], bytes),
+                    false -> (false)
+                }
+            },
+            false -> (false)
         }
     }
 
-    machine build_paths(
-        info: @|project_info|::ProjectInfo,
-        file_path: @[u8],
-        parent_len: u64
-    ) -> |project_export_response|::ProjectExportResponse
-        requires parent_len <= file_path.length
-    {
-        mutable export_dir: [u8; 512];
-        let export_dir_len: u64 = |project_serialization|::append_path_component(@file_path[0..parent_len], "export", @mutable export_dir);
-        transition export_dir_len > 0 && export_dir_len <= 512 {
-            true -> create_and_write(info, @export_dir, export_dir_len),
-            false -> make_response(false)
-        }
-    }
-
-    machine create_and_write(
-        info: @|project_info|::ProjectInfo,
-        export_dir: @[u8; 512],
-        export_dir_len: u64
-    ) -> |project_export_response|::ProjectExportResponse
-        requires export_dir_len <= 512
-    {
-        let dir_slice: @[u8] = @export_dir[0..export_dir_len];
-        _ = |project_serialization|::create_dir_all(dir_slice);
-        mutable name_json: [u8; 512];
-        let proj_name: @[u8] = |project_info|::project_info_get_name(info);
-        let name_len: u64 = match proj_name.length > 0 {
-            true -> append_suffix(proj_name, ".json", @mutable name_json),
-            false -> append_suffix("project", ".json", @mutable name_json)
-        };
-        transition name_len > 0 && name_len <= 512 {
-            true -> open_export_file(info, dir_slice, @name_json, name_len),
-            false -> make_response(false)
-        }
-    }
-
-    machine open_export_file(
-        info: @|project_info|::ProjectInfo,
-        dir_slice: @[u8],
-        name_json: @[u8; 512],
-        name_len: u64
-    ) -> |project_export_response|::ProjectExportResponse
-        requires name_len <= 512
-    {
-        let dfd: i32 = |project_info_serialization|::posix_open_plain(dir_slice, 65536);
+    machine write_file(directory: @[u8], file: @[u8], bytes: @[u8]) -> bool {
+        _ = |project_serialization|::create_dir_all(directory);
+        let dfd: i32 = |project_info_serialization|::posix_open_plain(directory, 65536);
         transition dfd >= 0 {
-            true -> create_child(info, dfd, @name_json[0..name_len]),
-            false -> make_response(false)
+            true -> {
+                // Linux O_WRONLY | O_CREAT | O_TRUNC.
+                let fd: i32 = |posix_filesystem_host|::PosixFilesystemHost::open_at(dfd, file, 577);
+                _ = |posix_filesystem_host|::PosixFilesystemHost::close(dfd);
+                transition fd >= 0 {
+                    true -> {
+                        _ = |posix_filesystem_host|::PosixFilesystemHost::set_file_permissions(fd, 420);
+                        let ok: bool = |project_json_codec|::project_fd_write_all(fd, bytes);
+                        let closed: i32 = |posix_filesystem_host|::PosixFilesystemHost::close(fd);
+                        (ok && closed == 0)
+                    },
+                    false -> (false)
+                }
+            },
+            false -> (false)
         }
-    }
-
-    machine create_child(
-        info: @|project_info|::ProjectInfo,
-        dfd: i32,
-        file_name: @[u8]
-    ) -> |project_export_response|::ProjectExportResponse {
-        // 577 = O_WRONLY | O_CREAT | O_TRUNC on Linux.
-        let fd: i32 = |posix_filesystem_host|::PosixFilesystemHost::open_at(dfd, file_name, 577);
-        _ = |posix_filesystem_host|::PosixFilesystemHost::close(dfd);
-        transition fd >= 0 {
-            true -> encode_and_flush(info, fd),
-            false -> make_response(false)
-        }
-    }
-
-    machine encode_and_flush(
-        info: @|project_info|::ProjectInfo,
-        fd: i32
-    ) -> |project_export_response|::ProjectExportResponse {
-        _ = |posix_filesystem_host|::PosixFilesystemHost::set_file_permissions(fd, 420);
-        mutable export_json_bytes: [u8; 65536];
-        let encoded_json_byte_count: u64 = |project_json_codec|::encode_project_info_stub_json(
-            |project_info|::project_info_has_project_icon_rgba(info),
-            |project_info|::project_info_get_project_icon_rgba(info),
-            |project_info|::project_info_get_project_manifest(info),
-            |project_info|::project_info_get_project_symbol_catalog(info),
-            |project_info|::project_info_has_plugin_configuration(info),
-            |project_info|::project_info_get_plugin_configuration(info),
-            @mutable export_json_bytes[..]
-        );
-        transition encoded_json_byte_count > 0 && encoded_json_byte_count <= 65536 {
-            true -> flush_bytes(fd, @export_json_bytes, encoded_json_byte_count),
-            false -> {
-                _ = |posix_filesystem_host|::PosixFilesystemHost::close(fd);
-                make_response(false)
-            }
-        }
-    }
-
-    machine flush_bytes(
-        fd: i32,
-        export_json_bytes: @[u8; 65536],
-        encoded_json_byte_count: u64
-    ) -> |project_export_response|::ProjectExportResponse
-        requires encoded_json_byte_count <= 65536
-    {
-        let write_succeeded: bool = |project_json_codec|::project_fd_write_all(fd, @export_json_bytes[0..encoded_json_byte_count]);
-        _ = |posix_filesystem_host|::PosixFilesystemHost::close(fd);
-        make_response(write_succeeded)
     }
 }

@@ -7,14 +7,16 @@ and upstream.json.
   `linux_x86_64` CLI with pinned Rust revision
   `568aa7589b68b2fd4621cc66c6dde23fa14c7f50`. Extend the comparisons in
   `tools/verify-cli-e2e` to argument diagnostics, typo suggestions,
-  project export, project items, symbols and non-default persisted settings.
+  project items, symbols and non-default persisted settings.
 - **CLI-INPUT-PARITY.** Match Rust error streams and system-specific causes
   on stdin, HTTP resolution and bind failures. Lift remaining command-specific
   token limits, match Unicode trimming on REPL lines and verify each command
   group's argument handling against pinned Rust.
 - **PROJECT-STORAGE.** Move the remaining large project and command
   temporaries off the native stack. Lift the project list, path, metadata
-  file, pending directory and project item limits.
+  file, pending directory and project item limits. Support opening the export
+  folder on request and verify export paths on non-Linux hosts. Remove the
+  32-level deletion limit and switch to the portable filesystem walker.
 - **UNBOUNDED-SNAPSHOT-MULTI-REGION-STORAGE.** Wire
   `LiveProcessRegionScanner` (`StripPool` 8-worker 256-bit SIMD +
   `VirtualMemoryByteBuffer` `OsPageMemory` pages) directly into
@@ -43,4 +45,7 @@ and upstream.json.
     `squalr-engine-api/build.omg` check needs a general binder or region
     proof for `SymbolicStructResolverLocalCallbacks` in
     `symbolic_struct_resolver.omg`.
+  - Investigate the Stage 06 `memory access has no complete live backing`
+    diagnostic in `upsert_in_existing_module` when routing project and item
+    deletion through `Filesystem::remove_dir_all` with blocking calls.
   - Psi interpreter `VerifiedValueMissing(ValueId(8))` on `squalr-tests`.
