@@ -47,6 +47,16 @@ uses ASCII case folding and a separate growable buffer so switching panes
 keeps an unfinished settings edit. Windows and macOS lack the directory
 reader needed by the project store.
 
+The project name editor uses the pinned ASCII character set. It keeps the
+search prefix and pending name in the project input buffer. The Linux
+create and rename commands submit through the engine and reselect by the
+returned path. The UI rejects `.` and `..` as directory names and refuses
+names above the engine request limit of 256 bytes. Create, rename and delete
+reuse the session's load workspace independently of the opened project.
+The pending log holds two project metadata snapshots between drains.
+Catalog invalidation and close events use ordinary queue entries, so a
+rename can retain both identities and both directory notifications.
+
 The TUI reads all three settings categories at standalone startup. F3 uses
 the CLI's typed list and set executors synchronously. Edits send the full
 selected category. A pending numeric edit grows in page-backed storage.

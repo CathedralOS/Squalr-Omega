@@ -42,7 +42,7 @@ and upstream.json.
   `windows_*`), and run native host verification across hosted targets.
 - **TUI.** Add IPC launch and engine event refresh. Complete pane commands,
   summaries and entry lists beyond Plugins, Settings and project browsing.
-  Wire project lifecycle commands, hierarchy and symbols. Port project
+  Wire project open, close and deletion, hierarchy and symbols. Port project
   storage to Windows and macOS.
   Connect plugin changes to project persistence and process activation.
   Support Unicode input and display widths. Verify interactive terminal
