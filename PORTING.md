@@ -166,6 +166,23 @@ eight-byte `address` field when `target_data` is absent. A present target
 takes precedence, including its module. Promotion and value writes still
 require a direct numeric target. They reject malformed and indirect paths.
 
+Project-item activation compares entire path components against the open
+project's stored paths. A folder includes its descendants. Overlapping
+selections change each item once. Activation is transient. As in Rust, a
+failed freeze leaves the activation flag set. Numeric address items supply
+one target each, with up to 32 signed offsets after the root. Unresolved
+symbols, negative roots and longer chains yield no target.
+
+The synchronous executor reuses a 64-target request across batches and
+notifies subscribers once if anything changed. Rust logs the warning in
+the executor and sends an empty response. The standalone port carries a
+missing-project flag and the failure count in the response so the CLI can
+display the warning. The verification fixture runs with no process open
+and checks that an address under a selected folder produces one failure,
+including when both folder and address are selected. A folder containing
+65 copies at distinct paths exercises the second request and checks the
+combined failure count.
+
 Project export writes the full `project_info` and `project_items` records.
 The pinned Rust exporter opens the file, then serde_json rejects the
 `ProjectItemRef` map keys with `key must be a string`. Even an otherwise
