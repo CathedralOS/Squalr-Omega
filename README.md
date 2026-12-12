@@ -46,6 +46,23 @@ those modes. On Windows pass the path to `omega.exe`. The default application is
 `check --project squalr-engine-api` to isolate library checking without dropping
 the application's dependency edges.
 
+### Compare saved projects
+
+Run the same commands in two fresh projects using the pinned Rust and Omega
+CLIs. To check the complete saved catalogs, mount their project directories
+read-only and run the verifier with the host's default target.
+
+```bash
+omega run --psi-work-budget 100000000 --run-allow ProgramLaunch \
+  --run-directories-readonly "/path/to/rust-project::/rust" \
+  --run-directories-readonly "/path/to/omega-project::/omega" \
+  tools/verify-cli-differential/build.omg -- --compare-projects
+```
+
+The check reads each `project.json` and reports the first differing byte
+offset, starting at zero. A missing, empty, short-read or over-limit file
+fails the check. The current project file limit is 131072 bytes.
+
 ### Linux CLI comparison
 
 Build Rust `squalr-cli` from the exact revision in [upstream.json](upstream.json)
