@@ -46,6 +46,15 @@ Linux directory record parser with project listing and deletion. The
 512-byte path and 256-item limits (including the root) still apply.
 Rust uses a recursive walk and a growable map.
 
+The project manifest can store one relative path for each of the 256
+project item slots. Requests still carry up to 64 paths at a time.
+Normalization keeps the first configured position of each live item and
+sorts new entries by path component. A reorder inserts the selected group
+at its earliest old position. As in the pinned Rust version, renaming a
+configured item can leave a trailing slash in its saved path, including
+for a file. Renaming a directory updates the directory key in memory.
+Descendant keys are refreshed when the project is reloaded.
+
 Project export writes the full `project_info` and `project_items` records.
 The pinned Rust exporter opens the file, then serde_json rejects the
 `ProjectItemRef` map keys with `key must be a string`. Even an otherwise

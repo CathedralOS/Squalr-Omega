@@ -1,0 +1,453 @@
+use {omega}/language/core/math/nat.omg;
+use {squalr_engine_api}/src/commands/command_line/args_utils.omg as args;
+use {squalr_engine_api}/src/structures/projects/project.omg;
+use {squalr_engine_api}/src/structures/projects/project_info.omg;
+use {squalr_engine_api}/src/structures/projects/project_items/project_item_ref.omg as item_ref;
+use {squalr_engine_api}/src/structures/projects/project_items/project_item_pair.omg;
+use {squalr_engine_api}/src/structures/projects/project_manifest.omg as manifest;
+use {squalr_engine_api}/src/structures/projects/project_path_list.omg as paths;
+use {squalr_engine_projects}/src/project/serialization/project_serialization.omg;
+
+// Match project_item_sort_order.rs. Work with indices into the live
+// project and materialize path bytes once in the next manifest.
+data RankedItem [copy] {
+    index: u64;
+    rank: u64;
+    start: u64;
+}
+
+data RankedItems {
+    entries: [RankedItem; 256];
+    count: u64;
+}
+
+machine relative_start(directory: @[u8], path: @[u8]) -> u64 {
+    transition {
+        directory.length < path.length && path[directory.length] == 47 && |args|::arg_starts_with(path, directory) ->
+            (directory.length + 1),
+        path.length > 0 && path[0] != 47 -> (0),
+        _ -> (path.length)
+    }
+}
+
+// Invalidate configured paths at a removed root and below it. This
+// also handles a later move reusing an earlier source in the same batch.
+public machine remove_project_items_from_sort_order(opened: @mutable |project|::Project, directory: @[u8], removed: @|paths|::ProjectPathList) {
+    let config: @mutable |manifest|::ProjectManifest = |project|::project_borrow_project_manifest_mut(opened);
+    prune(@mutable config.project_item_sort_order, directory, removed, 0);
+    normalize_project_item_sort_order(opened, directory)
+
+    machine prune(order: @mutable |manifest|::ProjectItemSortOrder, directory: @[u8], removed: @|paths|::ProjectPathList, index: u64)
+        terminates by (index, 256u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < order.path_count && index < 256 {
+            true -> {
+                prune_one(@mutable order.paths[index], directory, removed);
+                prune(order, directory, removed, index + 1)
+            },
+            false -> {}
+        }
+    }
+
+    machine prune_one(item: @mutable |item_ref|::ProjectItemRef, directory: @[u8], removed: @|paths|::ProjectPathList) {
+        let path: @[u8] = |item_ref|::project_item_ref_get_project_item_path(item);
+        transition is_removed(path, directory, removed, 0) {
+            true -> { item.project_item_path_len = 0; },
+            false -> {}
+        }
+    }
+
+    machine is_removed(path: @[u8], directory: @[u8], removed: @|paths|::ProjectPathList, index: u64) -> bool
+        terminates by (index, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < removed.path_count && index < 64 {
+            true -> {
+                transition matches(path, directory, |paths|::project_path_list_get_path(removed, index)) {
+                    true -> (true),
+                    false -> is_removed(path, directory, removed, index + 1)
+                }
+            },
+            false -> (false)
+        }
+    }
+
+    machine matches(path: @[u8], directory: @[u8], removed: @[u8]) -> bool {
+        let start: u64 = relative_start(directory, removed);
+        transition start < removed.length {
+            true -> {
+                let root: @[u8] = @removed[start..removed.length];
+                (!|args|::arg_bytes_equal(root, |project|::project_get_project_directory_name()) &&
+                    |args|::arg_starts_with(path, root) &&
+                    (path.length == root.length || (root.length < path.length && path[root.length] == 47)))
+            },
+            false -> (false)
+        }
+    }
+}
+
+machine item_path(opened: @|project|::Project, index: u64) -> @[u8] {
+    let pair: @|project_item_pair|::ProjectItemPair = |project|::project_get_project_item_pair(opened, index);
+    |item_ref|::project_item_ref_get_project_item_path(@pair.project_item_ref)
+}
+
+machine current_order(opened: @|project|::Project) -> @|manifest|::ProjectItemSortOrder {
+    (@opened.project_info.project_manifest.project_item_sort_order)
+}
+
+// Paths compare by component. A separator sorts before a continuing
+// byte, so "a/child" precedes "a-1" just as in Rust's PathBuf::cmp.
+machine path_less(a: @[u8], b: @[u8], index: u64) -> bool
+    terminates by (index, a.length) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        index < a.length && index < b.length -> {
+            let x: u8 = a[index];
+            let y: u8 = b[index];
+            transition {
+                x == y -> path_less(a, b, index + 1),
+                x == 47 -> (true),
+                y == 47 -> (false),
+                _ -> (x < y)
+            }
+        },
+        _ -> (a.length < b.length)
+    }
+}
+
+// PathBuf compares trailing separators equally, but keeps the chosen
+// spelling when writing the manifest. In particular, Rust joins an
+// empty suffix to an exact rename, producing "target/".
+machine path_end(path: @[u8], end: u64) -> u64
+    terminates by end
+{
+    transition end > 0 && end <= path.length && path[end - 1] == 47 {
+        true -> path_end(path, end - 1),
+        false -> (end)
+    }
+}
+
+machine same_path(left: @[u8], right: @[u8]) -> bool {
+    let a: u64 = path_end(left, left.length);
+    let b: u64 = path_end(right, right.length);
+    transition a == b && a <= left.length && b <= right.length {
+        true -> |args|::arg_bytes_equal(@left[0..a], @right[0..b]),
+        false -> (false)
+    }
+}
+
+machine find(order: @|manifest|::ProjectItemSortOrder, path: @[u8], index: u64) -> u64
+    terminates by (index, 256u64) -> |nat|::Nat::BoundedDistance
+{
+    transition index < order.path_count && index < 256 {
+        true -> {
+            transition same_path(|manifest|::get_path(order, index), path) {
+                true -> (index),
+                false -> find(order, path, index + 1)
+            }
+        },
+        false -> (256)
+    }
+}
+
+machine precedes(opened: @|project|::Project, left: RankedItem, right: RankedItem) -> bool {
+    transition left.rank == right.rank {
+        true -> path_less(item_path(opened, left.index), item_path(opened, right.index), 0),
+        false -> (left.rank < right.rank)
+    }
+}
+
+machine insert(opened: @|project|::Project, list: @mutable RankedItems, slot: u64, item: RankedItem)
+    requires slot < 256
+    terminates by slot
+{
+    transition slot > 0 && precedes(opened, item, list.entries[slot - 1]) {
+        true -> {
+            list.entries[slot] = list.entries[slot - 1];
+            insert(opened, list, slot - 1, item)
+        },
+        false -> {
+            list.entries[slot] = item;
+        }
+    }
+}
+
+machine collect(opened: @|project|::Project, directory: @[u8], list: @mutable RankedItems, index: u64)
+    terminates by (index, 256u64) -> |nat|::Nat::BoundedDistance
+{
+    transition index < opened.project_items_len && index < 256 {
+        true -> {
+            consider(opened, directory, list, index);
+            collect(opened, directory, list, index + 1)
+        },
+        false -> {}
+    }
+
+    machine consider(opened: @|project|::Project, directory: @[u8], list: @mutable RankedItems, index: u64) {
+        let path: @[u8] = item_path(opened, index);
+        let start: u64 = relative_start(directory, path);
+        let slot: u64 = list.count;
+        transition start < path.length && slot < 256 {
+            true -> {
+                let relative: @[u8] = @path[start..path.length];
+                transition !|args|::arg_bytes_equal(relative, |project|::project_get_project_directory_name()) {
+                    true -> {
+                        let rank: u64 = find(current_order(opened), relative, 0);
+                        list.count = slot + 1;
+                        insert(opened, list, slot, RankedItem { index: index, start: start, rank: rank })
+                    },
+                    false -> {}
+                }
+            },
+            false -> {}
+        }
+    }
+}
+
+machine emit(opened: @|project|::Project, list: @RankedItems, order: @mutable |manifest|::ProjectItemSortOrder, index: u64)
+    terminates by (index, 256u64) -> |nat|::Nat::BoundedDistance
+{
+    transition index < list.count && index < 256 {
+        true -> {
+            let item: RankedItem = list.entries[index];
+            let path: @[u8] = item_path(opened, item.index);
+            transition {
+                item.rank < 256 -> {
+                    _ = |manifest|::add_path(order, |manifest|::get_path(current_order(opened), item.rank));
+                    emit(opened, list, order, index + 1)
+                },
+                item.start < path.length -> {
+                    _ = |manifest|::add_path(order, @path[item.start..path.length]);
+                    emit(opened, list, order, index + 1)
+                },
+                _ -> {}
+            }
+        },
+        false -> {}
+    }
+}
+
+machine equal(left: @|manifest|::ProjectItemSortOrder, right: @|manifest|::ProjectItemSortOrder, index: u64) -> bool
+    terminates by (index, 256u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        left.path_count != right.path_count -> (false),
+        index < left.path_count && index < 256 -> {
+            transition |args|::arg_bytes_equal(|manifest|::get_path(left, index), |manifest|::get_path(right, index)) {
+                true -> equal(left, right, index + 1),
+                false -> (false)
+            }
+        },
+        _ -> (true)
+    }
+}
+
+machine publish(opened: @mutable |project|::Project, next: |manifest|::ProjectItemSortOrder) {
+    transition equal(current_order(opened), @next, 0) {
+        true -> {},
+        false -> {
+            |manifest|::project_manifest_set_project_item_sort_order(|project|::project_borrow_project_manifest_mut(opened), next);
+            |project_info|::project_info_set_has_unsaved_changes(|project|::project_borrow_project_info_mut(opened), true);
+        }
+    }
+}
+
+// Each item occurs once in the project map. Ranking the live entries
+// by their first configured position drops duplicates, missing entries
+// and deleted subtrees, then sorts the unconfigured suffix.
+public machine normalize_project_item_sort_order(opened: @mutable |project|::Project, directory: @[u8]) {
+    mutable list: RankedItems = RankedItems { count: 0, .. };
+    collect(opened, directory, @mutable list, 0);
+    mutable next: |manifest|::ProjectItemSortOrder = |manifest|::empty_sort_order();
+    emit(opened, @list, @mutable next, 0);
+    publish(opened, next)
+}
+
+// Newly created project items already occur in the normalized order.
+// Duplicated attachments without an item record are appended explicitly.
+public machine append_project_items_to_sort_order(opened: @mutable |project|::Project, directory: @[u8], added: @|paths|::ProjectPathList) {
+    normalize_project_item_sort_order(opened, directory);
+    append(opened, directory, added, 0)
+
+    machine append(opened: @mutable |project|::Project, directory: @[u8], added: @|paths|::ProjectPathList, index: u64)
+        terminates by (index, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < added.path_count && index < 64 {
+            true -> {
+                consider(opened, directory, |paths|::project_path_list_get_path(added, index));
+                append(opened, directory, added, index + 1)
+            },
+            false -> {}
+        }
+    }
+
+    machine consider(opened: @mutable |project|::Project, directory: @[u8], path: @[u8]) {
+        let start: u64 = relative_start(directory, path);
+        transition start < path.length {
+            true -> {
+                let relative: @[u8] = @path[start..path.length];
+                transition !|args|::arg_bytes_equal(relative, |project|::project_get_project_directory_name())
+                    && find(current_order(opened), relative, 0) == 256 {
+                    true -> {
+                        let config: @mutable |manifest|::ProjectManifest = |project|::project_borrow_project_manifest_mut(opened);
+                        transition |manifest|::add_path(@mutable config.project_item_sort_order, relative) {
+                            true -> |project_info|::project_info_set_has_unsaved_changes(|project|::project_borrow_project_info_mut(opened), true),
+                            false -> {}
+                        }
+                    },
+                    false -> {}
+                }
+            },
+            false -> {}
+        }
+    }
+}
+
+public machine rename_project_item_in_sort_order(opened: @mutable |project|::Project, directory: @[u8], source: @[u8], target: @[u8]) {
+    let from: u64 = relative_start(directory, source);
+    let to: u64 = relative_start(directory, target);
+    transition from < source.length && to < target.length {
+        true -> {
+            let config: @mutable |manifest|::ProjectManifest = |project|::project_borrow_project_manifest_mut(opened);
+            replace(@mutable config.project_item_sort_order, @source[from..source.length], @target[to..target.length], 0);
+            |project_info|::project_info_set_has_unsaved_changes(|project|::project_borrow_project_info_mut(opened), true);
+            normalize_project_item_sort_order(opened, directory)
+        },
+        false -> normalize_project_item_sort_order(opened, directory)
+    }
+
+    machine replace(order: @mutable |manifest|::ProjectItemSortOrder, source: @[u8], target: @[u8], index: u64)
+        terminates by (index, 256u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < order.path_count && index < 256 {
+            true -> {
+                replace_one(@mutable order.paths[index], source, target);
+                replace(order, source, target, index + 1)
+            },
+            false -> {}
+        }
+    }
+
+    machine replace_one(item: @mutable |item_ref|::ProjectItemRef, source: @[u8], target: @[u8]) {
+        let path: @[u8] = |item_ref|::project_item_ref_get_project_item_path(item);
+        let start: u64 = source.length;
+        transition {
+            same_path(path, source) -> {
+                mutable exact: [u8; 512];
+                let size: u64 = |project_serialization|::append_path_component(target, "", @mutable exact);
+                transition size <= 512 {
+                    true -> |item_ref|::project_item_ref_set_project_item_path(item, @exact[0..size]),
+                    false -> {}
+                }
+            },
+            start < path.length && path[start] == 47 && |args|::arg_starts_with(path, source) -> {
+                mutable joined: [u8; 512];
+                let len: u64 = |project_serialization|::append_path_component(target, @path[start + 1..path.length], @mutable joined);
+                transition len <= 512 {
+                    true -> |item_ref|::project_item_ref_set_project_item_path(item, @joined[0..len]),
+                    false -> {}
+                }
+            },
+            _ -> {}
+        }
+    }
+}
+
+data Subset {
+    selected: [bool; 256];
+    requested: |paths|::ProjectPathList;
+    first: u64;
+}
+
+public machine apply_reorder_subset_to_sort_order(opened: @mutable |project|::Project, directory: @[u8], paths: @|paths|::ProjectPathList) {
+    normalize_project_item_sort_order(opened, directory);
+    mutable subset: Subset = Subset { first: 256, .. };
+    select_items(current_order(opened), directory, paths, @mutable subset, 0);
+    transition subset.requested.path_count > 0 {
+        true -> {
+            mutable merged: |manifest|::ProjectItemSortOrder = |manifest|::empty_sort_order();
+            merge(current_order(opened), @subset, @mutable merged, 0);
+            publish(opened, merged)
+        },
+        false -> {}
+    }
+
+    machine select_items(order: @|manifest|::ProjectItemSortOrder, directory: @[u8], paths: @|paths|::ProjectPathList, subset: @mutable Subset, index: u64)
+        terminates by (index, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < paths.path_count && index < 64 {
+            true -> {
+                select_one(order, directory, |paths|::project_path_list_get_path(paths, index), subset);
+                select_items(order, directory, paths, subset, index + 1)
+            },
+            false -> {}
+        }
+    }
+
+    machine select_one(order: @|manifest|::ProjectItemSortOrder, directory: @[u8], path: @[u8], subset: @mutable Subset) {
+        let start: u64 = relative_start(directory, path);
+        transition start < path.length {
+            true -> {
+                let position: u64 = find(order, @path[start..path.length], 0);
+                transition position < 256 {
+                    true -> select_once(subset, position, @path[start..path.length]),
+                    false -> {}
+                }
+            },
+            false -> {}
+        }
+    }
+
+    machine select_once(subset: @mutable Subset, position: u64, path: @[u8])
+        requires position < 256
+    {
+        transition !subset.selected[position] {
+            true -> {
+                subset.selected[position] = true;
+                _ = |paths|::project_path_list_add_path(@mutable subset.requested, path);
+                transition position < subset.first {
+                    true -> { subset.first = position; },
+                    false -> {}
+                }
+            },
+            false -> {}
+        }
+    }
+
+    // Insert the requested paths together at the earliest original
+    // position and preserve the relative order of all other entries.
+    machine merge(order: @|manifest|::ProjectItemSortOrder, subset: @Subset, merged: @mutable |manifest|::ProjectItemSortOrder, index: u64)
+        terminates by (index, 256u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < order.path_count && index < 256 {
+            true -> {
+                emit_position(order, subset, merged, index);
+                merge(order, subset, merged, index + 1)
+            },
+            false -> {}
+        }
+    }
+
+    machine emit_position(order: @|manifest|::ProjectItemSortOrder, subset: @Subset, merged: @mutable |manifest|::ProjectItemSortOrder, index: u64)
+        requires index < 256
+    {
+        transition {
+            index == subset.first -> insert_subset(subset, merged, 0),
+            !subset.selected[index] -> {
+                _ = |manifest|::add_path(merged, |manifest|::get_path(order, index));
+            },
+            _ -> {}
+        }
+    }
+
+    machine insert_subset(subset: @Subset, merged: @mutable |manifest|::ProjectItemSortOrder, index: u64)
+        terminates by (index, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < subset.requested.path_count && index < 64 {
+            true -> {
+                _ = |manifest|::add_path(merged, |paths|::project_path_list_get_path(@subset.requested, index));
+                insert_subset(subset, merged, index + 1)
+            },
+            false -> {}
+        }
+    }
+}
