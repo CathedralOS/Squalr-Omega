@@ -131,12 +131,17 @@ each layout. A cycle prevents saving and syncing. The pinned Rust engine
 has already changed the open catalog when it detects a cycle. The next
 edit observes that state and can repair it. Omega traverses fields in
 declaration order, so a cycle message may start at a different field than
-Rust's hash map iteration. Resolver JSON currently supports Literal,
-LocalField, TypeSize, Binary and Conditional nodes. Literal values use
-the full signed 128-bit range. Decimal conversion operates on the two
-64-bit words already used by the evaluator and rejects magnitudes beyond
-the corresponding sign's limit. Invalid JSON still gets a generic
-diagnostic in the port.
+Rust's hash map iteration.
+
+Resolver JSON represents all nine node variants. Literal values use the
+full signed 128-bit range. Decimal conversion operates on the two 64-bit
+words already used by the evaluator. Relative and global symbol fields
+wrap the same chain as the two pointer variants. A missing link list
+defaults to `[0]`, while an explicit `[]` stays empty. Numeric links
+must fit a signed 64-bit offset. String links keep their stored spelling.
+The current arena holds eight paths per definition, 64 links per chain
+and 256 bytes per module or symbol name. The decoder rejects larger
+values. Invalid JSON still gets a generic diagnostic in the port.
 
 Layout upserts sort identifiers stably using ASCII case folding. Renames
 and deletions retarget exact type references in claims, module fields and

@@ -75,8 +75,9 @@ booleans, nested help, missing subcommands, prompt summaries, input split
 across pages, Unicode trimming, invalid UTF-8, persisted settings across process restarts, disk
 project lifecycle, symbol edits across restarts, nested layout sizes,
 layout renames and deletions, union and module ordering, field sizing and
-overlaps, field resolver syntax, resolver cycles and recovery, 64-field
-declarations, symbol name collisions, deletion by locator key, item duplication,
+overlaps, field resolver syntax, resolver cycles and recovery, 128-bit
+literals, symbol paths, pointer chains, 64-field declarations, symbol
+name collisions, deletion by locator key, item duplication,
 manifest ordering, loopback HTTP IPC,
 a scan of the fixture, an update and two follow-up scans.
 Use a fresh executable work directory. The settings checks make temporary
