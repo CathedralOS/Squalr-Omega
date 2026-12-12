@@ -1,12 +1,13 @@
 use {omega}/language/core/math/nat.omg;
 use {omega}/language/core/numeric/numeric_policy.omg;
-use {omega}/language/core/numeric/numeric_conversion.omg;
+use src/project/serialization/directory_entry.omg;
 use {omega}/language/core/authority/filesystem_authority.omg;
 use {squalr_engine_api}/src/structures/projects/project.omg;
 use {squalr_engine_api}/src/structures/projects/project_info.omg;
 use {squalr_engine_api}/src/structures/projects/project_items/built_in_types/project_item_type_directory.omg;
 use {squalr_engine_api}/src/structures/projects/project_items/project_item.omg;
 use {squalr_engine_api}/src/structures/projects/project_items/project_item_ref.omg;
+use {squalr_engine_api}/src/structures/projects/project_items/project_item_pair.omg;
 use src/project/serialization/project_info_serialization.omg;
 use src/project/serialization/project_item_serialization.omg;
 use src/project/serialization/serializable_project_file.omg;
@@ -380,9 +381,8 @@ public machine is_project_item_file_path(
 // creates `project_items/` when absent, then walks it depth-first —
 // directories become ProjectItemTypeDirectory entries and recurse,
 // `*.json` files load as items. Upstream's HashMap stores as the
-// pair-table; recursion stores as the 64-deep pending stack (bounded
-// deviation — a deeper or wider tree past the table's 256 entries
-// refuses at the bound, matching the package's table convention).
+// pair table. A depth-first cursor stack keeps only the active ancestors
+// open and resumes the unconsumed entries in each parent batch.
 //
 // Path-domain routing (documented deviation): the `Path` domain only
 // admits params/literals/concats/subslices, so runtime-carried item
@@ -399,45 +399,37 @@ public data ProjectLoad {
     case Loaded(project: |project|::Project);
 }
 
-// The load walk's scratch — the pending-directory stack (bounded 64)
-// carrying each open dirfd beside the path bytes that build child refs,
-// the current directory's getdents buffer + cursor, the record being
-// parsed, and the fstat scratch for child classification. linux x86_64
-// dirent layout: d_reclen u16 at offset 16, d_type u8 at 18, name bytes
-// from 19; struct stat st_mode u32 at byte 24 (S_IFMT 61440, S_IFDIR
-// 16384, S_IFREG 32768).
+// A cursor belongs to each directory on the active path. Parent batches
+// survive descent. The directory's path is already owned by the project
+// table, whose live prefix only grows during a load.
+public data DirectoryCursor {
+    fd: i32;
+    item_index: u64;
+    position: i64;
+    records: [u8; 512];
+    length: u64;
+    offset: u64;
+}
+
+data OpenChild [copy] {
+    case Skip;
+    case Refused;
+    case Opened(fd: i32, path_length: u64, json: bool);
+}
+
 public data ProjectLoadContext {
     pending_item: |project_item|::ProjectItem;
     project: |project|::Project;
-    pending_paths: [[u8; 512]; 64];
-    pending_lens: [u64; 64];
-    pending_fds: [i32; 64];
+    // Each level has an inserted project item. Even the shortest extra
+    // component consumes two of the 512 bytes in its stored path.
+    directories: [DirectoryCursor; 256];
     pending_count: u64;
-    dir_position: i64;
-    dir_buf: [u8; 512];
-    dir_total: i64;
-    dir_off: u64;
-    reclen: u64;
-    entry_name: [u8; 256];
-    entry_name_len: u64;
     pending_child: [u8; 512];
     stat_buf: [u8; 144];
-    stat_rc: i32;
 }
 
-public machine project_load_context_empty(
-) -> ProjectLoadContext {
-    (ProjectLoadContext {
-        project: |project|::project_default(),
-        pending_count: 0,
-        dir_position: 0,
-        dir_total: 0,
-        dir_off: 0,
-        reclen: 0,
-        entry_name_len: 0,
-        stat_rc: -1,
-        ..
-    })
+public machine project_load_context_empty() -> ProjectLoadContext {
+    ProjectLoadContext { project: |project|::project_default(), .. }
 }
 
 machine project_save_copy_item_path(
@@ -811,8 +803,12 @@ public machine project_load_into_from_path_plain(
     terminates?
 {
     context.pending_count = 0;
-    context.dir_position = 0;
-    let ok: bool = load_project_tree(context, project_directory_path);
+    let root_name: @[u8] = |project|::project_get_project_directory_name();
+    let base_len: u64 = project_directory_path.length;
+    let fits: bool = base_len < 512 &&
+        (root_name.length < 512 - base_len ||
+            (root_name.length == 512 - base_len && base_len > 0 && project_directory_path[base_len - 1] == 47));
+    let ok: bool = fits && load_project_tree(context, project_directory_path);
     let remaining: u64 = context.pending_count;
     close_pending(context, remaining);
     context.pending_count = 0;
@@ -821,9 +817,9 @@ public machine project_load_into_from_path_plain(
     machine close_pending(context: @ProjectLoadContext, count: u64)
         terminates by count
     {
-        transition count > 0 && count <= 64 {
+        transition count > 0 && count <= 256 {
             true -> {
-                _ = |posix_filesystem_host|::PosixFilesystemHost::close(context.pending_fds[count - 1]);
+                _ = |posix_filesystem_host|::PosixFilesystemHost::close(context.directories[count - 1].fd);
                 close_pending(context, count - 1)
             },
             false -> {}
@@ -935,489 +931,178 @@ machine load_project_tree(
         context.project.project_items_len = 0;
         let inserted: bool = |project|::project_insert_project_item_parts(@mutable context.project, @root_ref, @context.pending_item);
         context.project.project_root_ref = root_ref;
-        context.pending_paths[0] = root_path;
-        context.pending_lens[0] = root_len;
-        context.pending_fds[0] = root_fd;
-        context.pending_count = 1;
-        let closed_dir: i32 = |posix_filesystem_host|::PosixFilesystemHost::close(dir_fd);
-        transition inserted {
-            true -> walk(context),
-            false -> (false)
+        let closed: i32 = |posix_filesystem_host|::PosixFilesystemHost::close(dir_fd);
+        transition inserted && closed == 0 {
+            true -> enter(context, root_fd, 0),
+            false -> close_dir(root_fd)
         }
     }
-    // The stack's top is the directory in progress — its fd is already
-    // open (pushed that way); an empty stack finishes the load.
-    machine walk(
-        context: @mutable ProjectLoadContext
-    ) -> bool
-        terminates?
-    {
-        transition context.pending_count > 0 && context.pending_count <= 64 {
-            true -> enter(context),
-            _ -> finish(context)
-        }
-    }
-    machine enter(
-        context: @mutable ProjectLoadContext
-    ) -> bool
-        requires context.pending_count > 0 && context.pending_count <= 64
-        terminates?
-    {
-        let top: u64 = ((context.pending_count as u64 + |numeric_policy|::Wrapping) - (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        transition top < 64 {
-            true -> fill(context, top),
-            _ -> (false)
-        }
-    }
-    machine fill(
-        context: @mutable ProjectLoadContext,
-        top: u64
-    ) -> bool
-        requires context.pending_count <= 64 && top < 64
-        terminates?
-    {
-        let total: i64 = |posix_filesystem_host|::PosixFilesystemHost::read_dir(
-            context.pending_fds[top],
-            @mutable context.dir_buf[..],
-            512,
-            @mutable context.dir_position
-        );
-        context.dir_total = total;
-        context.dir_off = 0;
-        transition total > 0 {
-            true -> record(context, top),
-            _ -> dir_done(context, top, total)
-        }
-    }
-    // Children are queued above the directory being read. Close that
-    // directory and move the last queued child into its vacated slot.
-    // On read failure the caller closes the entire pending stack.
-    machine dir_done(
-        context: @mutable ProjectLoadContext,
-        top: u64,
-        total: i64
-    ) -> bool
-        terminates?
-    {
-        transition total == 0 && context.pending_count > 0 && context.pending_count <= 64 && top < 64 {
-            true -> pop(context, top),
-            _ -> (false)
-        }
-    }
-    machine pop(
-        context: @mutable ProjectLoadContext,
-        top: u64
-    ) -> bool
-        requires context.pending_count > 0 && context.pending_count <= 64 && top < 64
-        terminates?
-    {
-        let last: u64 = context.pending_count - 1;
-        _ = |posix_filesystem_host|::PosixFilesystemHost::close(context.pending_fds[top]);
-        context.pending_count = last;
-        context.dir_position = 0;
-        transition top != last && last < 64 {
-            true -> move_child(context, top, last),
-            _ -> walk(context)
-        }
-    }
-    machine move_child(
-        context: @mutable ProjectLoadContext,
-        top: u64,
-        last: u64
-    ) -> bool
-        requires top < 64 && last < 64
-        terminates?
-    {
-        context.pending_paths[top] = context.pending_paths[last];
-        context.pending_lens[top] = context.pending_lens[last];
-        context.pending_fds[top] = context.pending_fds[last];
-        transition {
-            _ -> walk(context)
-        }
-    }
-    // One dirent at dir_off: reclen (u16 at +16) frames the record;
-    // malformed frames refuse like upstream's `entry?` propagation.
-    machine record(
-        context: @mutable ProjectLoadContext,
-        top: u64
-    ) -> bool
-        requires context.pending_count <= 64 && top < 64
-        terminates?
-    {
-        transition context.dir_off < |numeric_conversion|::narrow_i64_to_u64_wrapping(context.dir_total) && context.pending_count <= 64 {
-            true -> bounded(context, top),
-            _ -> fill(context, top)
-        }
-    }
-    machine bounded(
-        context: @mutable ProjectLoadContext,
-        top: u64
-    ) -> bool
-        requires context.pending_count <= 64 && top < 64
-        terminates?
-    {
-        let total_u: u64 = |numeric_conversion|::narrow_i64_to_u64_wrapping(context.dir_total);
-        let head_end: u64 = ((context.dir_off as u64 + |numeric_policy|::Wrapping) + (19 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        transition context.dir_off < total_u && head_end <= total_u && context.dir_off < 493 {
-            true -> header(context, top),
-            _ -> (false)
-        }
-    }
-    machine header(
-        context: @mutable ProjectLoadContext,
-        top: u64
-    ) -> bool
-        requires context.pending_count <= 64 && top < 64 && context.dir_off < 493
-        terminates?
-    {
-        let off_lo: u64 = context.dir_off + 16;
-        let off_hi: u64 = context.dir_off + 17;
-        transition off_lo < 512 && off_hi < 512 {
-            true -> head_read(context, top, off_lo, off_hi),
-            _ -> (false)
-        }
-    }
-    machine head_read(
-        context: @mutable ProjectLoadContext,
-        top: u64,
-        off_lo: u64,
-        off_hi: u64
-    ) -> bool
-        requires context.pending_count <= 64 && top < 64 && context.dir_off < 493 && off_lo < 512 && off_hi < 512
-        terminates?
-    {
-        let lo: u64 = ((context.dir_buf[off_lo] as u64 + |numeric_policy|::Wrapping) as - |numeric_policy|::Wrapping);
-        let hi: u64 = ((context.dir_buf[off_hi] as u64 + |numeric_policy|::Wrapping) as - |numeric_policy|::Wrapping);
-        context.reclen = ((((hi as u64 + |numeric_policy|::Wrapping) << 8) | (lo as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping);
-        let end: u64 = ((context.dir_off as u64 + |numeric_policy|::Wrapping) + (context.reclen as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        let total_u: u64 = |numeric_conversion|::narrow_i64_to_u64_wrapping(context.dir_total);
-        transition context.reclen >= 19 && end <= total_u && context.pending_count <= 64 && context.dir_off < 493 {
-            true -> extract(context, top, 0),
-            _ -> (false)
-        }
-    }
-    // Copy the entry name: bytes from off+19 until NUL, the record end
-    // (reclen), or the 255-byte name bound — upstream's `entry.file_name`.
-    machine extract(
-        context: @mutable ProjectLoadContext,
-        top: u64,
-        j: u64
-    ) -> bool
-        requires context.pending_count <= 64 && top < 64 && context.dir_off < 493
-        terminates?
-    {
-        let name_base: u64 = ((context.dir_off as u64 + |numeric_policy|::Wrapping) + (19 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        let name_at: u64 = ((name_base as u64 + |numeric_policy|::Wrapping) + (j as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        let record_end: u64 = ((context.dir_off as u64 + |numeric_policy|::Wrapping) + (context.reclen as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        transition j < 255 && name_at < record_end && name_at < |numeric_conversion|::narrow_i64_to_u64_wrapping(context.dir_total) && name_at < 512 {
-            true -> name_byte(context, top, j, name_at),
-            _ -> name_done(context, top, j)
-        }
-    }
-    machine name_byte(
-        context: @mutable ProjectLoadContext,
-        top: u64,
-        j: u64,
-        name_at: u64
-    ) -> bool
-        requires context.pending_count <= 64 && top < 64 && j < 256 && name_at < 512
-        terminates?
-    {
-        let byte: u8 = context.dir_buf[name_at];
-        transition byte == 0 {
-            true -> name_done(context, top, j),
-            _ -> store_name(context, top, j, byte)
-        }
-    }
-    machine store_name(
-        context: @mutable ProjectLoadContext,
-        top: u64,
-        j: u64,
-        byte: u8
-    ) -> bool
-        requires context.pending_count <= 64 && top < 64 && j < 256
-        terminates?
-    {
-        context.entry_name[j] = byte;
-        let next: u64 = ((j as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        transition context.dir_off < 493 && context.pending_count <= 64 {
-            true -> extract(context, top, next),
-            _ -> (false)
-        }
-    }
-    machine name_done(
-        context: @mutable ProjectLoadContext,
-        top: u64,
-        j: u64
-    ) -> bool
-        requires context.pending_count <= 64 && top < 64
-        terminates?
-    {
-        context.entry_name_len = j;
-        // "." and ".." skip by name — every getdents walk's required
-        // filter (Rust's read_dir iterator excludes them before the
-        // caller ever sees them upstream).
-        let is_dot: bool = j == 1 && context.entry_name[0] == 46;
-        let is_dotdot: bool = j == 2 && context.entry_name[0] == 46 && context.entry_name[1] == 46;
-        transition is_dot || is_dotdot {
-            true -> dot_skip(context, top),
-            _ -> child_gate(context, top, j)
-        }
-    }
-    machine dot_skip(
-        context: @mutable ProjectLoadContext,
-        top: u64
-    ) -> bool
-        terminates?
-    {
-        transition context.pending_count <= 64 && top < 64 {
-            true -> advance(context, top),
-            _ -> (false)
-        }
-    }
-    machine child_gate(
-        context: @mutable ProjectLoadContext,
-        top: u64,
-        j: u64
-    ) -> bool
-        terminates?
-    {
-        transition context.pending_count <= 64 && top < 64 && j <= 256 && context.entry_name_len <= 256 {
-            true -> child(context, top),
-            _ -> (false)
-        }
-    }
-    // child = current dir's stored path + '/' + entry name — the ref's
-    // identity bytes; the fs side rides the parent fd instead.
-    machine child(
-        context: @mutable ProjectLoadContext,
-        top: u64
-    ) -> bool
-        requires context.pending_count <= 64 && top < 64 && context.entry_name_len <= 256
-        terminates?
-    {
-        let dir_len: u64 = context.pending_lens[top];
-        transition dir_len <= 512 && context.pending_count <= 64 && context.entry_name_len <= 256 {
-            true -> child_join(context, top, dir_len),
-            _ -> (false)
-        }
-    }
-    machine append_row_component(
-        row: @[u8; 512],
-        dir_len: u64,
-        name: @[u8],
-        out: @mutable [u8; 512]
-    ) -> u64
-        requires dir_len <= 512
-    {
-        append_path_component(@row[0..dir_len], name, out)
-    }
-    machine child_join(
-        context: @mutable ProjectLoadContext,
-        top: u64,
-        dir_len: u64
-    ) -> bool
-        requires context.pending_count <= 64 && top < 64 && dir_len <= 512 && context.entry_name_len <= 256
-        terminates?
-    {
-        let name_view: @[u8] = @context.entry_name[0..context.entry_name_len];
-        let child_len: u64 = append_row_component(@context.pending_paths[top], dir_len, name_view, @mutable context.pending_child);
-        transition context.pending_count <= 64 && context.entry_name_len <= 256 {
-            true -> child_open(context, top, child_len),
-            _ -> (false)
-        }
-    }
-    // `open_at` on the parent dirfd — the designed seam for
-    // read_dir-derived names; fstat on the child fd classifies (upstream
-    // `entry_path.is_dir()` is also stat-backed, just path-spelled).
-    machine child_open(
-        context: @mutable ProjectLoadContext,
-        top: u64,
-        child_len: u64
-    ) -> bool
-        requires context.pending_count <= 64 && top < 64 && context.entry_name_len <= 256
-        terminates?
-    {
-        let name_view: @[u8] = @context.entry_name[0..context.entry_name_len];
-        let child_fd: i32 = |posix_filesystem_host|::PosixFilesystemHost::open_at(context.pending_fds[top], name_view, 0);
-        transition child_fd >= 0 {
-            true -> stat_gate(context, top, child_len, child_fd),
-            _ -> adv_gate(context, top)
-        }
-    }
-    machine stat_gate(
-        context: @mutable ProjectLoadContext,
-        top: u64,
-        child_len: u64,
-        child_fd: i32
-    ) -> bool
-        terminates?
-    {
-        transition context.pending_count <= 64 && top < 64 && child_len <= 512 && context.entry_name_len <= 256 {
-            true -> child_stat(context, top, child_len, child_fd),
-            _ -> close_dir(child_fd)
-        }
-    }
-    machine adv_gate(
-        context: @mutable ProjectLoadContext,
-        top: u64
-    ) -> bool
-        terminates?
-    {
-        transition context.pending_count <= 64 && top < 64 {
-            true -> advance(context, top),
-            _ -> (false)
-        }
-    }
-    machine child_stat(
-        context: @mutable ProjectLoadContext,
-        top: u64,
-        child_len: u64,
-        child_fd: i32
-    ) -> bool
-        requires context.pending_count <= 64 && top < 64 && child_len <= 512 && context.entry_name_len <= 256
-        terminates?
-    {
-        context.stat_rc = |posix_filesystem_host|::PosixFilesystemHost::read_file_metadata(child_fd, @mutable context.stat_buf);
-        transition context.stat_rc >= 0 && context.pending_count <= 64 && context.entry_name_len <= 256 {
-            true -> classify(context, top, child_len, child_fd),
-            _ -> close_skip(context, top, child_fd)
-        }
-    }
-    machine classify(
-        context: @mutable ProjectLoadContext,
-        top: u64,
-        child_len: u64,
-        child_fd: i32
-    ) -> bool
-        requires context.pending_count <= 64 && top < 64 && child_len <= 512 && context.entry_name_len <= 256
-        terminates?
-    {
-        let mode: u32 = ((context.stat_buf[24] as u32 + |numeric_policy|::Wrapping) | (((context.stat_buf[25] as u32 + |numeric_policy|::Wrapping)) << 8) | (((context.stat_buf[26] as u32 + |numeric_policy|::Wrapping)) << 16) | (((context.stat_buf[27] as u32 + |numeric_policy|::Wrapping)) << 24)) as - |numeric_policy|::Wrapping;
-        transition (mode & 61440) == 16384 && context.pending_count <= 64 && context.entry_name_len <= 256 {
-            true -> push_dir(context, top, child_len, child_fd),
-            _ -> file_kind(context, top, child_len, mode, child_fd)
-        }
-    }
-    machine file_kind(
-        context: @mutable ProjectLoadContext,
-        top: u64,
-        child_len: u64,
-        mode: u32,
-        child_fd: i32
-    ) -> bool
-        requires context.pending_count <= 64 && top < 64 && child_len <= 512 && context.entry_name_len <= 256
-        terminates?
-    {
-        let hoist1: bool = is_project_item_file_path(@context.entry_name[0..context.entry_name_len]);
-        transition (mode & 61440) == 32768 && hoist1 && context.pending_count <= 64 {
-            true -> load_item(context, top, child_len, child_fd),
-            _ -> close_skip(context, top, child_fd)
-        }
-    }
-    machine close_skip(
-        context: @mutable ProjectLoadContext,
-        top: u64,
-        child_fd: i32
-    ) -> bool
-        requires context.pending_count <= 64 && top < 64
-        terminates?
-    {
-        let closed: i32 = |posix_filesystem_host|::PosixFilesystemHost::close(child_fd);
-        transition context.pending_count <= 64 {
-            true -> advance(context, top),
-            _ -> (false)
-        }
-    }
-    // Directory child: register the directory item (upstream inserts
-    // before recursing) and push the OPEN fd for the next iteration.
-    machine push_dir(
-        context: @mutable ProjectLoadContext,
-        top: u64,
-        child_len: u64,
-        child_fd: i32
-    ) -> bool
-        requires context.pending_count <= 64 && top < 64 && child_len <= 512
-        terminates?
-    {
-        let child_view: @[u8] = @context.pending_child[0..child_len];
-        let child_ref: |project_item_ref|::ProjectItemRef = |project_item_ref|::project_item_ref_new(child_view);
-        context.pending_item = |project_item_type_directory|::project_item_type_directory_new_project_item(@child_ref);
-        let inserted: bool = |project|::project_insert_project_item_parts(@mutable context.project, @child_ref, @context.pending_item);
-        transition inserted && context.pending_count < 64 {
-            true -> push(context, top, child_len, child_fd),
-            _ -> close_dir(child_fd)
-        }
-    }
-    machine push(
-        context: @mutable ProjectLoadContext,
-        top: u64,
-        child_len: u64,
-        child_fd: i32
-    ) -> bool
-        requires context.pending_count < 64 && top < 64 && child_len <= 512
+
+    machine enter(context: @mutable ProjectLoadContext, fd: i32, item_index: u64) -> bool
         terminates?
     {
         let slot: u64 = context.pending_count;
-        context.pending_paths[slot] = context.pending_child;
-        context.pending_lens[slot] = child_len;
-        context.pending_fds[slot] = child_fd;
-        context.pending_count = ((slot as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        transition context.pending_count <= 64 {
-            true -> advance(context, top),
+        transition slot < 256 && item_index < context.project.project_items_len {
+            true -> {
+                context.directories[slot] = DirectoryCursor { fd: fd, item_index: item_index, .. };
+                context.pending_count = slot + 1;
+                walk(context)
+            },
+            false -> close_dir(fd)
+        }
+    }
+
+    machine walk(context: @mutable ProjectLoadContext) -> bool
+        terminates?
+    {
+        let depth: u64 = context.pending_count;
+        transition {
+            depth == 0 -> {
+                |project|::project_set_has_unsaved_changes(@mutable context.project, false);
+                (true)
+            },
+            depth > 0 && depth <= 256 -> resume_directory(context, depth - 1),
             _ -> (false)
         }
     }
-    machine load_item(
-        context: @mutable ProjectLoadContext,
-        top: u64,
-        child_len: u64,
-        child_fd: i32
-    ) -> bool
-        requires context.pending_count <= 64 && top < 64 && child_len <= 512
+
+    machine resume_directory(context: @mutable ProjectLoadContext, top: u64) -> bool
+        requires top < 256
+        terminates?
+    {
+        let offset: u64 = context.directories[top].offset;
+        let length: u64 = context.directories[top].length;
+        transition {
+            offset < length && length <= 512 -> {
+                let entry: |directory_entry|::DirentEntry = |directory_entry|::parse_linux_dirent(
+                    @context.directories[top].records[..], length, offset
+                );
+                transition entry.valid && entry.next_off > offset && entry.next_off <= length && entry.name_len <= 256 {
+                    true -> {
+                        // Commit the parent's continuation before descending.
+                        context.directories[top].offset = entry.next_off;
+                        let opened: OpenChild = open_child(context, top, entry.kind, @entry.name[0..entry.name_len]);
+                        transition opened {
+                            OpenChild::Skip -> walk(context),
+                            OpenChild::Refused -> (false),
+                            OpenChild::Opened { fd, path_length, json } -> inspect_child(context, fd, path_length, json)
+                        }
+                    },
+                    false -> (false)
+                }
+            },
+            offset == length -> fill(context, top),
+            _ -> (false)
+        }
+    }
+
+    machine fill(context: @mutable ProjectLoadContext, top: u64) -> bool
+        requires top < 256
+        terminates?
+    {
+        let fd: i32 = context.directories[top].fd;
+        mutable cursor: i64 = context.directories[top].position;
+        let total: i64 = |posix_filesystem_host|::PosixFilesystemHost::read_dir(
+            fd, @mutable context.directories[top].records[..], 512, @mutable cursor
+        );
+        transition {
+            total > 0 && total <= 512 -> {
+                context.directories[top].position = cursor;
+                context.directories[top].offset = 0;
+                context.directories[top].length = total as u64;
+                resume_directory(context, top)
+            },
+            total == 0 -> {
+                context.pending_count = top;
+                transition |posix_filesystem_host|::PosixFilesystemHost::close(fd) == 0 {
+                    true -> walk(context),
+                    false -> (false)
+                }
+            },
+            _ -> (false)
+        }
+    }
+
+    machine open_child(context: @mutable ProjectLoadContext, top: u64, kind: u8, name: @[u8]) -> OpenChild
+        requires top < 256
+    {
+        // DT_UNKNOWN and symlinks need a metadata check. Other than
+        // directories only regular files with the item extension matter.
+        let json: bool = is_project_item_file_path(name);
+        transition {
+            |directory_entry|::is_dot_or_dotdot(name) -> OpenChild::Skip,
+            kind != 0 && kind != 4 && kind != 10 && !(kind == 8 && json) -> OpenChild::Skip,
+            _ -> {
+                let index: u64 = context.directories[top].item_index;
+                let pair: @|project_item_pair|::ProjectItemPair = |project|::project_get_project_item_pair(@context.project, index);
+                let path: @[u8] = |project_item_ref|::project_item_ref_get_project_item_path(@pair.project_item_ref);
+                transition path.length < 512 && name.length <= 511 - path.length {
+                    true -> {
+                        let length: u64 = append_path_component(path, name, @mutable context.pending_child);
+                        // Linux O_NONBLOCK prevents a link to a FIFO from
+                        // stalling the walk before we can inspect its mode.
+                        let fd: i32 = |posix_filesystem_host|::PosixFilesystemHost::open_at(context.directories[top].fd, name, 2048);
+                        transition {
+                            fd >= 0 -> OpenChild::Opened { fd: fd, path_length: length, json: json },
+                            kind == 10 && !json -> OpenChild::Skip,
+                            _ -> OpenChild::Refused
+                        }
+                    },
+                    false -> OpenChild::Refused
+                }
+            }
+        }
+    }
+
+    machine inspect_child(context: @mutable ProjectLoadContext, fd: i32, length: u64, json: bool) -> bool
+        terminates?
+    {
+        let status: i32 = |posix_filesystem_host|::PosixFilesystemHost::read_file_metadata(fd, @mutable context.stat_buf);
+        // Linux x86-64 st_mode is at byte 24, with S_IFMT in the high
+        // nibble of the second byte.
+        let kind: u8 = context.stat_buf[25] & 240;
+        transition {
+            status != 0 || length == 0 || length > 512 -> close_dir(fd),
+            status == 0 && kind == 64 && length <= 512 -> add_directory(context, fd, length),
+            status == 0 && kind == 128 && json && length <= 512 -> load_item(context, fd, length),
+            _ -> {
+                _ = |posix_filesystem_host|::PosixFilesystemHost::close(fd);
+                walk(context)
+            }
+        }
+    }
+
+    machine add_directory(context: @mutable ProjectLoadContext, fd: i32, length: u64) -> bool
+        requires length <= 512
+        terminates?
+    {
+        let item_ref: |project_item_ref|::ProjectItemRef = |project_item_ref|::project_item_ref_new(@context.pending_child[0..length]);
+        context.pending_item = |project_item_type_directory|::project_item_type_directory_new_project_item(@item_ref);
+        let index: u64 = context.project.project_items_len;
+        let inserted: bool = |project|::project_insert_project_item_parts(@mutable context.project, @item_ref, @context.pending_item);
+        transition inserted && index < context.project.project_items_len {
+            true -> enter(context, fd, index),
+            false -> close_dir(fd)
+        }
+    }
+
+    machine load_item(context: @mutable ProjectLoadContext, fd: i32, length: u64) -> bool
+        requires length <= 512
         terminates?
     {
         context.pending_item = |project_item|::project_item_default();
-        let ok: bool = |project_item_serialization|::project_item_fill_and_decode(@mutable context.pending_item, child_fd);
-        let closed: i32 = |posix_filesystem_host|::PosixFilesystemHost::close(child_fd);
-        transition ok {
-            true -> insert_item(context, top, child_len),
-            _ -> (false)
+        let ok: bool = |project_item_serialization|::project_item_fill_and_decode(@mutable context.pending_item, fd);
+        let closed: i32 = |posix_filesystem_host|::PosixFilesystemHost::close(fd);
+        transition ok && closed == 0 {
+            true -> {
+                let item_ref: |project_item_ref|::ProjectItemRef = |project_item_ref|::project_item_ref_new(@context.pending_child[0..length]);
+                transition |project|::project_insert_project_item_parts(@mutable context.project, @item_ref, @context.pending_item) {
+                    true -> walk(context),
+                    false -> (false)
+                }
+            },
+            false -> (false)
         }
-    }
-    machine insert_item(
-        context: @mutable ProjectLoadContext,
-        top: u64,
-        child_len: u64
-    ) -> bool
-        requires context.pending_count <= 64 && top < 64 && child_len <= 512
-        terminates?
-    {
-        let child_view: @[u8] = @context.pending_child[0..child_len];
-        let item_ref: |project_item_ref|::ProjectItemRef = |project_item_ref|::project_item_ref_new(child_view);
-        let inserted: bool = |project|::project_insert_project_item_parts(@mutable context.project, @item_ref, @context.pending_item);
-        transition inserted && context.pending_count <= 64 {
-            true -> advance(context, top),
-            _ -> (false)
-        }
-    }
-    machine advance(
-        context: @mutable ProjectLoadContext,
-        top: u64
-    ) -> bool
-        requires context.pending_count <= 64 && top < 64
-        terminates?
-    {
-        context.dir_off = ((context.dir_off as u64 + |numeric_policy|::Wrapping) + (context.reclen as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        transition {
-            _ -> record(context, top)
-        }
-    }
-    machine finish(
-        context: @mutable ProjectLoadContext
-    ) -> bool {
-        |project|::project_set_has_unsaved_changes(@mutable context.project, false);
-        (true)
     }
 }
 
