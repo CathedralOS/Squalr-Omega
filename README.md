@@ -47,9 +47,10 @@ the application's dependency edges.
 
 Build Rust `squalr-cli` from the exact revision in [upstream.json](upstream.json)
 with its pinned toolchain and lockfile. Set `RUST_CLI` to the absolute path
-of that binary. The native verifier runs 17 checks per CLI with the controlled
-child enabled, including interactive commands, disk project lifecycle,
-loopback HTTP IPC, a scan of the fixture, an update and two follow-up scans.
+of that binary. The native verifier runs 19 checks per CLI with the controlled
+child enabled. These cover long argument lists, invalid HTTP bind addresses,
+interactive commands, disk project lifecycle, loopback HTTP IPC, a scan of
+the fixture, an update and two follow-up scans.
 It checks specific outcomes and response markers. It does not compare every
 field, log line or command.
 
