@@ -4,7 +4,7 @@ An essentially 1:1 port of [Squalr](https://github.com/Squalr/Squalr) from Rust 
 Omega, starting with CLI and headless use. This is an application and a compiler
 customer, not a collection of compiler-shaped demos.
 
-The workspace has 18 packages and 40 internal dependency edges, with
+The workspace has 19 packages and 44 internal dependency edges, with
 source for snapshots, scalar scanning, result encoding, command execution and
 target access. The CLI entry and its read/dispatch/print loop are also present.
 Source presence does not establish native acceptance or complete Rust parity.
@@ -103,10 +103,26 @@ workspaces, package-local aliases, dependency diamonds and independent roots.
 | `plugins/*` | Existing headless plugin package boundaries; implementation unported |
 | `squalr-cli`, `squalr-tests` | CLI application and headless acceptance application |
 | `squalr-tui` | Terminal workspace navigation, key decoding and focus rendering |
+| `squalr` | Windows desktop docking, software drawing and session plugin controls |
 
 Preserve the CLI command model, terminal workspaces and graphical workflows of
 the pinned Rust source. Use software rendering for the GUI. The installer stays
 outside the port.
+
+### Graphical desktop
+
+On Windows x86-64, run `omega build squalr/build.omg` and open
+`squalr/build/omega-program.exe`. Drag the dividers to resize the four
+groups. Select **Plugins** in the toolbar or the lower tab strip and click
+a row to change its enabled flag in the session registry. **Reset Layout**
+restores the desktop splits and selected tabs while keeping those flags.
+Run `omega build --compare-tests squalr/build.omg` to check both paths.
+
+The window presents a 32-bit software bitmap with Win32 GDI. Long scanner
+tabs wrap to keep the symbol editors visible. Labels use the Windows ANSI
+text API for the current ASCII titles and built-in metadata. Other panes
+show their unported status. Plugin settings last for the current run.
+Plugin activation, persistence and the full command session remain open.
 
 ### Terminal navigation
 
