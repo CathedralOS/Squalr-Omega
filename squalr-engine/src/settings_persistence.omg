@@ -1,3 +1,7 @@
+use {omega}/language/core/memory/run.omg;
+use {system}/virtual_memory.omg as vm;
+use {squalr_engine_scanning}/src/scanners/vector/virtual_memory_byte_buffer.omg as storage;
+use {squalr_engine_api}/src/utils/json_codec.omg as codec;
 use {omega}/language/core/authority/filesystem_authority.omg;
 use {squalr_engine_api}/src/structures/settings/general_settings.omg as general;
 use {squalr_engine_api}/src/structures/settings/scan_settings.omg as scan;
@@ -11,42 +15,78 @@ use src/general_settings_config.omg as general_store;
 // name scan_settings.json. Read that legacy general field if needed
 // and keep future writes in separate files.
 public machine load(session: @mutable |engine|::EnginePrivilegedState)
+    crashes? Abort
+    crashes? Trap
+    reaches |vm|::OsPageMemory
     reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
 {
     |files|::locate(@mutable session.settings_files);
     transition session.settings_files.length > 0 {
-        true -> load_settings(session),
+        true -> {
+            _ = load_file(session, |files|::File::Memory, false);
+            let general: bool = load_file(session, |files|::File::General, false);
+            _ = load_file(session, |files|::File::Scan, !general);
+        },
         false -> {}
     }
 
-    machine load_settings(session: @mutable |engine|::EnginePrivilegedState) {
-        // Each current config fits within 4096 bytes. The extra byte
-        // distinguishes a complete document from a truncated prefix.
-        mutable buffer: [u8; 4097];
-        let memory_size: u64 = |files|::read(@session.settings_files, |files|::File::Memory, @mutable buffer[..]);
-        match memory_size > 0 && memory_size <= 4096 {
-            true -> { session.memory_settings = |files|::load_memory(@buffer[0..memory_size]); },
-            false -> {}
-        };
-        let general_size: u64 = |files|::read(@session.settings_files, |files|::File::General, @mutable buffer[..]);
-        match general_size > 0 && general_size <= 4096 {
-            true -> { session.general_settings = load_general(@buffer[0..general_size]); },
-            false -> {}
-        };
-        let scan_size: u64 = |files|::read(@session.settings_files, |files|::File::Scan, @mutable buffer[..]);
-        transition scan_size > 0 && scan_size <= 4096 {
+    machine load_file(session: @mutable |engine|::EnginePrivilegedState, file: |files|::File, legacy: bool) -> bool
+        crashes? Abort
+        crashes? Trap
+    {
+        transition |files|::open_document(@session.settings_files, file) {
+            |files|::Document::Open { fd, length } -> {
+                transition |storage|::vm_byte_buffer_allocate(length) {
+                    |storage|::VmByteBufferResult::Ok { buffer } -> {
+                        mutable document: |storage|::VirtualMemoryByteBuffer = move buffer;
+                        let loaded: bool = read(session, file, legacy, fd, length, |run|::Run::as_mut_slice(@mutable document.storage));
+                        |storage|::vm_byte_buffer_release(move document);
+                        loaded
+                    },
+                    |storage|::VmByteBufferResult::Failed { .. } -> {
+                        _ = |files|::close_document(fd);
+                        (false)
+                    }
+                }
+            },
+            |files|::Document::Unavailable -> false
+        }
+    }
+
+    machine read(session: @mutable |engine|::EnginePrivilegedState, file: |files|::File, legacy: bool,
+        fd: i32, length: u64, bytes: @mutable [u8]) -> bool {
+        transition length > 0 && length <= bytes.length {
             true -> {
-                session.scan_settings = load_scan(@buffer[0..scan_size]);
-                transition general_size == 0 {
+                let ok: bool = |files|::read_document(fd, @mutable bytes[0..length]);
+                match ok {
+                    true -> apply(session, file, legacy, @bytes[0..length]),
+                    false -> {}
+                };
+                ok
+            },
+            false -> {
+                _ = |files|::close_document(fd);
+                (false)
+            }
+        }
+    }
+
+    machine apply(session: @mutable |engine|::EnginePrivilegedState, file: |files|::File,
+        legacy: bool, input: @[u8]) {
+        transition file {
+            |files|::File::Memory -> { session.memory_settings = |files|::load_memory(input); },
+            |files|::File::General -> { session.general_settings = load_general(input); },
+            |files|::File::Scan -> {
+                session.scan_settings = load_scan(input);
+                transition legacy {
                     true -> {
-                        let legacy: |general|::GeneralSettings = load_general(@buffer[0..scan_size]);
-                        session.settings_files.legacy_general = legacy.debug_engine_request_delay_ms != 0;
-                        session.general_settings = legacy;
+                        let general: |general|::GeneralSettings = load_general(input);
+                        session.settings_files.legacy_general = general.debug_engine_request_delay_ms != 0;
+                        session.general_settings = general;
                     },
                     false -> {}
                 }
-            },
-            false -> {}
+            }
         }
     }
 
@@ -70,6 +110,9 @@ public machine load(session: @mutable |engine|::EnginePrivilegedState)
 // Coalesce a request's setters. Keep the in-memory values on an I/O
 // failure, as the pinned setters do. Read-only commands never write.
 public machine flush(session: @mutable |engine|::EnginePrivilegedState)
+    crashes? Abort
+    crashes? Trap
+    reaches |vm|::OsPageMemory
     reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
 {
     transition session.settings_files.length > 0 {
@@ -103,16 +146,45 @@ public machine flush(session: @mutable |engine|::EnginePrivilegedState)
         false -> {}
     }
 
-    machine publish(session: @|engine|::EnginePrivilegedState, file: |files|::File) -> bool {
-        mutable buffer: [u8; 4096];
-        let size: u64 = match file {
-            |files|::File::General -> |json|::encode_general_settings_json(@session.general_settings, @mutable buffer[..]),
-            |files|::File::Memory -> |json|::encode_memory_settings_json(@session.memory_settings, @mutable buffer[..]),
-            |files|::File::Scan -> |json|::encode_scan_settings_json(@session.scan_settings, @mutable buffer[..])
-        };
-        transition size > 0 && size <= 4096 {
-            true -> |files|::save(@session.settings_files, file, @buffer[0..size]),
-            false -> (false)
+    machine publish(session: @|engine|::EnginePrivilegedState, file: |files|::File) -> bool
+        crashes? Trap
+        crashes? Abort
+    {
+        mutable empty: [u8; 0];
+        mutable measure: |codec|::JsonWriter = |codec|::json_writer_measure(true);
+        encode(session, file, @mutable measure, @mutable empty[..]);
+        let length: u64 = |codec|::json_writer_len(@measure);
+        transition |codec|::json_writer_ok(@measure) && length > 0 {
+            true -> {
+                transition |storage|::vm_byte_buffer_allocate(length) {
+                    |storage|::VmByteBufferResult::Ok { buffer } -> {
+                        mutable document: |storage|::VirtualMemoryByteBuffer = move buffer;
+                        let saved: bool = save(session, file, length, |run|::Run::as_mut_slice(@mutable document.storage));
+                        |storage|::vm_byte_buffer_release(move document);
+                        saved
+                    },
+                    |storage|::VmByteBufferResult::Failed { .. } -> false
+                }
+            },
+            false -> false
+        }
+    }
+
+    machine save(session: @|engine|::EnginePrivilegedState, file: |files|::File, length: u64, out: @mutable [u8]) -> bool {
+        mutable writer: |codec|::JsonWriter = |codec|::json_writer_new(true);
+        encode(session, file, @mutable writer, out);
+        transition |codec|::json_writer_ok(@writer) && |codec|::json_writer_len(@writer) == length && length <= out.length {
+            true -> |files|::save(@session.settings_files, file, @out[0..length]),
+            false -> false
+        }
+    }
+
+    machine encode(session: @|engine|::EnginePrivilegedState, file: |files|::File,
+        writer: @mutable |codec|::JsonWriter, out: @mutable [u8]) {
+        transition file {
+            |files|::File::General -> |json|::write_general_settings_json(@session.general_settings, writer, out),
+            |files|::File::Memory -> |json|::write_memory_settings_json(@session.memory_settings, writer, out),
+            |files|::File::Scan -> |json|::write_scan_settings_json(@session.scan_settings, writer, out)
         }
     }
 }

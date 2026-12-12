@@ -32,8 +32,8 @@ and upstream.json.
   (the native production `CommandDriver` pipeline already runs in
   `squalr-tests`).
 - **CROSS-HOST-NATIVE-TARGETS.** Add the Windows CLI entry leg
-  and portable executable-relative settings storage. Lift the 4096-byte
-  settings document limit. Complete the Windows filesystem binding
+  and portable executable-relative settings storage. Complete the Windows
+  filesystem binding
   (`WindowsFilesystemHost` for `windows_x86_64`/`windows_arm64`),
   complete non-Linux live OS process/memory target providers (`macos_*`,
   `windows_*`), and run native host verification across hosted targets.
