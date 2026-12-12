@@ -175,9 +175,10 @@ outside the port.
 On Windows x86-64, run `omega build squalr/build.omg` and open
 `squalr/build/omega-program.exe`. Drag the dividers to resize the four
 groups. Select **Plugins** in the toolbar or the lower tab strip. Scroll
-with the mouse wheel and click a row to inspect the plugin. Click its
-checkbox to toggle enablement. Use the priority buttons or right-click a
-row to move it one position. **Refresh** reads the list from the engine.
+with the mouse wheel, drag the scrollbar or click its track. Click a row
+to inspect the plugin and its checkbox to toggle enablement. Use the
+priority buttons or right-click a row to move it one position.
+**Refresh** reads the list from the engine.
 **Reset Layout** restores the splits and tabs while preserving the
 engine session.
 Run `omega build --compare-tests squalr/build.omg` to check the layout,

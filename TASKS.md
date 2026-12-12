@@ -44,7 +44,7 @@ and upstream.json.
   modes and resize events on macOS and ARM64 hosts.
 - **GUI.** Implement tool panes beyond Plugins. Connect plugin changes to
   project persistence, process activation and engine events. Add
-  draggable scrollbars, movable and persistent docks, keyboard
+  movable and persistent docks, keyboard
   navigation, Unicode text, DPI scaling and Linux, macOS and Windows ARM64
   presentation.
 - **UPSTREAM-OMEGA-COMPILER-BLOCKERS.** Track and clear remaining upstream
