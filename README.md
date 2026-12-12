@@ -43,6 +43,33 @@ those modes. On Windows pass the path to `omega.exe`. The default application is
 `check --project squalr-engine-api` to isolate library checking without dropping
 the application's dependency edges.
 
+### Linux CLI comparison
+
+Build Rust `squalr-cli` from the exact revision in [upstream.json](upstream.json)
+with its pinned toolchain and lockfile. Set `RUST_CLI` to the absolute path
+of that binary. The native verifier runs 17 checks per CLI with the controlled
+child enabled, including interactive commands, disk project lifecycle,
+loopback HTTP IPC, a scan of the fixture, an update and two follow-up scans.
+It checks specific outcomes and response markers. It does not compare every
+field, log line or command.
+
+```bash
+omega build --target linux_x86_64 squalr-cli/build.omg
+omega build --target linux_x86_64 tools/verify-cli-e2e/build.omg
+work=$(mktemp -d)
+cc -O2 -o "$work/subject" tools/native_probe_subject.c
+root=$PWD
+(
+  cd "$work" || exit 1
+  export HOME="$work" XDG_CONFIG_HOME="$work/.config"
+  "$root/tools/verify-cli-e2e/build/omega-program" \
+    --rust-bin "$RUST_CLI" --omega-bin "$root/squalr-cli/build/omega-program" \
+    --subject-bin "$work/subject" --work-dir "$work" --port 48501
+)
+```
+
+### Linux native-read probe
+
 For the Linux native-read probe, compile `tools/native_probe_subject.c` and run
 the pure-Omega driver in `tools/native-probe/`:
 
