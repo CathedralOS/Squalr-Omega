@@ -1,4 +1,7 @@
 use {omega}/language/core/math/nat.omg;
+use src/structures/structs/symbolic_resolver_definition.omg as resolvers;
+use src/structures/structs/symbolic_resolver_ref.omg as resolver_refs;
+use src/utils/error_message.omg as errors;
 use {omega}/language/core/numeric/numeric_policy.omg;
 use src/registries/symbols/struct_layout_descriptor.omg;
 use src/registries/symbols/symbolic_resolver_descriptor.omg;
@@ -1185,6 +1188,212 @@ public machine project_symbol_catalog_find_struct_layout_descriptor_position(
         transition bytes_equal(stored_layout_identifier, struct_layout_id) {
             true -> (layout_descriptor_index),
             false -> scan_layout_descriptors(this, struct_layout_id, layout_descriptor_index + 1)
+        }
+    }
+}
+
+// A resolver can read fields in the same layout. Keep one vertex per named
+// field, using the last definition of a repeated name like Rust's map.
+// Slots and traversal state use the same indices as the 64-field layout.
+data LocalFieldDependencies {
+    edges: [[bool; 64]; 64];
+    visiting: [bool; 64];
+    visited: [bool; 64];
+    path: [u64; 64];
+    next: [u64; 64];
+}
+
+public machine validate_local_resolver_dependencies(this: @ProjectSymbolCatalog) -> |errors|::ErrorMessage {
+    validate(this, 0)
+
+    machine validate(this: @ProjectSymbolCatalog, index: u64) -> |errors|::ErrorMessage
+        terminates by (index, 128u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < this.struct_layout_descriptor_count && index < 128 {
+            true -> {
+                let error: |errors|::ErrorMessage = validate_local_resolver_dependencies_for_struct_layout(
+                    this, @this.struct_layout_descriptors[index]);
+                transition error.length > 0 {
+                    true -> error,
+                    false -> validate(this, index + 1)
+                }
+            },
+            false -> (|errors|::ErrorMessage { .. })
+        }
+    }
+}
+
+public machine validate_local_resolver_dependencies_for_struct_layout(this: @ProjectSymbolCatalog,
+    descriptor: @|struct_layout_descriptor|::StructLayoutDescriptor) -> |errors|::ErrorMessage {
+    mutable graph: LocalFieldDependencies;
+    let layout: @|defs|::SymbolicStructDefinition = @descriptor.struct_layout_definition;
+    collect_field_dependencies(this, layout, @mutable graph, 0);
+    let id: @[u8] = |struct_layout_descriptor|::struct_layout_descriptor_get_struct_layout_id(descriptor);
+    find_local_dependency_cycle(layout, id, @mutable graph, 0, 0, 0)
+}
+
+machine named_field(layout: @|defs|::SymbolicStructDefinition, name: @[u8], remaining: u64) -> u64
+    terminates by remaining
+{
+    transition {
+        remaining == 0 || remaining > 64 || name.length == 0 -> (64),
+        bytes_equal(|fields|::symbolic_field_definition_get_field_name(@layout.fields[remaining - 1]), name) -> (remaining - 1),
+        _ -> named_field(layout, name, remaining - 1)
+    }
+}
+
+machine collect_field_dependencies(this: @ProjectSymbolCatalog, layout: @|defs|::SymbolicStructDefinition,
+    graph: @mutable LocalFieldDependencies, index: u64)
+    terminates by (index, 64u64) -> |nat|::Nat::BoundedDistance
+{
+    transition index < layout.field_count && index < 64 {
+        true -> {
+            let field: @|fields|::SymbolicFieldDefinition = @layout.fields[index];
+            let name: @[u8] = |fields|::symbolic_field_definition_get_field_name(field);
+            match named_field(layout, name, layout.field_count) == index {
+                true -> connect_field(this, layout, field, @mutable graph.edges[index]),
+                false -> { graph.visited[index] = true; }
+            };
+            collect_field_dependencies(this, layout, graph, index + 1)
+        },
+        false -> {}
+    }
+}
+
+machine connect_field(this: @ProjectSymbolCatalog, layout: @|defs|::SymbolicStructDefinition,
+    entry: @|fields|::SymbolicFieldDefinition, edges: @mutable [bool; 64]) {
+    transition entry {
+        |fields|::SymbolicFieldDefinition::Field { field } -> {
+            connect_resolver(this, layout, edges, |fields|::symbolic_field_count_resolution_get_resolver_id(@field.count_resolution));
+            connect_resolver(this, layout, edges, |fields|::symbolic_field_count_resolution_get_resolver_id(@field.display_count_resolution));
+            connect_resolver(this, layout, edges, |fields|::symbolic_field_offset_resolution_get_resolver_id(@field.offset_resolution));
+            match field.has_active_when_resolver {
+                true -> connect_resolver(this, layout, edges, |resolver_refs|::symbolic_resolver_ref_get_resolver_id(@field.active_when_resolver)),
+                false -> {}
+            };
+        },
+        _ -> {}
+    }
+}
+
+machine connect_resolver(this: @ProjectSymbolCatalog, layout: @|defs|::SymbolicStructDefinition,
+    edges: @mutable [bool; 64], id: @[u8]) {
+    transition id.length > 0 {
+        true -> {
+            let index: u64 = project_symbol_catalog_find_symbolic_resolver_descriptor_position(this, id);
+            transition index < this.symbolic_resolver_descriptor_count && index < 64 {
+                true -> {
+                    let names: |resolvers|::SymbolicResolverLocalFieldList =
+                        |resolvers|::symbolic_resolver_definition_referenced_local_fields(@this.symbolic_resolver_descriptors[index].resolver_definition);
+                    add_edges(layout, edges, @names, 0)
+                },
+                false -> {}
+            }
+        },
+        false -> {}
+    }
+
+    machine add_edges(layout: @|defs|::SymbolicStructDefinition, edges: @mutable [bool; 64],
+        names: @|resolvers|::SymbolicResolverLocalFieldList, index: u64)
+        terminates by (index, 128u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < names.field_name_count && index < 128 {
+            true -> {
+                let name: @[u8] = |resolvers|::symbolic_resolver_local_field_list_get_field_name(names, index);
+                let target: u64 = named_field(layout, name, layout.field_count);
+                match target < 64 {
+                    true -> { edges[target] = true; },
+                    false -> {}
+                };
+                add_edges(layout, edges, names, index + 1)
+            },
+            false -> {}
+        }
+    }
+}
+
+// Iterative depth-first traversal. Each field starts at most one search,
+// examines at most 64 edges and leaves the path once (64 * 66 steps).
+machine find_local_dependency_cycle(layout: @|defs|::SymbolicStructDefinition, id: @[u8],
+    graph: @mutable LocalFieldDependencies, root: u64, depth: u64, steps: u64) -> |errors|::ErrorMessage
+    terminates by (steps, 4225u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        depth == 0 && root >= layout.field_count -> (|errors|::ErrorMessage { .. }),
+        steps >= 4225 || depth > 64 || layout.field_count > 64 -> |errors|::build("Invalid field dependency graph.", "", ""),
+        depth == 0 && root < 64 -> {
+            transition graph.visited[root] {
+                true -> find_local_dependency_cycle(layout, id, graph, root + 1, 0, steps + 1),
+                false -> {
+                    graph.path[0] = root;
+                    graph.visiting[root] = true;
+                    find_local_dependency_cycle(layout, id, graph, root + 1, 1, steps + 1)
+                }
+            }
+        },
+        _ -> {
+            let row: u64 = graph.path[depth - 1];
+            transition row < 64 {
+                true -> {
+                    let next: u64 = graph.next[row];
+                    transition next < layout.field_count && next < 64 {
+                        true -> {
+                            graph.next[row] = next + 1;
+                            transition {
+                                !graph.edges[row][next] || graph.visited[next] ->
+                                    find_local_dependency_cycle(layout, id, graph, root, depth, steps + 1),
+                                graph.visiting[next] -> cycle_error(layout, id, graph, depth, next),
+                                depth < 64 -> {
+                                    graph.path[depth] = next;
+                                    graph.visiting[next] = true;
+                                    find_local_dependency_cycle(layout, id, graph, root, depth + 1, steps + 1)
+                                },
+                                _ -> |errors|::build("Invalid field dependency depth.", "", "")
+                            }
+                        },
+                        false -> {
+                            graph.visiting[row] = false;
+                            graph.visited[row] = true;
+                            find_local_dependency_cycle(layout, id, graph, root, depth - 1, steps + 1)
+                        }
+                    }
+                },
+                false -> |errors|::build("Invalid field dependency index.", "", "")
+            }
+        }
+    }
+}
+
+machine cycle_error(layout: @|defs|::SymbolicStructDefinition, id: @[u8], graph: @LocalFieldDependencies,
+    depth: u64, target: u64) -> |errors|::ErrorMessage {
+    mutable error: |errors|::ErrorMessage = |errors|::build("Struct `", id, "` field layout resolvers contain a dependency cycle: ");
+    write_cycle(@mutable error, layout, graph, depth, target, 0, false);
+    error
+
+    machine write_cycle(error: @mutable |errors|::ErrorMessage, layout: @|defs|::SymbolicStructDefinition,
+        graph: @LocalFieldDependencies, depth: u64, target: u64, index: u64, started: bool)
+        terminates by (index, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < depth && index < 64 {
+            true -> {
+                let slot: u64 = graph.path[index];
+                let include: bool = started || slot == target;
+                match include && slot < 64 {
+                    true -> {
+                        |errors|::push(error, |fields|::symbolic_field_definition_get_field_name(@layout.fields[slot]));
+                        |errors|::push(error, " -> ");
+                    },
+                    false -> {}
+                };
+                write_cycle(error, layout, graph, depth, target, index + 1, include)
+            },
+            false -> {
+                match target < 64 {
+                    true -> |errors|::push(error, |fields|::symbolic_field_definition_get_field_name(@layout.fields[target])),
+                    false -> {}
+                };
+                |errors|::push(error, ".");
+            }
         }
     }
 }

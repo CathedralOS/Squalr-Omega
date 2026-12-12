@@ -100,6 +100,15 @@ The optional modifiers follow the pinned grammar, for example
 The display count is independent of the storage count. The CLI accepts all 64
 fields in its request list. A longer list is refused before the edit runs.
 
+Resolver edits use the project JSON decoder and validate named fields in
+each layout. A cycle prevents saving and syncing. The pinned Rust engine
+has already changed the open catalog when it detects a cycle. The next
+edit observes that state and can repair it. Omega traverses fields in
+declaration order, so a cycle message may start at a different field than
+Rust's hash map iteration. Resolver JSON currently supports Literal,
+LocalField, TypeSize, Binary and Conditional nodes. Invalid JSON still gets
+a generic diagnostic in the port.
+
 Layout upserts sort identifiers stably using ASCII case folding. Renames
 and deletions retarget exact type references in claims, module fields and
 nested layouts. A nested pointer or array keeps its container and uses the
