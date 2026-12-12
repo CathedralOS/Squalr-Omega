@@ -211,7 +211,9 @@ clips text to the available width.
 On Linux, press F1 to browse saved projects. Use Up, Down, Home and End to
 select a project and `r` to reload the list. Press `/` to filter by name as
 you type. Enter or Down keeps the filter. Backspace edits it, Ctrl+U clears
-it and Escape cancels it. Windows and macOS report unavailable storage.
+it and Escape cancels it. Press `n` to create a project or `e` to rename
+the selection. Ctrl+U clears the suggested name, Enter submits and Escape
+cancels. Windows and macOS report unavailable storage.
 
 Press F3 to edit General, Memory and Scan settings. Left and Right or
 `[` and `]` change category. Up, Down, Home and End select a field. Space
