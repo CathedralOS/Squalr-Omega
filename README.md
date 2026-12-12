@@ -162,7 +162,7 @@ workspaces, package-local aliases, dependency diamonds and independent roots.
 | `squalr-engine-session`, `squalr-engine`, `squalr-engine-projects` | Sessions, command execution and project data |
 | `plugins/*` | Existing headless plugin package boundaries; implementation unported |
 | `squalr-cli`, `squalr-tests` | CLI application and headless acceptance application |
-| `squalr-tui` | Terminal workspace navigation, key decoding and focus rendering |
+| `squalr-tui` | Terminal workspaces, resize, navigation and engine-backed Plugins pane |
 | `squalr` | Windows desktop docking, software drawing and session plugin controls |
 
 Preserve the CLI command model, terminal workspaces and graphical workflows of
@@ -194,8 +194,14 @@ terminal settings, enables raw input and restores the original settings on
 exit. Linux and macOS use termios. Windows reads console input records
 and uses virtual terminal output. The shell polls for input and size changes
 every 100 ms. It lays out the workspace panes below a seven-row header and
-clips text to the available width. Engine-backed pane contents remain open.
-Run the layout and navigation checks with
+clips text to the available width.
+
+Press F5 to list the engine's plugins. Use Up, Down, Home and End to select
+a plugin, Space or Enter to change enablement and `r` to refresh. The list
+follows the selected plugin across refreshes. Changes last for the session.
+The other panes currently show their titles and focus state.
+
+Run the layout, plugin and navigation checks with
 `omega build --compare-tests squalr-tui/build.omg` on a supported host.
 
 Tests may supply captured bytes, deterministic allocation/target failures and

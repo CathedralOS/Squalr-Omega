@@ -1,3 +1,11 @@
+use {squalr_engine}/src/squalr_engine.omg as engine;
+use {omega}/language/core/memory/extent.omg;
+use {omega}/language/core/memory/run.omg as storage;
+use {system}/virtual_memory.omg as vm;
+use src/app/command_dispatch_plugins.omg as dispatch;
+use src/views/plugins/pane_state.omg as plugins;
+use src/state/pane.omg;
+use src/state/workspace_page.omg as page;
 use {omega}/language/core/authority/process_authority.omg as process;
 use src/terminal/events.omg;
 use {system}/stderr.omg;
@@ -11,32 +19,36 @@ use src/app/app_shell.omg;
 use src/terminal/input.omg;
 
 public machine posix_main()
-    reaches |process|::StandardInput + |process|::StandardOutput + |process|::StandardError + |trust|::ForeignCodeExecution + |exit|::ProcessExit
+    reaches |process|::StandardInput + |process|::StandardOutput + |process|::StandardError + |trust|::ForeignCodeExecution + |exit|::ProcessExit + |vm|::OsPageMemory
     blocks?
     terminates?
+    crashes? Abort
+    crashes? Trap
 {
     mutable terminal: |posix|::TerminalGuard;
     let acquired: |guard|::Acquisition = |posix|::acquire(@mutable terminal);
     transition acquired {
         |guard|::Acquisition::Ready -> {
-            blocks? run();
-            finish(|posix|::restore(@terminal))
+            let allocated: bool = blocks? run();
+            finish(allocated, |posix|::restore(@terminal))
         },
         _ -> failed(acquired)
     }
 }
 
 public machine windows_main()
-    reaches |process|::StandardInput + |process|::StandardOutput + |process|::StandardError + |trust|::ForeignCodeExecution + |exit|::ProcessExit
+    reaches |process|::StandardInput + |process|::StandardOutput + |process|::StandardError + |trust|::ForeignCodeExecution + |exit|::ProcessExit + |vm|::OsPageMemory
     blocks?
     terminates?
+    crashes? Abort
+    crashes? Trap
 {
     mutable terminal: |windows|::TerminalGuard;
     let acquired: |guard|::Acquisition = |windows|::acquire(@mutable terminal);
     transition acquired {
         |guard|::Acquisition::Ready -> {
-            blocks? run();
-            finish(|windows|::restore(@terminal))
+            let allocated: bool = blocks? run();
+            finish(allocated, |windows|::restore(@terminal))
         },
         _ -> failed(acquired)
     }
@@ -52,50 +64,129 @@ machine failed(reason: |guard|::Acquisition)
     |exit|::ProcessExit::exit_process(1);
 }
 
-machine finish(restored: bool)
+machine finish(allocated: bool, restored: bool)
     reaches |process|::StandardError + |exit|::ProcessExit
 {
-    transition restored {
-        true -> {},
-        false -> {
+    transition {
+        allocated && restored -> {},
+        restored -> {
+            |stderr|::ErrorConsole::write_line("Error: Failed to allocate terminal session.");
+            |exit|::ProcessExit::exit_process(1);
+        },
+        _ -> {
             |stderr|::ErrorConsole::write_line("Error: Failed to restore terminal mode.");
             |exit|::ProcessExit::exit_process(1);
         }
     }
 }
 
-machine run()
+public domain<T> T::PagePlacement;
+
+data Session {
+    engine: |engine|::SqualrEngine;
+    plugins: |plugins|::PluginsPaneState;
+}
+
+machine run() -> bool
+    reaches |process|::StandardInput + |process|::StandardOutput + |trust|::ForeignCodeExecution + |vm|::OsPageMemory
+    blocks?
+    terminates?
+    crashes? Abort
+    crashes? Trap
+{
+    let byte_count: u64 = |vm|::page_round_up_4k(size_of::<Session>());
+    transition |vm|::VirtualMemoryHost::try_allocate(byte_count) {
+        |vm|::VirtualMemoryResult::Ok { extent } -> blocks? with_storage(move extent),
+        |vm|::VirtualMemoryResult::Failed { .. } -> false
+    }
+
+    machine with_storage(memory: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant) -> bool
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        mutable region: |storage|::Run<Session in PagePlacement, Session> in |storage|::Run::Live<Session in PagePlacement, Session> =
+            |storage|::Run::initialize_zeroed::<Session in PagePlacement, Session>(move memory);
+        let ready: bool = blocks? with_session(@mutable region);
+        let retired: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant =
+            |storage|::Run::retire_plain::<Session in PagePlacement, Session>(move region);
+        |vm|::VirtualMemoryHost::deallocate(move retired);
+        ready
+    }
+
+    machine with_session(region: @mutable |storage|::Run<Session in PagePlacement, Session> in |storage|::Run::Live<Session in PagePlacement, Session>) -> bool
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        let slots: @mutable [Session] = |storage|::Run::as_mut_slice(region);
+        transition slots.length == 1 {
+            true -> { blocks? invoke(slots); true },
+            false -> (false)
+        }
+    }
+
+    // Like the CLI, form the session reference inside the checked single-slot
+    // view. The run keeps ownership of the pages until the loop returns.
+    machine invoke(slots: @mutable [Session])
+        requires slots.length == 1
+        blocks?
+        terminates?
+    {
+        blocks? start(@mutable slots[0]);
+    }
+}
+
+machine start(session: @mutable Session)
     reaches |process|::StandardInput + |process|::StandardOutput + |trust|::ForeignCodeExecution
     blocks?
     terminates?
 {
+    |engine|::squalr_engine_init_standalone(@mutable session.engine);
     mutable shell: |app_shell|::AppShell = |app_shell|::initial();
     mutable decoder: |input|::KeyDecoder;
     |render|::enter();
-    blocks? read(@mutable shell, @mutable decoder, |events|::Size { .. }, true);
+    blocks? read(session, @mutable shell, @mutable decoder, |events|::Size { .. }, true);
     |render|::leave();
 
-    machine read(shell: @mutable |app_shell|::AppShell, decoder: @mutable |input|::KeyDecoder,
+    machine read(session: @mutable Session, shell: @mutable |app_shell|::AppShell, decoder: @mutable |input|::KeyDecoder,
         previous: |events|::Size, changed: bool)
         blocks?
         terminates?
     {
         let current: |events|::Size = |events|::EventSource::size();
         match changed || current.width != previous.width || current.height != previous.height {
-            true -> |render|::draw(shell, current),
+            true -> |render|::draw(shell, current, @session.engine, @session.plugins),
             false -> {}
         };
         let event: |events|::Event = blocks? |events|::EventSource::poll(decoder);
         transition event {
             |events|::Event::End -> {},
-            |events|::Event::Wake -> blocks? read(shell, decoder, current, false),
+            |events|::Event::Wake -> blocks? read(session, shell, decoder, current, false),
             |events|::Event::Press { key } -> {
-                let handled: bool = |app_shell|::handle_global_key_event(shell, key);
+                let handled: bool = handle(session, shell, key);
                 transition shell.should_exit {
                     true -> {},
-                    false -> blocks? read(shell, decoder, current, handled)
+                    false -> blocks? read(session, shell, decoder, current, handled)
                 }
             }
+        }
+    }
+
+    machine handle(session: @mutable Session, shell: @mutable |app_shell|::AppShell, key: |input|::Key) -> bool {
+        let global: bool = |app_shell|::handle_global_key_event(shell, key);
+        transition {
+            global && (shell.layout.active_workspace_page in |page|::TuiWorkspacePage::PluginsWorkspace)
+                && (key in |input|::Key::Function) -> {
+                    |dispatch|::refresh(@mutable session.engine, @mutable session.plugins);
+                    true
+                },
+            global -> (true),
+            shell.layout.focused_pane in |pane|::TuiPane::Plugins ->
+                |dispatch|::handle_key(@mutable session.engine, @mutable session.plugins, key),
+            _ -> (false)
         }
     }
 }
