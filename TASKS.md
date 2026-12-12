@@ -17,6 +17,8 @@ and upstream.json.
   file and project item limits. Support opening the export folder on request
   and verify export paths on non-Linux hosts. Remove the
   32-level deletion limit and switch to the portable filesystem walker.
+  Normalize manifest paths and subset ordering across project item commands.
+  Replace the Linux file metadata layout used for project item snapshots.
 - **UNBOUNDED-SNAPSHOT-MULTI-REGION-STORAGE.** Wire
   `LiveProcessRegionScanner` (`StripPool` 8-worker 256-bit SIMD +
   `VirtualMemoryByteBuffer` `OsPageMemory` pages) directly into
