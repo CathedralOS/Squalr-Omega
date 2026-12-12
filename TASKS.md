@@ -7,10 +7,10 @@ and upstream.json.
   `linux_x86_64` CLI with pinned Rust revision
   `568aa7589b68b2fd4621cc66c6dde23fa14c7f50`. Extend the comparisons in
   `tools/verify-cli-e2e` to custom value parsers,
-  project items, layout and resolver changes, and symbol deletion by key.
+  project items, layout changes and resolvers.
 - **PROJECT-SYMBOLS.** Lift the module, layout and field limits. Finish
-  module field and range deletion, name deduplication, resolver dependency
-  validation and layout reference updates when renaming a type. Complete
+  name deduplication, resolver dependency validation and layout reference
+  updates when renaming a type. Complete
   field parsing for count and display resolvers, active conditions and
   display formats.
 - **CLI-INPUT-PARITY.** Match Rust error streams and system-specific causes

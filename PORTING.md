@@ -94,6 +94,12 @@ Any overlap with another known field rejects the edit. The pinned engine
 can grow a module in memory before rejecting an overlap. A rejected edit
 does not itself write the project file.
 
+Deletion matches trimmed, case-sensitive locator keys and removes all matching
+claims. As in Rust, the CLI exposes keys and module names. Engine requests
+can also shift byte ranges left or clear them to unassigned space. Shifts
+run first, from high offsets to low. A range selects fields and claims by
+their start offset, and counts once even if it covers an empty gap.
+
 The catalog still holds 64 modules, 128 layouts and 64 fields per layout.
 A root edit that would exceed those limits fails before publishing a
 partial definition. Rust uses growable vectors. Sizing caches results by
