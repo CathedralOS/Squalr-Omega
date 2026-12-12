@@ -1,7 +1,7 @@
 # Port execution
 
-The complete CLI/headless Rust behavior is the target; this list tracks
-remaining unfinished work only. See PORTING.md and upstream.json.
+The target covers the pinned CLI, headless engine, TUI and GUI. See PORTING.md
+and upstream.json.
 
 - **NATIVE-CLI-AND-DIFFERENTIAL-VERIFICATION.** Finish building and executing
   the native `linux_x86_64` `squalr-cli` binary and verify it differentially
@@ -30,8 +30,15 @@ remaining unfinished work only. See PORTING.md and upstream.json.
   (`WindowsFilesystemHost` binding for `windows_x86_64`/`windows_arm64`),
   complete non-Linux live OS process/memory target providers (`macos_*`,
   `windows_*`), and run native host verification across hosted targets.
+- **TUI.** Acquire and restore terminal modes, process resize and tick events,
+  implement pane-specific commands and rendering, and connect the workspace
+  shell to engine sessions. Verify on interactive terminals.
+- **GUI.** Port the pinned `squalr` application with a software-rendered
+  window, reusable widgets and layout, engine sessions and all tool views.
 - **UPSTREAM-OMEGA-COMPILER-BLOCKERS.** Track and clear remaining upstream
   `CathedralOS/Omega` issues affecting standalone package checks and execution:
+  - Native CLI lowering exceeds 40 GiB with two workers. Reduce the cost of
+    by-value stack arguments and retest the full Linux executable.
   - Stage 05 (`05_prepared-typed-trees-to-lowered-program`) `ForeignIdentity`
     ICE on standalone `squalr-engine-projects/build.omg` and
     `squalr-engine-api/build.omg` (`squalr-engine` and `squalr-cli` check clean).

@@ -2,7 +2,7 @@
 
 ## Parity means
 
-The target is Squalr's existing headless application, not a redesigned scanner.
+Port Squalr's CLI and headless engine first, then its terminal and graphical frontends.
 Preserve command/request/response behavior, scan comparisons and numeric edge
 cases, address/stride geometry, snapshots, repeated scans, result ordering,
 pagination, cancellations and partial target-read failures. Preserve performance
@@ -15,11 +15,10 @@ contract, serially flatten output or delete a supported mode. Unavailable librar
 or compiler facilities are named blockers, not successful placeholder methods.
 
 The workspace includes the internal dependency closure of the CLI, including
-its existing built-in plugin aggregator. Only build declarations are initially
-present for most of that graph. Third-party Rust dependencies are not silently
-implemented, vendored as foreign runtime code or replaced with empty services.
-Their functionality must be routed to ordinary Omega packages or explicitly
-ported when the consuming behavior is reached.
+its built-in plugin aggregator. Keep the TUI and GUI as separate consumers of
+the shared engine. Route third-party functionality through ordinary Omega
+packages and implement each replacement alongside a real consumer. Use
+software rendering for graphical views.
 
 ## Executable progression
 
@@ -32,9 +31,9 @@ ported when the consuming behavior is reached.
    exercise short/failed reads and disappearing pages without inventing valid bytes.
 5. Restore SIMD and parallel paths, cancellation and deterministic publication;
    compare exact results and measure allocation volume and throughput.
-
-This orders work; it does not reduce the eventual parity target. A supported
-scalar path is a useful milestone, not permission to abandon optimized paths.
+6. Exercise the terminal and graphical frontends against the same sessions.
+   Compare focus, key handling, command dispatch, updates and rendered output
+   with the pinned source. Verify interactive input as well as piped fixtures.
 
 ## Evidence and compiler pressure
 
