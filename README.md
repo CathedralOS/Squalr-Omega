@@ -67,7 +67,7 @@ fails the check. The current project file limit is 131072 bytes.
 
 Build Rust `squalr-cli` from the exact revision in [upstream.json](upstream.json)
 with its pinned toolchain and lockfile. Set `RUST_CLI` to the absolute path
-of that binary. The native verifier runs 80 checks per CLI with the controlled
+of that binary. The native verifier runs 83 checks per CLI with the controlled
 child enabled. These cover long argument lists, invalid HTTP bind addresses,
 shell quoting, command aliases, subcommand and option suggestions, missing
 and repeated arguments, grouped and attached options, decimal and hexadecimal
@@ -77,7 +77,8 @@ references, pointer options, access and patch kinds, nested help,
 missing subcommands, prompt summaries, input split
 across pages, Unicode trimming, invalid UTF-8, settings restarts with both
 small and multi-page documents, disk project lifecycle, address item
-creation, unresolved and resolved symbolic links across restarts,
+creation, renaming, moves and property persistence after reopening,
+unresolved and resolved symbolic links across restarts,
 symbol edits, nested layout sizes,
 layout renames and deletions, union and module ordering, field sizing and
 overlaps, field resolver syntax, resolver cycles and recovery, 128-bit
