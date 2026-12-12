@@ -86,6 +86,14 @@ Overlapping struct fields keep their original definitions. Equal-offset
 union fields sort by name. Renames update the root namespace and append the
 renamed layout before the stable ASCII case-insensitive sort.
 
+Module field creation and updates resolve sizes against the project's layout
+catalog. A single pointer needs only its width. A pointer array requires a
+known element type and uses the pointer width times its fixed count, or one
+slot for a dynamic array. A field can replace another at the same offset.
+Any overlap with another known field rejects the edit. The pinned engine
+can grow a module in memory before rejecting an overlap. A rejected edit
+does not itself write the project file.
+
 The catalog still holds 64 modules, 128 layouts and 64 fields per layout.
 A root edit that would exceed those limits fails before publishing a
 partial definition. Rust uses growable vectors. Sizing caches results by
