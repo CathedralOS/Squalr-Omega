@@ -71,6 +71,14 @@ decodes the failing word for the diagnostic. A stored anonymous value still
 has room for 4096 bytes of text. Some command-specific token buffers are
 smaller.
 
+Scan constraints distinguish bare relative operators (`==`, `!=`, `+`, `-`)
+from comparisons with a typed operand. For example, `==42;dec;` compares
+against decimal 42 and `==42` is invalid. The shared parser trims the whole
+constraint and the operand separately. It retains byte offsets during
+option validation and builds the stored operand only for the request.
+The CLI prints the underlying format or container error before the option
+error. Repeated result references are individual unsigned decimal values.
+
 The current project list owns each validated `project.json` and its resolved
 file path. Use `project_list_response_get_entry` and
 `project_list_entry_decode_into` to materialize a selected `ProjectInfo`
