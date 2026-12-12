@@ -29,6 +29,13 @@ expanded catalogs that made every unprivileged command reserve nearly a
 gigabyte per response. The existing limits of 32 entries, 512 path bytes
 and 131072 JSON bytes per file still apply. Rust uses a growable vector.
 
+Project open, rename and item reload stage the directory tree in a shared
+session workspace. The directory walk borrows it and closes outstanding
+directories on failure. Only the live item prefix is copied into the open
+project. The walk can currently hold 64 pending directories and a project
+can hold 256 items including its root. Exceeding either limit fails the load.
+Rust uses a recursive walk and a growable map.
+
 ## Executable progression
 
 1. Preserve primitive region/filter geometry and cross-package headless tests.
