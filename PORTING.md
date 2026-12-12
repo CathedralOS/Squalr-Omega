@@ -94,6 +94,15 @@ Any overlap with another known field rejects the edit. The pinned engine
 can grow a module in memory before rejecting an overlap. A rejected edit
 does not itself write the project file.
 
+Layout upserts sort identifiers stably using ASCII case folding. Renames
+and deletions retarget exact type references in claims, module fields and
+nested layouts. A nested pointer or array keeps its container and uses the
+replacement element type. A claim with the literal type `Seed*` is unchanged
+when `Seed` moves. The pinned Rust field constructor resets the optional
+display format on a retargeted field. The port follows that behavior.
+Nested `DataTypeRef` identifiers still hold 32 bytes, so the port rejects
+an oversized replacement before changing any matching nested field.
+
 Display names are case-sensitive. Absolute addresses have a shared name
 scope. Each module has its own scope for both fields and claims. A duplicate
 takes the first free decimal suffix starting at `_0`. Creation reserves the
