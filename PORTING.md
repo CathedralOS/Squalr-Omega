@@ -39,6 +39,14 @@ persistence, event-driven invalidation and plugin activation are pending.
 The renderer replaces non-ASCII and control bytes in displayed text with
 question marks. This keeps engine text separate from terminal controls.
 
+The Linux Project Explorer refreshes the same validated project list as
+the CLI at startup and on request. The engine writes the response directly
+into the page-backed session. The pane filters indices into the 32-entry
+snapshot and preserves selection by directory across refreshes. Search
+uses ASCII case folding and a separate growable buffer so switching panes
+keeps an unfinished settings edit. Windows and macOS lack the directory
+reader needed by the project store.
+
 The TUI reads all three settings categories at standalone startup. F3 uses
 the CLI's typed list and set executors synchronously. Edits send the full
 selected category. A pending numeric edit grows in page-backed storage.

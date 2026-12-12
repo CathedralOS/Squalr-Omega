@@ -1,3 +1,4 @@
+use src/app/command_dispatch_project.omg as projects;
 use src/terminal/edit_buffer.omg as buffer;
 use src/app/command_dispatch_settings.omg as settings;
 use src/views/settings/pane_state.omg as editor;
@@ -89,6 +90,7 @@ public domain<T> T::PagePlacement;
 data Session {
     engine: |engine|::SqualrEngine;
     plugins: |plugins|::PluginsPaneState;
+    projects: |projects|::ProjectExplorer;
     settings: |editor|::SettingsPaneState;
 }
 
@@ -156,6 +158,7 @@ machine start(session: @mutable Session) -> bool
     |settings|::SettingsHost::initialize(@mutable session.engine);
     session.settings = |editor|::initial();
     |settings|::refresh(@mutable session.engine, @mutable session.settings, false);
+    |projects|::refresh_project_list(@mutable session.engine, @mutable session.projects, "", false);
     mutable shell: |app_shell|::AppShell = |app_shell|::initial();
     mutable decoder: |input|::KeyDecoder;
     |render|::enter();
@@ -173,24 +176,53 @@ machine start(session: @mutable Session) -> bool
         crashes? Abort
         crashes? Trap
     {
-        mutable active: |buffer|::EditBuffer = move allocated;
-        let full: bool = blocks? read(session, shell, decoder, |storage|::Run::as_mut_slice(@mutable active.bytes), |events|::Size { .. }, true);
-        let length: u64 = session.settings.edit_length;
-        transition {
-            !full -> { |buffer|::close(move active); true },
-            length > 0 && length <= 9223372036854775807u64 -> {
+        transition |vm|::VirtualMemoryHost::try_allocate(4096) {
+            |vm|::VirtualMemoryResult::Ok { extent } ->
+                blocks? with_inputs(session, shell, decoder, move allocated, |buffer|::open(move extent)),
+            |vm|::VirtualMemoryResult::Failed { .. } -> { |buffer|::close(move allocated); false }
+        }
+    }
+
+    // Keep both inputs alive across workspace changes. Only the editor
+    // that filled its buffer requests a larger allocation.
+    machine with_inputs(session: @mutable Session, shell: @mutable |app_shell|::AppShell, decoder: @mutable |input|::KeyDecoder,
+        settings_buffer: |buffer|::EditBuffer, search_buffer: |buffer|::EditBuffer) -> bool
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        mutable edit: |buffer|::EditBuffer = move settings_buffer;
+        mutable search: |buffer|::EditBuffer = move search_buffer;
+        let full: bool = blocks? read(session, shell, decoder, @mutable edit, @mutable search, |events|::Size { .. }, true);
+        let settings_full: bool = session.settings.edit_length == |storage|::Run::as_slice(@edit.bytes).length;
+        let length: u64 = match settings_full { true -> session.settings.edit_length, false -> session.projects.pane.search_len };
+        transition full && length > 0 && length <= 9223372036854775807u64 {
+            true -> {
                 transition |vm|::VirtualMemoryHost::try_allocate(length * 2) {
-                    |vm|::VirtualMemoryResult::Ok { extent } ->
-                        blocks? with_buffer(session, shell, decoder, |buffer|::grow(move active, move extent)),
-                    |vm|::VirtualMemoryResult::Failed { .. } -> { |buffer|::close(move active); false }
+                    |vm|::VirtualMemoryResult::Ok { extent } -> {
+                        transition settings_full {
+                            true -> blocks? with_inputs(session, shell, decoder, |buffer|::grow(move edit, move extent), move search),
+                            false -> blocks? with_inputs(session, shell, decoder, move edit, |buffer|::grow(move search, move extent))
+                        }
+                    },
+                    |vm|::VirtualMemoryResult::Failed { .. } -> {
+                        |buffer|::close(move edit);
+                        |buffer|::close(move search);
+                        false
+                    }
                 }
             },
-            _ -> { |buffer|::close(move active); false }
+            false -> {
+                |buffer|::close(move edit);
+                |buffer|::close(move search);
+                (!full)
+            }
         }
     }
 
     machine read(session: @mutable Session, shell: @mutable |app_shell|::AppShell, decoder: @mutable |input|::KeyDecoder,
-        edit: @mutable [u8], previous: |events|::Size, changed: bool) -> bool
+        edit: @mutable |buffer|::EditBuffer, search: @mutable |buffer|::EditBuffer, previous: |events|::Size, changed: bool) -> bool
         blocks?
         terminates?
         crashes? Abort
@@ -198,25 +230,27 @@ machine start(session: @mutable Session) -> bool
     {
         let current: |events|::Size = |events|::EventSource::size();
         match changed || current.width != previous.width || current.height != previous.height {
-            true -> |render|::draw(shell, current, @session.engine, @session.plugins, @session.settings, edit),
+            true -> |render|::draw(shell, current, @session.engine, @session.plugins, @session.settings,
+                |storage|::Run::as_slice(@edit.bytes), @session.projects, |storage|::Run::as_slice(@search.bytes)),
             false -> {}
         };
         let event: |events|::Event = blocks? |events|::EventSource::poll(decoder);
         transition event {
             |events|::Event::End -> false,
-            |events|::Event::Wake -> blocks? read(session, shell, decoder, edit, current, false),
+            |events|::Event::Wake -> blocks? read(session, shell, decoder, edit, search, current, false),
             |events|::Event::Press { key } -> {
-                let handled: bool = handle(session, shell, edit, key);
+                let handled: bool = handle(session, shell, edit, search, key);
                 transition {
                     shell.should_exit -> false,
-                    session.settings.edit_length == edit.length -> true,
-                    _ -> blocks? read(session, shell, decoder, edit, current, handled)
+                    session.settings.edit_length == |storage|::Run::as_slice(@edit.bytes).length
+                        || session.projects.pane.search_len == |storage|::Run::as_slice(@search.bytes).length -> true,
+                    _ -> blocks? read(session, shell, decoder, edit, search, current, handled)
                 }
             }
         }
     }
 
-    machine handle(session: @mutable Session, shell: @mutable |app_shell|::AppShell, edit: @mutable [u8], key: |input|::Key) -> bool
+    machine handle(session: @mutable Session, shell: @mutable |app_shell|::AppShell, edit: @mutable |buffer|::EditBuffer, search: @mutable |buffer|::EditBuffer, key: |input|::Key) -> bool
         crashes? Abort
         crashes? Trap
     {
@@ -228,8 +262,10 @@ machine start(session: @mutable Session) -> bool
                     true
                 },
             global -> (true),
+            shell.layout.focused_pane in |pane|::TuiPane::ProjectExplorer ->
+                |projects|::handle_key(@mutable session.engine, @mutable session.projects, |storage|::Run::as_mut_slice(@mutable search.bytes), key),
             shell.layout.focused_pane in |pane|::TuiPane::Settings ->
-                |settings|::handle_key(@mutable session.engine, @mutable session.settings, edit, key),
+                |settings|::handle_key(@mutable session.engine, @mutable session.settings, |storage|::Run::as_mut_slice(@mutable edit.bytes), key),
             shell.layout.focused_pane in |pane|::TuiPane::Plugins ->
                 |dispatch|::handle_key(@mutable session.engine, @mutable session.plugins, key),
             _ -> (false)
