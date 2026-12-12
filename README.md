@@ -9,14 +9,12 @@ source for snapshots, scalar scanning, result encoding, command execution and
 target access. The CLI entry and its read/dispatch/print loop are also present.
 Source presence does not establish native acceptance or complete Rust parity.
 
-The current published `squalr-tests` entry runs 12 geometry checks followed by
-seeded snapshot/tombstone layout checks. Existing supplied-byte scan, exact-result
-and repeated-scan checks are still outside its normal success path. The historical
-12-check geometry application passed natively on macOS ARM64 with an older entry
-and compiler; that evidence does not cover the current full application. Current
-`Main::main` and its filesystem/time provider route target Linux x86_64. Full
-application and CLI native acceptance remain unverified. See [TASKS.md](TASKS.md)
-and [PORTING.md](PORTING.md) for the remaining work and acceptance contract.
+The Linux x86-64 `squalr-tests` entry exercises parallel strip scans, settings,
+virtual-memory storage, project metadata and symbol catalog round trips,
+the command driver, snapshot paging and geometry. The final success line is
+`Squalr geometry: PASS`. The full CLI still needs native acceptance.
+See [TASKS.md](TASKS.md) and [PORTING.md](PORTING.md) for the remaining
+work and acceptance contract.
 
 ## Build and test
 

@@ -20,6 +20,15 @@ the shared engine. Route third-party functionality through ordinary Omega
 packages and implement each replacement alongside a real consumer. Use
 software rendering for graphical views.
 
+The current project list owns each validated `project.json` and its resolved
+file path. Use `project_list_response_get_entry` and
+`project_list_entry_decode_into` to materialize a selected `ProjectInfo`
+in caller-owned storage. Listing reuses a single session decode workspace
+and keeps the open project separate. This replaces the inline array of
+expanded catalogs that made every unprivileged command reserve nearly a
+gigabyte per response. The existing limits of 32 entries, 512 path bytes
+and 131072 JSON bytes per file still apply. Rust uses a growable vector.
+
 ## Executable progression
 
 1. Preserve primitive region/filter geometry and cross-package headless tests.
