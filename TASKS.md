@@ -4,14 +4,11 @@ The target covers the pinned CLI, headless engine, TUI and GUI. See PORTING.md
 and upstream.json.
 
 - **NATIVE-CLI-AND-DIFFERENTIAL-VERIFICATION.** Finish comparing the native
-  `linux_x86_64` `squalr-cli` binary
-  against pinned upstream Rust `squalr-cli`
-  (`568aa7589b68b2fd4621cc66c6dde23fa14c7f50`): one-shot commands (including help,
-  version, settings formatting and parser diagnostics), interactive
-  REPL, live TCP `--http-ipc` (`/health`, `/events`, `/command`, `404`), disk
-  project lifecycle (`project create`/`open`/`save`/`export`/`close`/`delete`,
-  `project-items`, `project-symbols`), and live child-process `/proc/<pid>/maps`
-  and `/proc/<pid>/mem` read/write/query/scan.
+  `linux_x86_64` CLI with pinned Rust revision
+  `568aa7589b68b2fd4621cc66c6dde23fa14c7f50`. Resolve the three controlled
+  child failures in `tools/verify-cli-e2e` (REPL scan, HTTP scan and HTTP
+  write/rescan). Extend comparisons to parser diagnostics, subcommand help,
+  project export, project items, symbols and non-default persisted settings.
 - **CLI-INPUT-PARITY.** Replace the 512-byte interactive framer with a growing
   line buffer. Verify a command across a page boundary, EOF without a newline
   and input errors. Cover long argv lists and HTTP hostnames in the executable,
