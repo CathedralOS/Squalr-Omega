@@ -173,16 +173,20 @@ outside the port.
 
 On Windows x86-64, run `omega build squalr/build.omg` and open
 `squalr/build/omega-program.exe`. Drag the dividers to resize the four
-groups. Select **Plugins** in the toolbar or the lower tab strip and click
-a row to change its enabled flag in the session registry. **Reset Layout**
-restores the desktop splits and selected tabs while keeping those flags.
-Run `omega build --compare-tests squalr/build.omg` to check both paths.
+groups. Select **Plugins** in the toolbar or the lower tab strip. Scroll
+with the mouse wheel and click a row to inspect the plugin. Click its
+checkbox to toggle enablement. Use the priority buttons or right-click a
+row to move it one position. **Refresh** reads the list from the engine.
+**Reset Layout** restores the splits and tabs while preserving the
+engine session.
+Run `omega build --compare-tests squalr/build.omg` to check the layout,
+scrolling and control hit areas.
 
 The window presents a 32-bit software bitmap with Win32 GDI. Long scanner
 tabs wrap to keep the symbol editors visible. Labels use the Windows ANSI
 text API for the current ASCII titles and built-in metadata. Other panes
 show their unported status. Plugin settings last for the current run.
-Plugin activation, persistence and the full command session remain open.
+Plugin activation and project persistence remain open.
 
 ### Terminal navigation
 

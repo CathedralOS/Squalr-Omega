@@ -43,10 +43,11 @@ and upstream.json.
   Connect plugin changes to project persistence and process activation.
   Support Unicode input and display widths. Verify interactive terminal
   modes and resize events on macOS and ARM64 hosts.
-- **GUI.** Connect the desktop to the command session, implement tool panes
-  beyond Plugins and support plugin details, ordering and activation. Add
-  movable and persistent docks, keyboard navigation, scrolling, Unicode
-  text, DPI scaling and Linux, macOS and Windows ARM64 presentation.
+- **GUI.** Implement tool panes beyond Plugins. Connect plugin changes to
+  project persistence, process activation and engine events. Add
+  draggable scrollbars, movable and persistent docks, keyboard
+  navigation, Unicode text, DPI scaling and Linux, macOS and Windows ARM64
+  presentation.
 - **UPSTREAM-OMEGA-COMPILER-BLOCKERS.** Track and clear remaining upstream
   `CathedralOS/Omega` issues affecting standalone package checks and execution:
   - Stage 05 (`05_prepared-typed-trees-to-lowered-program`) `ForeignIdentity`
