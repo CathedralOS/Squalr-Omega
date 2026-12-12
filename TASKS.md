@@ -7,11 +7,10 @@ and upstream.json.
   `linux_x86_64` CLI with pinned Rust revision
   `568aa7589b68b2fd4621cc66c6dde23fa14c7f50`. Extend the comparisons in
   `tools/verify-cli-e2e` to custom value parsers,
-  project items, layout changes and resolvers.
+  project items and resolvers.
 - **PROJECT-SYMBOLS.** Lift the module, layout and field limits. Finish
   resolver dependency validation. Lift the 32-byte nested type identifier
-  limit. Complete field parsing for count and display resolvers, active conditions and
-  display formats.
+  limit.
 - **CLI-INPUT-PARITY.** Match Rust error streams and system-specific causes
   on stdin, HTTP resolution and bind failures. Lift remaining command-specific
   token limits and verify each
