@@ -7,6 +7,8 @@ use {squalr_engine_api}/src/structures/scanning/plans/element_scan/snapshot_filt
 use {squalr_engine_api}/src/structures/scanning/plans/plan_types/planned_scan_type.omg;
 use {squalr_engine_api}/src/structures/scanning/plans/plan_types/planned_scan_type_vector.omg;
 use {squalr_engine_api}/src/structures/scanning/plans/plan_types/planned_scan_vectorization_size.omg;
+use {squalr_engine_api}/src/structures/memory/memory_alignment.omg;
+use src/scanners/scalar/scanner_scalar_iterative.omg;
 use src/scanners/structures/snapshot_region_filter_run_length_encoder.omg;
 use src/scanners/vector/scanner_vector_aligned.omg;
 
@@ -300,7 +302,8 @@ public machine drain_vector_bytes_into(
 }
 
 // Merges a partition-owned filter collection into `dst` in address order, coalescing
-// contiguous match runs that straddle a strip boundary (`prev.end == next.base`).
+// consecutive candidate runs. Overlapping values share the trailing
+// width-minus-stride bytes of coverage at a strip boundary.
 public machine merge_strip_collection_into(
     dst: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
     src: @|snapshot_region_filter_collection|::SnapshotRegionFilterCollection
@@ -367,8 +370,12 @@ public machine merge_strip_collection_into(
         );
         let last_filter_end_address: u64 = |snapshot_region_filter|::snapshot_region_filter_get_end_address(@last_filter);
         let incoming_filter_base_address: u64 = |snapshot_region_filter|::snapshot_region_filter_get_base_address(incoming_filter);
-        transition last_filter_end_address == incoming_filter_base_address {
-            true -> coalesce(destination_filters, last_filter_index, @last_filter, incoming_filter),
+        let width: u64 = |snapshot_region_filter_collection|::snapshot_region_filter_collection_get_result_value_size_in_bytes(destination_filters);
+        let alignment: |memory_alignment|::MemoryAlignment = |snapshot_region_filter_collection|::snapshot_region_filter_collection_get_memory_alignment(destination_filters);
+        let stride: u64 = |memory_alignment|::memory_alignment_get_size_in_bytes(@alignment);
+        let padding: u64 = ((width as u64 + |numeric_policy|::Saturating) - (stride as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
+        transition last_filter_end_address >= padding && last_filter_end_address - padding == incoming_filter_base_address {
+            true -> coalesce(destination_filters, last_filter_index, @last_filter, incoming_filter, padding),
             false -> |snapshot_region_filter_collection|::snapshot_region_filter_collection_push_filter(destination_filters, incoming_filter)
         }
     }
@@ -377,10 +384,12 @@ public machine merge_strip_collection_into(
         destination_filters: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
         last_filter_index: u64,
         last_filter: @|snapshot_region_filter|::SnapshotRegionFilter,
-        incoming_filter: @|snapshot_region_filter|::SnapshotRegionFilter
+        incoming_filter: @|snapshot_region_filter|::SnapshotRegionFilter,
+        padding: u64
     ) -> bool {
+        let prior_size: u64 = |snapshot_region_filter|::snapshot_region_filter_get_region_size(last_filter);
         let combined_region_size: u64 = sat_add_u64(
-            |snapshot_region_filter|::snapshot_region_filter_get_region_size(last_filter),
+            ((prior_size as u64 + |numeric_policy|::Saturating) - (padding as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating,
             |snapshot_region_filter|::snapshot_region_filter_get_region_size(incoming_filter)
         );
         let combined_filter: |snapshot_region_filter|::SnapshotRegionFilter = |snapshot_region_filter|::snapshot_region_filter_new(
@@ -392,8 +401,8 @@ public machine merge_strip_collection_into(
     }
 }
 
-// Runs a hardware-SIMD vector scan directly over raw byte slices (`current_bytes`,
-// `previous_bytes`) for a single filter span.
+// Dispatch the raw span using its plan. The live coordinator also uses
+// this for non-vectorizable strides and the short tail of a SIMD scan.
 public machine scan_raw_bytes_single(
     snapshot_region_filter: @|snapshot_region_filter|::SnapshotRegionFilter,
     current_bytes: @[u8],
@@ -412,7 +421,53 @@ public machine scan_raw_bytes_single(
     transition planned {
         |planned_scan_type|::PlannedScanType::Vector { scan_type, vectorization_size } ->
             run_vec(scan_type, vectorization_size, snapshot_region_filter, current_bytes, previous_bytes, plan, collected),
+        |planned_scan_type|::PlannedScanType::Scalar { .. } ->
+            run_scalar(snapshot_region_filter, current_bytes, previous_bytes, plan, collected),
         _ -> (collected)
+    }
+
+    machine run_scalar(
+        filter: @|snapshot_region_filter|::SnapshotRegionFilter,
+        current: @[u8],
+        previous: @[u8],
+        plan: @|snapshot_filter_element_scan_plan|::SnapshotFilterElementScanPlan,
+        collected: |snapshot_region_filter_collection|::SnapshotRegionFilterCollection
+    ) -> |snapshot_region_filter_collection|::SnapshotRegionFilterCollection
+        crashes? Abort
+    {
+        let width: u64 = |snapshot_filter_element_scan_plan|::snapshot_filter_element_scan_plan_get_unit_size_in_bytes(plan);
+        transition width > 0 && width <= current.length && width <= |snapshot_region_filter|::snapshot_region_filter_get_region_size(filter) {
+            true -> {
+                mutable scan: |scanner_scalar_iterative|::ScalarIterativeScan = |scanner_scalar_iterative|::scalar_iterative_scan_new(filter, plan);
+                mutable matches: |snapshot_region_filter_collection|::SnapshotRegionFilterCollection = collected;
+                drain_scalar(@mutable scan, current, previous, @mutable matches, current.length);
+                (matches)
+            },
+            false -> (collected)
+        }
+    }
+
+    machine drain_scalar(
+        scan: @mutable |scanner_scalar_iterative|::ScalarIterativeScan,
+        current: @[u8],
+        previous: @[u8],
+        matches: @mutable |snapshot_region_filter_collection|::SnapshotRegionFilterCollection,
+        remaining: u64
+    )
+        terminates by remaining
+    {
+        let emitted: |snapshot_region_filter_run_length_encoder|::EmittedRegion =
+            |scanner_scalar_iterative|::scalar_iterative_scan_bytes_next(scan, current, previous);
+        transition emitted {
+            |snapshot_region_filter_run_length_encoder|::EmittedRegion::Empty -> {},
+            |snapshot_region_filter_run_length_encoder|::EmittedRegion::Region { region } -> {
+                let pushed: bool = |snapshot_region_filter_collection|::snapshot_region_filter_collection_push_filter(matches, @region);
+                transition pushed && remaining > 0 {
+                    true -> drain_scalar(scan, current, previous, matches, remaining - 1),
+                    false -> {}
+                }
+            }
+        }
     }
 
     machine run_vec(
