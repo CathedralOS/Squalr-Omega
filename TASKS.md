@@ -14,10 +14,9 @@ and upstream.json.
   group's argument handling against pinned Rust.
 - **PROJECT-STORAGE.** Move the remaining large project and command
   temporaries off the native stack. Lift the project list, path, metadata
-  file and project item limits. Support opening the export folder on request
-  and verify export paths on non-Linux hosts. Remove the
+  file, request path count and project item limits. Support opening the export
+  folder on request and verify export paths on non-Linux hosts. Remove the
   32-level deletion limit and switch to the portable filesystem walker.
-  Normalize manifest paths and subset ordering across project item commands.
   Replace the Linux file metadata layout used for project item snapshots.
 - **UNBOUNDED-SNAPSHOT-MULTI-REGION-STORAGE.** Wire
   `LiveProcessRegionScanner` (`StripPool` 8-worker 256-bit SIMD +
