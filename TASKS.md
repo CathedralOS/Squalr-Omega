@@ -6,16 +6,16 @@ and upstream.json.
 - **NATIVE-CLI-AND-DIFFERENTIAL-VERIFICATION.** Finish comparing the native
   `linux_x86_64` CLI with pinned Rust revision
   `568aa7589b68b2fd4621cc66c6dde23fa14c7f50`. Extend the comparisons in
-  `tools/verify-cli-e2e` to symbolic struct definitions and project item
-  commands including move, rename and activation.
+  `tools/verify-cli-e2e` to project item commands including move, rename
+  and activation.
 - **PROJECT-SYMBOLS.** Lift the module, layout, resolver and field limits,
   including the 32-byte nested type identifier limit and the path, link
   and name bounds on stored chains. Match the pinned JSON parser's error
   detail.
 - **CLI-INPUT-PARITY.** Match Rust error streams and system-specific causes
   on stdin, HTTP resolution and bind failures. Lift remaining command-specific
-  token limits and verify each
-  command-specific parser against the pinned argument definitions.
+  token limits, symbolic struct bounds and field error length limits.
+  Verify command-specific request construction against the pinned definitions.
 - **PROJECT-STORAGE.** Move the remaining large project and command
   temporaries off the native stack. Lift the project list, path, metadata
   file, request path count and project item limits. Support opening the export
