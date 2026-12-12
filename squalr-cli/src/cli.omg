@@ -6,6 +6,7 @@ use {omega}/language/core/collections/byte_observation.omg;
 use {system}/virtual_memory.omg as vm;
 use {squalr_engine_scanning}/src/scanners/vector/virtual_memory_byte_buffer.omg as storage;
 use {squalr_engine_api}/src/commands/command_line/args_utils.omg;
+use {squalr_engine_api}/src/commands/command_line/shlex.omg;
 use {squalr_engine_api}/src/commands/command_line/command_line_command.omg;
 use {squalr_engine_api}/src/commands/command_line/command_line_parser.omg;
 use {squalr_engine_api}/src/commands/privileged_command.omg;
@@ -296,28 +297,46 @@ machine cli_print_help(session: bool)
     }
 }
 
-machine cli_check_builtin_line(
-    line: @[u8]
-) -> u64 {
-    let start: u64 = |args_utils|::arg_trim_start(line);
-    let end: u64 = |args_utils|::arg_trim_end(line, start);
-    let trimmed: @[u8] = @line[start..end];
-    let is_help: bool = |args_utils|::arg_bytes_equal(trimmed, "help") || |args_utils|::arg_bytes_equal(trimmed, "--help") || |args_utils|::arg_bytes_equal(
-        trimmed,
-        "-h"
-    );
-    let is_ver: bool = |args_utils|::arg_bytes_equal(trimmed, "--version") || |args_utils|::arg_bytes_equal(trimmed, "-V");
-    transition is_help {
-        true -> (1),
-        false -> check_ver(is_ver)
+// Preserve the original spelling for ordinary words. Quotes and escapes
+// are removed by the same tokenizer that classified the command.
+machine write_unexpected_word(raw: @[u8])
+    reaches |process_authority|::StandardOutput + |vm|::OsPageMemory
+    crashes? Trap
+    crashes? Abort
+{
+    transition |args_utils|::arg_find_byte(raw, 34) < raw.length || |args_utils|::arg_find_byte(raw, 39) < raw.length || |args_utils|::arg_find_byte(raw, 92) < raw.length {
+        true -> {
+            transition |storage|::vm_byte_buffer_allocate(raw.length) {
+                |storage|::VmByteBufferResult::Ok { buffer } -> {
+                    mutable decoded: |storage|::VirtualMemoryByteBuffer = move buffer;
+                    write_decoded(raw, |run|::Run::as_mut_slice(@mutable decoded.storage));
+                    |storage|::vm_byte_buffer_release(move decoded);
+                },
+                |storage|::VmByteBufferResult::Failed { .. } -> |console|::Console::write(raw)
+            }
+        },
+        false -> write_token(raw)
     }
 
-    machine check_ver(
-        is_ver: bool
-    ) -> u64 {
-        transition is_ver {
-            true -> (2),
-            false -> (0)
+    // Clap reports just the first rejected short flag or the name of
+    // a long flag. An equals sign in a positional argument is ordinary data.
+    machine write_token(token: @[u8]) {
+        transition {
+            |args_utils|::arg_starts_with(token, "--") -> {
+                let end: u64 = |args_utils|::arg_find_byte(token, 61);
+                |console|::Console::write(@token[0..end]);
+            },
+            token.length >= 2 && token[0] == 45 && token[1] < 128 -> |console|::Console::write(@token[0..2]),
+            _ -> |console|::Console::write(token)
+        }
+    }
+
+    machine write_decoded(raw: @[u8], bytes: @mutable [u8]) {
+        mutable offset: u64 = 0;
+        let word: |shlex|::ShlexWord = |shlex|::shlex_next_word(raw, @mutable offset, bytes);
+        transition word.status in |shlex|::ShlexStatus::Word && word.length <= bytes.length {
+            true -> write_token(@bytes[0..word.length]),
+            false -> |console|::Console::write(raw)
         }
     }
 }
@@ -330,15 +349,57 @@ machine cli_parse_and_execute(
 ) -> bool
     reaches |process_authority|::StandardOutput
     reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
-    reaches |wait_wake|::WaitWake
+    reaches |wait_wake|::WaitWake + |vm|::OsPageMemory
     terminates?
     crashes? Abort
     crashes? Trap
 {
-    transition cli_check_builtin_line(line) {
-        1 -> do_help(session),
-        2 -> do_version(session),
-        _ -> parse_normal(engine, mailbox, line)
+    let head: |command_line_parser|::CommandLineHead = |command_line_parser|::command_line_head(line);
+    transition head {
+        |command_line_parser|::CommandLineHead::Empty -> shell_error(session, "No command provided"),
+        |command_line_parser|::CommandLineHead::InvalidShellWords -> shell_error(session, "Error parsing input"),
+        |command_line_parser|::CommandLineHead::Help -> do_help(session),
+        |command_line_parser|::CommandLineHead::Version -> do_version(session),
+        |command_line_parser|::CommandLineHead::Unknown { start, end } -> unknown_command(session, line, start, end),
+        |command_line_parser|::CommandLineHead::Group { .. } -> parse_normal(engine, mailbox, line, head)
+    }
+
+    machine error_prefix(session: bool) {
+        transition session {
+            true -> |console|::Console::write("Error parsing engine command: "),
+            false -> |console|::Console::write("Error: Failed running one-shot CLI command.\n\nCaused by:\n    ")
+        }
+    }
+
+    machine shell_error(session: bool, reason: @[u8]) -> bool {
+        error_prefix(session);
+        |console|::Console::write_line(reason);
+        false
+    }
+
+    machine unknown_command(session: bool, line: @[u8], start: u64, end: u64) -> bool
+        crashes? Trap
+        crashes? Abort
+    {
+        transition start <= end && end <= line.length {
+            true -> {
+                error_prefix(session);
+                |console|::Console::write("error: Found argument '");
+                write_unexpected_word(@line[start..end]);
+                |console|::Console::write_line("' which wasn't expected, or isn't valid in this context");
+                transition session {
+                    true -> {
+                        |console|::Console::write_line("Usage: <COMMAND>");
+                        (false)
+                    },
+                    false -> {
+                        |console|::Console::write_line("    \n    USAGE:\n        squalr-cli <SUBCOMMAND>\n    \n    For more information try --help\n    ");
+                        (false)
+                    }
+                }
+            },
+            false -> { crash Trap; }
+        }
     }
 
     machine do_help(session: bool) -> bool {
@@ -365,13 +426,14 @@ machine cli_parse_and_execute(
     machine parse_normal(
         engine: @mutable |squalr_engine|::SqualrEngine,
         mailbox: @mutable |privileged_response_mailbox|::PrivilegedResponseMailbox,
-        line: @[u8]
+        line: @[u8],
+        head: |command_line_parser|::CommandLineHead
     ) -> bool
         terminates?
         crashes? Abort
         crashes? Trap
     {
-        let parse: |command_line_parser|::CommandLineParse = |command_line_parser|::command_line_parser_parse(line);
+        let parse: |command_line_parser|::CommandLineParse = |command_line_parser|::command_line_parser_dispatch(line, head);
         dispatched(engine, mailbox, parse)
     }
 
@@ -467,7 +529,7 @@ public machine cli_run_one_shot(
 ) -> bool
     reaches |process_authority|::StandardOutput
     reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
-    reaches |wait_wake|::WaitWake
+    reaches |wait_wake|::WaitWake + |vm|::OsPageMemory
     terminates?
     crashes? Abort
     crashes? Trap
