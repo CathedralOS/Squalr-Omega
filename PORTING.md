@@ -90,6 +90,19 @@ configured item can leave a trailing slash in its saved path, including
 for a file. Renaming a directory updates the directory key in memory.
 Descendant keys are refreshed when the project is reloaded.
 
+Address items store a UTF-8 `target_data` property containing the pinned
+`pointer_chain` record. New items also carry the description and read-only
+preview fields. The project codec shares link parsing and formatting with
+the resolver codec. The create request holds 16 explicit links, the decoded
+chain holds 64 and a serialized property holds 4096 bytes. A target that
+does not fit fails creation. Stripping symbols publishes the replacement
+only after every name resolves, retaining signed offsets and pointer size.
+
+For earlier Omega projects, direct-address readers accept a separate
+eight-byte `address` field when `target_data` is absent. A present target
+takes precedence, including its module. Promotion and value writes still
+require a direct numeric target. They reject malformed and indirect paths.
+
 Project export writes the full `project_info` and `project_items` records.
 The pinned Rust exporter opens the file, then serde_json rejects the
 `ProjectItemRef` map keys with `key must be a string`. Even an otherwise
