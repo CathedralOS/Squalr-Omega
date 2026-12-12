@@ -9,6 +9,271 @@ use {squalr_engine_api}/src/structures/projects/symbol_layouts/symbol_layout_fie
 use {squalr_engine_api}/src/structures/structs/symbolic_field_parser.omg as syntax;
 use {squalr_engine_api}/src/registries/symbols/struct_layout_descriptor.omg as descriptors;
 
+use {squalr_engine_api}/src/structures/data_types/data_type_ref.omg as types;
+use {squalr_engine_api}/src/structures/structs/symbolic_field_definition.omg as definitions;
+use {squalr_engine_api}/src/structures/structs/symbolic_struct_definition.omg as structs;
+
+public data LayoutEdit [copy] {
+    case Applied;
+    case Conflict;
+    case Missing;
+    case Full;
+    case TypeTooLong;
+}
+
+public data LayoutError {
+    bytes: [u8; 512];
+    length: u64;
+}
+
+public machine layout_error(status: LayoutEdit, id: @[u8]) -> LayoutError {
+    mutable error: LayoutError;
+    match status {
+        LayoutEdit::Missing -> {
+            append(@mutable error, "Symbol layout `", 0);
+            append(@mutable error, id, 0);
+            append(@mutable error, "` does not exist.", 0);
+        },
+        LayoutEdit::Conflict -> {
+            append(@mutable error, "Symbol layout id `", 0);
+            append(@mutable error, id, 0);
+            append(@mutable error, "` is already used.", 0);
+        },
+        LayoutEdit::TypeTooLong -> append(@mutable error, "Nested field type id exceeds 32 bytes.", 0),
+        LayoutEdit::Full -> append(@mutable error, "Project symbol catalog struct layout capacity exceeded.", 0),
+        LayoutEdit::Applied -> {}
+    };
+    error
+
+    machine append(error: @mutable LayoutError, text: @[u8], index: u64)
+        terminates by (index, text.length) -> |nat|::Nat::BoundedDistance
+    {
+        let position: u64 = error.length;
+        transition index < text.length && position < 512 {
+            true -> {
+                error.bytes[position] = text[index];
+                error.length = position + 1;
+                append(error, text, index + 1)
+            },
+            false -> {}
+        }
+    }
+}
+
+public machine message(error: @LayoutError) -> @[u8] {
+    transition error.length <= 512 {
+        true -> (@error.bytes[0..error.length]),
+        false -> (@error.bytes[0..512])
+    }
+}
+
+public machine upsert_struct_layout_descriptor(symbols: @mutable |catalog|::ProjectSymbolCatalog,
+    has_original: bool, original: @[u8], descriptor: @|descriptors|::StructLayoutDescriptor) -> LayoutEdit {
+    let replacement: @[u8] = |descriptors|::struct_layout_descriptor_get_struct_layout_id(descriptor);
+    let renamed: bool = has_original && !same_id(original, replacement, 0);
+    let present: bool = |catalog|::project_symbol_catalog_find_struct_layout_descriptor_position(symbols, replacement)
+        < symbols.struct_layout_descriptor_count;
+    transition {
+        renamed && present -> LayoutEdit::Conflict,
+        renamed && replacement.length > 32 && (references_type(@descriptor.struct_layout_definition, original, 0)
+            || other_layout_references(symbols, original, 0)) -> LayoutEdit::TypeTooLong,
+        _ -> {
+            remove_matching(symbols, replacement);
+            match renamed {
+                true -> remove_matching(symbols, original),
+                false -> {}
+            };
+            transition |catalog|::project_symbol_catalog_add_struct_layout_descriptor(symbols, descriptor) {
+                true -> {
+                    |catalog|::sort_struct_layout_descriptors_by_id(symbols);
+                    match renamed {
+                        true -> retarget_catalog_struct_layout_references(symbols, original, replacement),
+                        false -> {}
+                    };
+                    LayoutEdit::Applied
+                },
+                false -> LayoutEdit::Full
+            }
+        }
+    }
+}
+
+public machine delete_struct_layout(symbols: @mutable |catalog|::ProjectSymbolCatalog,
+    original: @[u8], replacement: @[u8]) -> LayoutEdit {
+    transition {
+        |catalog|::project_symbol_catalog_find_struct_layout_descriptor_position(symbols, original)
+            >= symbols.struct_layout_descriptor_count -> LayoutEdit::Missing,
+        replacement.length > 32 && other_layout_references(symbols, original, 0) -> LayoutEdit::TypeTooLong,
+        _ -> {
+            remove_matching(symbols, original);
+            retarget_catalog_struct_layout_references(symbols, original, replacement);
+            LayoutEdit::Applied
+        }
+    }
+}
+
+machine same_id(left: @[u8], right: @[u8], i: u64) -> bool
+    terminates by (i, left.length) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        left.length != right.length -> (false),
+        i >= left.length -> (true),
+        i >= right.length || left[i] != right[i] -> (false),
+        _ -> same_id(left, right, i + 1)
+    }
+}
+
+// Rust filters out every matching descriptor, including duplicates in a
+// loaded catalog. Traverse backwards so a removal never skips a match.
+machine remove_matching(symbols: @mutable |catalog|::ProjectSymbolCatalog, id: @[u8]) {
+    let count: u64 = symbols.struct_layout_descriptor_count;
+    remove_from(symbols, id, count)
+}
+
+machine remove_from(symbols: @mutable |catalog|::ProjectSymbolCatalog, id: @[u8], remaining: u64)
+    terminates by remaining
+{
+    transition remaining > 0 && remaining <= 128 {
+        true -> {
+            let entry: @|descriptors|::StructLayoutDescriptor = @symbols.struct_layout_descriptors[remaining - 1];
+            match same_id(|descriptors|::struct_layout_descriptor_get_struct_layout_id(entry), id, 0) {
+                true -> { _ = |catalog|::project_symbol_catalog_remove_struct_layout_descriptor(symbols, remaining - 1); },
+                false -> {}
+            };
+            remove_from(symbols, id, remaining - 1)
+        },
+        false -> {}
+    }
+}
+
+// A nested DataTypeRef currently stores 32 bytes. Check only surviving
+// layouts and the incoming definition before mutating any catalog entry.
+machine other_layout_references(symbols: @|catalog|::ProjectSymbolCatalog, original: @[u8], index: u64) -> bool
+    terminates by (index, 128u64) -> |nat|::Nat::BoundedDistance
+{
+    transition index < symbols.struct_layout_descriptor_count && index < 128 {
+        true -> {
+            let entry: @|descriptors|::StructLayoutDescriptor = @symbols.struct_layout_descriptors[index];
+            transition !same_id(|descriptors|::struct_layout_descriptor_get_struct_layout_id(entry), original, 0)
+                && references_type(@entry.struct_layout_definition, original, 0) {
+                true -> (true),
+                false -> other_layout_references(symbols, original, index + 1)
+            }
+        },
+        false -> (false)
+    }
+}
+
+machine references_type(layout: @|structs|::SymbolicStructDefinition, original: @[u8], index: u64) -> bool
+    terminates by (index, 64u64) -> |nat|::Nat::BoundedDistance
+{
+    transition index < layout.field_count && index < 64 {
+        true -> {
+            transition field_has_type(@layout.fields[index], original) {
+                true -> (true),
+                false -> references_type(layout, original, index + 1)
+            }
+        },
+        false -> (false)
+    }
+}
+
+machine field_has_type(entry: @|definitions|::SymbolicFieldDefinition, original: @[u8]) -> bool {
+    transition entry {
+        |definitions|::SymbolicFieldDefinition::Field { field } ->
+            same_id(|types|::data_type_ref_get_data_type_id(@field.data_type_ref), original, 0),
+        _ -> (false)
+    }
+}
+
+machine retarget_catalog_struct_layout_references(symbols: @mutable |catalog|::ProjectSymbolCatalog,
+    original: @[u8], replacement: @[u8]) {
+    retarget_claims(symbols, original, replacement, 0);
+    retarget_modules(symbols, original, replacement, 0);
+    retarget_layouts(symbols, original, replacement, 0);
+}
+
+machine retarget_claims(symbols: @mutable |catalog|::ProjectSymbolCatalog, original: @[u8], replacement: @[u8], index: u64)
+    terminates by (index, 128u64) -> |nat|::Nat::BoundedDistance
+{
+    transition index < symbols.symbol_claim_count && index < 128 {
+        true -> {
+            match same_id(|claims|::project_symbol_claim_get_struct_layout_id(@symbols.symbol_claims[index]), original, 0) {
+                true -> |claims|::project_symbol_claim_set_struct_layout_id(@mutable symbols.symbol_claims[index], replacement),
+                false -> {}
+            };
+            retarget_claims(symbols, original, replacement, index + 1)
+        },
+        false -> {}
+    }
+}
+
+machine retarget_modules(symbols: @mutable |catalog|::ProjectSymbolCatalog, original: @[u8], replacement: @[u8], index: u64)
+    terminates by (index, 64u64) -> |nat|::Nat::BoundedDistance
+{
+    transition index < symbols.symbol_module_count && index < 64 {
+        true -> {
+            retarget_fields(@mutable symbols.symbol_modules[index], original, replacement, 0);
+            retarget_modules(symbols, original, replacement, index + 1)
+        },
+        false -> {}
+    }
+
+    machine retarget_fields(module: @mutable |modules|::ProjectSymbolModule, original: @[u8], replacement: @[u8], index: u64)
+        terminates by (index, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < module.field_count && index < 64 {
+            true -> {
+                match same_id(|fields|::project_symbol_module_field_get_struct_layout_id(@module.fields[index]), original, 0) {
+                    true -> |fields|::project_symbol_module_field_set_struct_layout_id(@mutable module.fields[index], replacement),
+                    false -> {}
+                };
+                retarget_fields(module, original, replacement, index + 1)
+            },
+            false -> {}
+        }
+    }
+}
+
+machine retarget_layouts(symbols: @mutable |catalog|::ProjectSymbolCatalog, original: @[u8], replacement: @[u8], index: u64)
+    terminates by (index, 128u64) -> |nat|::Nat::BoundedDistance
+{
+    transition index < symbols.struct_layout_descriptor_count && index < 128 {
+        true -> {
+            retarget_nested(@mutable symbols.struct_layout_descriptors[index].struct_layout_definition, original, replacement, 0);
+            retarget_layouts(symbols, original, replacement, index + 1)
+        },
+        false -> {}
+    }
+
+    machine retarget_nested(layout: @mutable |structs|::SymbolicStructDefinition, original: @[u8], replacement: @[u8], index: u64)
+        terminates by (index, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < layout.field_count && index < 64 {
+            true -> {
+                match field_has_type(@layout.fields[index], original) {
+                    true -> replace_type(@mutable layout.fields[index], replacement),
+                    false -> {}
+                };
+                retarget_nested(layout, original, replacement, index + 1)
+            },
+            false -> {}
+        }
+    }
+
+    // Rust rebuilds the matched field with its container, resolutions and
+    // active condition. Its optional display format returns to the default.
+    machine replace_type(entry: @mutable |definitions|::SymbolicFieldDefinition, replacement: @[u8]) {
+        transition entry {
+            |definitions|::SymbolicFieldDefinition::Field { field } -> {
+                |types|::data_type_ref_set_data_type_id(@mutable field.data_type_ref, replacement);
+                field.has_display_format = false;
+            },
+            _ -> {}
+        }
+    }
+}
+
 // ProjectSymbolLayoutMutation resolves all the fields of one edit against
 // the same catalog. Unknown existing types do not occupy a known span.
 machine field_size(layouts: @[|descriptors|::StructLayoutDescriptor], cache: @|sizes|::Sizes, id: @[u8]) -> |sizes|::Size {
