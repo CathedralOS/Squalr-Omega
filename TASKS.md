@@ -5,9 +5,8 @@ and upstream.json.
 
 - **NATIVE-CLI-AND-DIFFERENTIAL-VERIFICATION.** Finish comparing the native
   `linux_x86_64` CLI with pinned Rust revision
-  `568aa7589b68b2fd4621cc66c6dde23fa14c7f50`. Resolve the three controlled
-  child failures in `tools/verify-cli-e2e` (REPL scan, HTTP scan and HTTP
-  write/rescan). Extend comparisons to parser diagnostics, subcommand help,
+  `568aa7589b68b2fd4621cc66c6dde23fa14c7f50`. Resolve the HTTP scan
+  and HTTP write/rescan failures in the `tools/verify-cli-e2e` child fixture. Extend comparisons to parser diagnostics, subcommand help,
   project export, project items, symbols and non-default persisted settings.
 - **CLI-INPUT-PARITY.** Replace the 512-byte interactive framer with a growing
   line buffer. Verify a command across a page boundary, EOF without a newline
