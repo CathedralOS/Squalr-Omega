@@ -90,6 +90,15 @@ pinned Rust CLI can report different options for the same input. Omega
 reports the first invalid value in input order. The verifier isolates
 these failures and checks ordering within a repeated option.
 
+The CLI decodes symbolic struct definitions in its line-sized word buffer.
+A semicolon separates fields. Empty segments are skipped, and an explicitly
+empty definition has zero fields. Memory read requests and project layouts
+share the field parser, including array counts, pointer widths, offsets,
+display formats and unassigned spans. The request retains the current
+64-field limit, 256-byte field names and 32-byte type identifiers.
+Field errors use the existing 512-byte error buffer. The inline parser
+for HTTP requests retains its 512-byte command workspace.
+
 The current project list owns each validated `project.json` and its resolved
 file path. Use `project_list_response_get_entry` and
 `project_list_entry_decode_into` to materialize a selected `ProjectInfo`
