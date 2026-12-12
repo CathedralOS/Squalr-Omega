@@ -7,7 +7,10 @@ and upstream.json.
   `linux_x86_64` CLI with pinned Rust revision
   `568aa7589b68b2fd4621cc66c6dde23fa14c7f50`. Extend the comparisons in
   `tools/verify-cli-e2e` to custom value parsers,
-  project items and symbols.
+  project items, layout and resolver changes, and symbol deletion.
+- **PROJECT-SYMBOLS.** Create, resize and rename the module root layout
+  with its module. Verify conflict handling, ordering, nested fields and
+  padding against the pinned Rust project file.
 - **CLI-INPUT-PARITY.** Match Rust error streams and system-specific causes
   on stdin, HTTP resolution and bind failures. Lift remaining command-specific
   token limits and verify each
