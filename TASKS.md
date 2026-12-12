@@ -41,8 +41,9 @@ and upstream.json.
   `windows_*`), and run native host verification across hosted targets.
 - **TUI.** Add IPC launch and engine event refresh. Complete pane commands,
   summaries and entry lists beyond Plugins, Settings and project browsing.
-  Wire the project item hierarchy and symbols. Port project storage to
-  Windows and macOS.
+  Add project item creation, editing, move, reordering, deletion and symbol
+  commands. Connect live item previews to virtual snapshots. Port project
+  storage to Windows and macOS.
   Connect plugin changes to project persistence and process activation.
   Support Unicode input and display widths. Verify interactive terminal
   modes and resize events on macOS and ARM64 hosts.

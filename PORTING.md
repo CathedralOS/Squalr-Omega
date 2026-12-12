@@ -63,8 +63,18 @@ local selection of the active project when that project is deleted. This
 port closes the corresponding engine session too, so the privileged
 catalog and watcher cannot retain deleted state. Opening and closing
 borrow the project catalog directly for the same registry update that
-handles a set-project-symbols request. Hierarchy and symbol panes are
-still pending.
+handles a set-project-symbols request.
+
+The Linux item tree borrows the standalone engine's opened project on
+refresh. It keeps paths and indices into the engine's 256 item slots so
+it can restore selection and expanded directories by path without copying
+item properties onto the stack. It links parents after sorting to allow
+children to precede their parent in the manifest. A single synthetic
+`project_items` root is hidden only when it has children. Space calls the
+same activation executor as the CLI. Numeric address targets use the
+engine's freeze handler. Address and pointer rows start with the stored
+freeze value or `??`, matching the initial Rust tree. Pointer targets and
+live previews from virtual snapshots are pending.
 
 The TUI reads all three settings categories at standalone startup. F3 uses
 the CLI's typed list and set executors synchronously. Edits send the full
