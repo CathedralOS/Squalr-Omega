@@ -188,10 +188,12 @@ Plugin activation, persistence and the full command session remain open.
 
 Build the shell with `omega build squalr-tui/build.omg`. The current shell
 displays the active workspace, its focus order and the focused pane. It accepts
-VT sequences for F1–F7, Tab, Shift+Tab and Ctrl+Q or Ctrl+C. The host must
-deliver these input bytes. A terminal in line mode can buffer or intercept
-keystrokes. Raw mode, resize handling and engine-backed pane contents remain
-open. Run the navigation checks with
+VT sequences for F1–F7, Tab, Shift+Tab and Ctrl+Q or Ctrl+C. All three standard
+streams must be attached to an interactive terminal. The shell saves the
+terminal settings, enables raw input and restores the original settings on
+exit. Linux and macOS use termios. Windows uses virtual terminal input and
+output modes. Resize handling and engine-backed pane contents remain open.
+Run the navigation checks with
 `omega build --compare-tests squalr-tui/build.omg` on a supported host.
 
 Tests may supply captured bytes, deterministic allocation/target failures and
