@@ -20,9 +20,17 @@ the shared engine. Route third-party functionality through ordinary Omega
 packages and implement each replacement alongside a real consumer. Use
 software rendering for graphical views.
 
-The TUI reserves seven rows for the Info block. Until the engine session
-is connected, it shows the focused pane and navigation keys there. Other
-blocks use the pinned workspace split percentages and the TuiTheme palette.
+The TUI owns a page-backed standalone engine. The seven-row Info block
+reads the engine mode, process and project state. The Plugins pane calls
+the same typed list and enablement handlers as the CLI. These return
+synchronously. F5 loads the list, and a manual refresh or toggle replaces
+the visible states while preserving the selected ID. The current plugin
+registry reports idle activation and retains enablement in memory. Project
+persistence, event-driven invalidation and plugin activation are pending.
+The renderer replaces non-ASCII and control bytes in displayed text with
+question marks. This keeps engine text separate from terminal controls.
+
+Blocks use the pinned workspace split percentages and the TuiTheme palette.
 The terminal renderer rounds cumulative pane boundaries to whole cells.
 The event loop checks for dimension changes after input and after a 100 ms
 idle wait. Windows uses visible console bounds, and POSIX uses TIOCGWINSZ.
