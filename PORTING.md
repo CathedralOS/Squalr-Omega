@@ -20,8 +20,17 @@ the shared engine. Route third-party functionality through ordinary Omega
 packages and implement each replacement alongside a real consumer. Use
 software rendering for graphical views.
 
-The TUI owns a page-backed standalone engine. The seven-row Info block
-reads the engine mode, process and project state. The Plugins pane calls
+The desktop and TUI each own a page-backed standalone engine. They share
+the plugin list service, which applies typed command responses and keeps
+selection by plugin ID. The desktop sends a complete ordered list of IDs
+when moving a plugin. It leaves the other entries in their prior order.
+The Windows software renderer uses the pinned 28-pixel toolbar, 88-pixel
+rows and 132-pixel details area. When the pane is short, the list gets
+the first row of space and the details are clipped to the remaining area.
+The priority controls use text in place of the Rust icon assets.
+
+In the TUI, the seven-row Info block reads the engine mode, process and
+project state. The Plugins pane calls
 the same typed list and enablement handlers as the CLI. These return
 synchronously. F5 loads the list, and a manual refresh or toggle replaces
 the visible states while preserving the selected ID. The current plugin
