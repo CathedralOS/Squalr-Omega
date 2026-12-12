@@ -179,8 +179,13 @@ Lists leave the directory untouched. A settings update saves each changed
 configuration once, using a private temporary file and atomic rename. As in
 Rust, an update response indicates that the in-memory values changed. A
 failed disk write can leave the previous settings in effect after restart.
-Documents are limited to 4096 bytes. Missing or undecodable documents use
-the configuration defaults.
+For each settings file, the loader measures the opened descriptor and
+allocates enough pages for that document. It requires an exact read and
+end of file before decoding. A change in length during the read discards
+the document. Missing or undecodable documents use the configuration
+defaults. Saving measures and writes the same JSON into page-backed
+storage before publishing the file. The executable path still needs to
+fit in a 4096-byte buffer.
 
 The pinned Rust `GeneralSettingsConfig` and `ScanSettingsStore` both use
 `scan_settings.json`. Each can overwrite the other's settings. Omega writes
