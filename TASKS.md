@@ -37,8 +37,8 @@ and upstream.json.
   (`WindowsFilesystemHost` for `windows_x86_64`/`windows_arm64`),
   complete non-Linux live OS process/memory target providers (`macos_*`,
   `windows_*`), and run native host verification across hosted targets.
-- **TUI.** Add IPC launch, settings loading and engine event refresh.
-  Complete pane commands, summaries and entry lists beyond Plugins.
+- **TUI.** Add IPC launch and engine event refresh. Complete pane commands,
+  summaries and entry lists beyond Plugins and Settings.
   Connect plugin changes to project persistence and process activation.
   Support Unicode input and display widths. Verify interactive terminal
   modes and resize events on macOS and ARM64 hosts.

@@ -39,6 +39,15 @@ persistence, event-driven invalidation and plugin activation are pending.
 The renderer replaces non-ASCII and control bytes in displayed text with
 question marks. This keeps engine text separate from terminal controls.
 
+The TUI reads all three settings categories at standalone startup. F3 uses
+the CLI's typed list and set executors synchronously. Edits send the full
+selected category. A pending numeric edit grows in page-backed storage.
+The Scan page size follows the pinned u32 input range before clamping to
+1–1024. The engine stores the resolved memory alignment, so the TUI starts
+at the effective value when a file omits alignment. Linux loads and flushes
+the executable-relative files. Windows and macOS update the live session
+until those targets have portable file storage.
+
 Blocks use the pinned workspace split percentages and the TuiTheme palette.
 The terminal renderer rounds cumulative pane boundaries to whole cells.
 The event loop checks for dimension changes after input and after a 100 ms
