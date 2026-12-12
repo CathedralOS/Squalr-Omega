@@ -11,6 +11,11 @@ remaining unfinished work only. See PORTING.md and upstream.json.
   project lifecycle (`project create`/`open`/`save`/`export`/`close`/`delete`,
   `project-items`, `project-symbols`), and live child-process `/proc/<pid>/maps`
   and `/proc/<pid>/mem` read/write/query/scan.
+- **CLI-INPUT-PARITY.** Replace the 512-byte interactive framer with a growing
+  line buffer. Verify a command across a page boundary, EOF without a newline
+  and input errors. Cover long argv lists and HTTP hostnames in the executable,
+  lift remaining command-specific token limits and match Rust whitespace and
+  quoting rules. Keep the IPC shell alive when stdin closes.
 - **UNBOUNDED-SNAPSHOT-MULTI-REGION-STORAGE.** Wire
   `LiveProcessRegionScanner` (`StripPool` 8-worker 256-bit SIMD +
   `VirtualMemoryByteBuffer` `OsPageMemory` pages) directly into
