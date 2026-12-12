@@ -76,6 +76,22 @@ containing a parent traversal below the project items root falls back
 to that root. Destination entries are created exclusively to avoid
 overwriting a file created after the name check.
 
+## Module root layouts
+
+Module creation and resizing materialize the matching root layout before
+updating the module. As in the pinned catalog, field spans include nested
+layouts and fixed arrays. A pointer occupies its pointer width. The builder
+uses one byte when a field's size cannot be resolved, including a cycle.
+Overlapping struct fields keep their original definitions. Equal-offset
+union fields sort by name. Renames update the root namespace and append the
+renamed layout before the stable ASCII case-insensitive sort.
+
+The catalog still holds 64 modules, 128 layouts and 64 fields per layout.
+A root edit that would exceed those limits fails before publishing a
+partial definition. Rust uses growable vectors. Sizing caches results by
+catalog position and visits unresolved dependencies until no new size is
+known.
+
 ## Settings files
 
 The Linux CLI and IPC shell load settings from the executable directory

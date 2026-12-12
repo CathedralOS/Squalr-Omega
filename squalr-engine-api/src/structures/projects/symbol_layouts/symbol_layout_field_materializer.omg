@@ -1,0 +1,176 @@
+use {omega}/language/core/math/nat.omg;
+use src/registries/symbols/struct_layout_descriptor.omg as descriptor;
+use src/structures/structs/symbolic_field_definition.omg as fields;
+use src/structures/structs/symbolic_struct_definition.omg as defs;
+use src/structures/projects/symbol_layouts/symbol_layout_size_resolver.omg as sizes;
+
+// Sort source indices, keeping the field definitions in their catalog.
+// A root layout is rebuilt separately so a failed insertion cannot publish
+// a partially materialized list.
+data PositionedField [copy] {
+    index: u64;
+    offset: u64;
+    size: u64;
+}
+
+data PositionedFields {
+    items: [PositionedField; 64];
+    count: u64;
+}
+
+public machine name_less(left: @[u8], right: @[u8], ignore_case: bool) -> bool {
+    compare(left, right, ignore_case, 0)
+
+    machine fold(byte: u8, ignore_case: bool) -> u8 {
+        transition ignore_case && byte >= 65 && byte <= 90 {
+            true -> (byte + 32),
+            false -> byte
+        }
+    }
+
+    machine compare(left: @[u8], right: @[u8], ignore_case: bool, index: u64) -> bool
+        terminates by (index, left.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < left.length && index < right.length {
+            true -> {
+                let a: u8 = fold(left[index], ignore_case);
+                let b: u8 = fold(right[index], ignore_case);
+                transition a == b {
+                    true -> compare(left, right, ignore_case, index + 1),
+                    false -> (a < b)
+                }
+            },
+            false -> (left.length < right.length)
+        }
+    }
+}
+
+machine before(definition: @|defs|::SymbolicStructDefinition, left: PositionedField, right: PositionedField) -> bool {
+    transition left.offset == right.offset && left.index < 64 && right.index < 64 {
+        true -> name_less(
+            |fields|::symbolic_field_definition_get_field_name(@definition.fields[left.index]),
+            |fields|::symbolic_field_definition_get_field_name(@definition.fields[right.index]), false
+        ),
+        false -> (left.offset < right.offset)
+    }
+}
+
+machine insert(definition: @|defs|::SymbolicStructDefinition, entries: @mutable PositionedFields, item: PositionedField, slot: u64)
+    requires slot < 64
+    terminates by slot
+{
+    transition slot > 0 && before(definition, item, entries.items[slot - 1]) {
+        true -> {
+            entries.items[slot] = entries.items[slot - 1];
+            insert(definition, entries, item, slot - 1)
+        },
+        false -> { entries.items[slot] = item; }
+    }
+}
+
+machine position(layouts: @[|descriptor|::StructLayoutDescriptor], cache: @|sizes|::Sizes, source: @|defs|::SymbolicStructDefinition,
+    union_layout: bool, entries: @mutable PositionedFields, index: u64, next: u64)
+    terminates by (index, 64u64) -> |nat|::Nat::BoundedDistance
+{
+    transition index < source.field_count && index < 64 {
+        true -> {
+            let field: @|fields|::SymbolicFieldDefinition = @source.fields[index];
+            let offset: u64 = |sizes|::field_offset(field, union_layout, next);
+            let result: |sizes|::Size = |sizes|::resolve_field(layouts, cache, field);
+            // The pinned descriptor builder uses one byte for an unknown type.
+            let size: u64 = match result.known { true -> result.bytes, false -> 1 };
+            let end: u64 = |sizes|::add(offset, size);
+            let limit: u64 = match end > next { true -> end, false -> next };
+            let slot: u64 = entries.count;
+            match !|fields|::symbolic_field_definition_is_unassigned(field) && slot < 64 {
+                true -> {
+                    insert(source, entries, PositionedField { index: index, offset: offset, size: size }, slot);
+                    entries.count = slot + 1;
+                },
+                false -> {}
+            };
+            position(layouts, cache, source, union_layout, entries, index + 1, limit)
+        },
+        false -> {}
+    }
+}
+
+machine gap(out: @mutable |defs|::SymbolicStructDefinition, begin: u64, end: u64) -> bool {
+    transition end > begin {
+        true -> {
+            let field: |fields|::SymbolicFieldDefinition = |fields|::symbolic_field_definition_new_unassigned(end - begin);
+            |defs|::symbolic_struct_definition_add_field(out, @field)
+        },
+        false -> (true)
+    }
+}
+
+public machine materialize(layouts: @[|descriptor|::StructLayoutDescriptor], source: @|defs|::SymbolicStructDefinition,
+    size: u64, out: @mutable |defs|::SymbolicStructDefinition) -> bool {
+    let union_layout: bool = |defs|::symbolic_layout_kind_is_union(@source.layout_kind);
+    mutable entries: PositionedFields = PositionedFields { .. };
+    match source.field_count > 0 {
+        true -> {
+            mutable cache: |sizes|::Sizes;
+            |sizes|::resolve_layouts(layouts, @mutable cache);
+            position(layouts, @cache, source, union_layout, @mutable entries, 0, 0);
+        },
+        false -> {}
+    };
+    |defs|::symbolic_struct_definition_set_symbol_namespace(out, |defs|::symbolic_struct_definition_get_symbol_namespace(source));
+    out.layout_kind = |defs|::symbolic_struct_definition_get_layout_kind(source);
+    out.field_count = 0;
+    out.has_declared_size = true;
+    out.declared_size_in_bytes = size;
+    emit(source, @entries, union_layout, out, 0, 0)
+
+    machine emit(source: @|defs|::SymbolicStructDefinition, entries: @PositionedFields, union_layout: bool,
+        out: @mutable |defs|::SymbolicStructDefinition, index: u64, next: u64) -> bool
+        terminates by (index, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < entries.count && index < 64 {
+            true -> {
+                let entry: PositionedField = entries.items[index];
+                transition {
+                    entry.index >= 64 -> (false),
+                    !union_layout && entry.offset < next -> {
+                        // The Rust catalog retains the old field definitions
+                        // when the materializer reports overlapping spans.
+                        let declared: u64 = out.declared_size_in_bytes;
+                        |defs|::symbolic_struct_definition_clone_from(out, source);
+                        out.has_declared_size = true;
+                        out.declared_size_in_bytes = declared;
+                        (true)
+                    },
+                    !union_layout && !gap(out, next, entry.offset) -> (false),
+                    _ -> {
+                        let original: @|fields|::SymbolicFieldDefinition = @source.fields[entry.index];
+                        let added: bool = match union_layout {
+                            true -> |defs|::symbolic_struct_definition_add_field(out, original),
+                            false -> sequential(out, original)
+                        };
+                        transition added {
+                            true -> emit(source, entries, union_layout, out, index + 1, |sizes|::add(entry.offset, entry.size)),
+                            false -> (false)
+                        }
+                    }
+                }
+            },
+            false -> {
+                let declared: u64 = out.declared_size_in_bytes;
+                transition union_layout {
+                    true -> (true),
+                    false -> gap(out, next, declared)
+                }
+            }
+        }
+    }
+
+    machine sequential(out: @mutable |defs|::SymbolicStructDefinition, field: @|fields|::SymbolicFieldDefinition) -> bool {
+        let copy: |fields|::SymbolicFieldDefinition = |fields|::symbolic_field_definition_clone(field);
+        let value: |fields|::SymbolicFieldDefinition = |fields|::symbolic_field_definition_with_offset_resolution(
+            copy, |fields|::SymbolicFieldOffsetResolution::Sequential
+        );
+        |defs|::symbolic_struct_definition_add_field(out, @value)
+    }
+}

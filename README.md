@@ -46,18 +46,35 @@ those modes. On Windows pass the path to `omega.exe`. The default application is
 `check --project squalr-engine-api` to isolate library checking without dropping
 the application's dependency edges.
 
+### Compare saved projects
+
+Run the same commands in two fresh projects using the pinned Rust and Omega
+CLIs. To check the complete saved catalogs, mount their project directories
+read-only and run the verifier with the host's default target.
+
+```bash
+omega run --psi-work-budget 100000000 --run-allow ProgramLaunch \
+  --run-directories-readonly "/path/to/rust-project::/rust" \
+  --run-directories-readonly "/path/to/omega-project::/omega" \
+  tools/verify-cli-differential/build.omg -- --compare-projects
+```
+
+The check reads each `project.json` and reports the first differing byte
+offset, starting at zero. A missing, empty, short-read or over-limit file
+fails the check. The current project file limit is 131072 bytes.
+
 ### Linux CLI comparison
 
 Build Rust `squalr-cli` from the exact revision in [upstream.json](upstream.json)
 with its pinned toolchain and lockfile. Set `RUST_CLI` to the absolute path
-of that binary. The native verifier runs 47 checks per CLI with the controlled
+of that binary. The native verifier runs 49 checks per CLI with the controlled
 child enabled. These cover long argument lists, invalid HTTP bind addresses,
 shell quoting, command aliases, subcommand and option suggestions, missing
 and repeated arguments, grouped and attached options, invalid integers and
 booleans, nested help, missing subcommands, prompt summaries, input split
 across pages, Unicode trimming, invalid UTF-8, persisted settings across process restarts, disk
-project lifecycle, symbol edits across restarts, item duplication, manifest
-ordering, loopback HTTP IPC,
+project lifecycle, symbol edits across restarts, nested layout sizes,
+union and module ordering, item duplication, manifest ordering, loopback HTTP IPC,
 a scan of the fixture, an update and two follow-up scans.
 Use a fresh executable work directory. The settings checks make temporary
 copies of the programs in new `rust-config` and `omega-config` directories.
