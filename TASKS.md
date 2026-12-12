@@ -10,7 +10,7 @@ and upstream.json.
   project items and symbols.
 - **CLI-INPUT-PARITY.** Match Rust error streams and system-specific causes
   on stdin, HTTP resolution and bind failures. Lift remaining command-specific
-  token limits, match Unicode trimming on REPL lines and verify each
+  token limits and verify each
   command-specific parser against the pinned argument definitions.
 - **PROJECT-STORAGE.** Move the remaining large project and command
   temporaries off the native stack. Lift the project list, path, metadata
