@@ -40,8 +40,10 @@ and 131072 JSON bytes per file still apply. Rust uses a growable vector.
 Project open, rename and item reload stage the directory tree in a shared
 session workspace. The directory walk borrows it and closes outstanding
 directories on failure. Only the live item prefix is copied into the open
-project. The walk can currently hold 64 pending directories and a project
-can hold 256 items including its root. Exceeding either limit fails the load.
+project. The depth-first walk resumes each parent's directory batch after
+visiting a child, holding one descriptor per active level. It shares the
+Linux directory record parser with project listing and deletion. The
+512-byte path and 256-item limits (including the root) still apply.
 Rust uses a recursive walk and a growable map.
 
 Project export writes the full `project_info` and `project_items` records.
