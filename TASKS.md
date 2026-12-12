@@ -16,6 +16,10 @@ and upstream.json.
   and input errors. Cover long argv lists and HTTP hostnames in the executable,
   lift remaining command-specific token limits and match Rust whitespace and
   quoting rules. Keep the IPC shell alive when stdin closes.
+- **PROJECT-STORAGE.** Replace the large by-value `ProjectLoadContext`
+  transfers in the directory walk. Frame planning reports a 7,599,442,216-byte
+  frame. Move the remaining large project and command temporaries off the
+  native stack. Lift project list, path and metadata file limits.
 - **UNBOUNDED-SNAPSHOT-MULTI-REGION-STORAGE.** Wire
   `LiveProcessRegionScanner` (`StripPool` 8-worker 256-bit SIMD +
   `VirtualMemoryByteBuffer` `OsPageMemory` pages) directly into
@@ -39,9 +43,6 @@ and upstream.json.
   text, DPI scaling and Linux, macOS and Windows ARM64 presentation.
 - **UPSTREAM-OMEGA-COMPILER-BLOCKERS.** Track and clear remaining upstream
   `CathedralOS/Omega` issues affecting standalone package checks and execution:
-  - Identify and remove the oversized native Linux CLI frame. Frame planning
-    reports `FrameExceedsAddressableExtent` at 2,869,402,232 bytes with and
-    without optimization. Retest the full Linux executable.
   - Stage 05 (`05_prepared-typed-trees-to-lowered-program`) `ForeignIdentity`
     ICE on standalone `squalr-engine-projects/build.omg`. The standalone
     `squalr-engine-api/build.omg` check needs a general binder or region
