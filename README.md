@@ -170,7 +170,7 @@ workspaces, package-local aliases, dependency diamonds and independent roots.
 | `squalr-engine-session`, `squalr-engine`, `squalr-engine-projects` | Sessions, command execution and project data |
 | `plugins/*` | Existing headless plugin package boundaries; implementation unported |
 | `squalr-cli`, `squalr-tests` | CLI application and headless acceptance application |
-| `squalr-tui` | Terminal workspaces, project list, Settings and Plugins |
+| `squalr-tui` | Terminal workspaces, project list and item tree, Settings and Plugins |
 | `squalr` | Windows desktop docking, software drawing and session plugin controls |
 
 Preserve the CLI command model, terminal workspaces and graphical workflows of
@@ -214,9 +214,18 @@ select a project and `r` to reload the list. Press `/` to filter by name as
 you type. Enter or Down keeps the filter. Backspace edits it, Ctrl+U clears
 it and Escape cancels it. Press `n` to create a project or `e` to rename
 the selection. Ctrl+U clears the suggested name, Enter submits and Escape
-cancels. Press Enter or `o` to open the selection and `c` to close the active
-project. **`x` and Delete immediately remove the selected project directory
-and its contents.** Windows and macOS report unavailable storage.
+cancels. Press Enter or `o` to open the selected project's item tree.
+**In the project list, `x` and Delete immediately remove the selected
+project directory and its contents.** Windows and macOS report unavailable
+storage.
+
+In the tree, Up and Down wrap through visible items. Home and End jump to
+the first and last item. Right or `l` expands a directory. Left or `h`
+collapses it or selects the visible parent. Space toggles activation for
+the selection and its descendants. The checkboxes show activation even
+when a freeze fails. Check the status line for failed targets. Press `r`
+to refresh from the running engine or `c` to close the project and return
+to the list.
 
 Press F3 to edit General, Memory and Scan settings. Left and Right or
 `[` and `]` change category. Up, Down, Home and End select a field. Space
@@ -232,7 +241,7 @@ a plugin, Space or Enter to change enablement and `r` to refresh. The list
 follows the selected plugin across refreshes. Changes last for the session.
 The other panes currently show their titles and focus state.
 
-Run the layout, project list, settings, plugin and navigation checks with
+Run the layout, project list and tree, settings, plugin and navigation checks with
 `omega build --compare-tests squalr-tui/build.omg` on a supported host.
 
 Tests may supply captured bytes, deterministic allocation/target failures and
