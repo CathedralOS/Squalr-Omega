@@ -14,6 +14,9 @@ virtual-memory storage, project metadata, directory loads and symbol catalog
 round trips, the command driver, snapshot paging and geometry. The final
 success line is `Squalr geometry: PASS`. The Linux x86-64 CLI runs one-shot
 commands, including `project create`, `project open` and `plugins list`.
+It loads and saves general, memory and scan settings beside the executable.
+See [the settings compatibility notes](PORTING.md#settings-files) before
+sharing a directory with a Rust installation.
 See [TASKS.md](TASKS.md) and [PORTING.md](PORTING.md) for the remaining
 work and acceptance contract.
 
@@ -47,14 +50,17 @@ the application's dependency edges.
 
 Build Rust `squalr-cli` from the exact revision in [upstream.json](upstream.json)
 with its pinned toolchain and lockfile. Set `RUST_CLI` to the absolute path
-of that binary. The native verifier runs 41 checks per CLI with the controlled
+of that binary. The native verifier runs 44 checks per CLI with the controlled
 child enabled. These cover long argument lists, invalid HTTP bind addresses,
 shell quoting, command aliases, subcommand and option suggestions, missing
 and repeated arguments, grouped and attached options, invalid integers and
-booleans, nested help, missing
-subcommands, prompt summaries, input split across pages, invalid UTF-8, disk
+booleans, nested help, missing subcommands, prompt summaries, input split
+across pages, invalid UTF-8, persisted settings across process restarts, disk
 project lifecycle, item duplication, manifest ordering, loopback HTTP IPC,
 a scan of the fixture, an update and two follow-up scans.
+Use a fresh executable work directory. The settings checks make temporary
+copies of the programs in new `rust-config` and `omega-config` directories.
+They leave the saved JSON there for inspection.
 The export check records Rust’s serialization failure separately from the
 complete Omega file. See [PORTING.md](PORTING.md) for the format difference.
 It checks specific outcomes and response markers. It does not compare every

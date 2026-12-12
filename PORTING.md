@@ -76,6 +76,26 @@ containing a parent traversal below the project items root falls back
 to that root. Destination entries are created exclusively to avoid
 overwriting a file created after the name check.
 
+## Settings files
+
+The Linux CLI and IPC shell load settings from the executable directory
+resolved through `/proc/self/exe`. In-memory engine sessions opt in explicitly.
+Lists leave the directory untouched. A settings update saves each changed
+configuration once, using a private temporary file and atomic rename. As in
+Rust, an update response indicates that the in-memory values changed. A
+failed disk write can leave the previous settings in effect after restart.
+Documents are limited to 4096 bytes. Missing or undecodable documents use
+the configuration defaults.
+
+The pinned Rust `GeneralSettingsConfig` and `ScanSettingsStore` both use
+`scan_settings.json`. Each can overwrite the other's settings. Omega writes
+`general_settings.json` separately and keeps the Rust names
+`scan_settings.json` and `memory_settings.json`. When no general file is
+readable, Omega also checks the scan file for a legacy general delay.
+Before replacing such a file with a scan update, it publishes the nonzero
+delay to the new location without overwriting any existing general file.
+If migration fails, the old scan file stays intact.
+
 ## Executable progression
 
 1. Preserve primitive region/filter geometry and cross-package headless tests.
