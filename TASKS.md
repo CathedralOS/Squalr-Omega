@@ -13,7 +13,7 @@ and upstream.json.
   line buffer. Verify a command across a page boundary, EOF without a newline
   and input errors. Cover long argv lists and HTTP hostnames in the executable,
   lift remaining command-specific token limits and match Rust whitespace and
-  quoting rules. Keep the IPC shell alive when stdin closes.
+  quoting rules.
 - **PROJECT-STORAGE.** Move the remaining large project and command
   temporaries off the native stack. Lift the project list, path, metadata
   file, pending directory and project item limits.
