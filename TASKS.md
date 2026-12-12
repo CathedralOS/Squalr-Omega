@@ -3,10 +3,11 @@
 The target covers the pinned CLI, headless engine, TUI and GUI. See PORTING.md
 and upstream.json.
 
-- **NATIVE-CLI-AND-DIFFERENTIAL-VERIFICATION.** Finish building and executing
-  the native `linux_x86_64` `squalr-cli` binary and verify it differentially
+- **NATIVE-CLI-AND-DIFFERENTIAL-VERIFICATION.** Finish comparing the native
+  `linux_x86_64` `squalr-cli` binary
   against pinned upstream Rust `squalr-cli`
-  (`568aa7589b68b2fd4621cc66c6dde23fa14c7f50`): one-shot commands, interactive
+  (`568aa7589b68b2fd4621cc66c6dde23fa14c7f50`): one-shot commands (including help,
+  version, settings formatting and parser diagnostics), interactive
   REPL, live TCP `--http-ipc` (`/health`, `/events`, `/command`, `404`), disk
   project lifecycle (`project create`/`open`/`save`/`export`/`close`/`delete`,
   `project-items`, `project-symbols`), and live child-process `/proc/<pid>/maps`
@@ -16,10 +17,9 @@ and upstream.json.
   and input errors. Cover long argv lists and HTTP hostnames in the executable,
   lift remaining command-specific token limits and match Rust whitespace and
   quoting rules. Keep the IPC shell alive when stdin closes.
-- **PROJECT-STORAGE.** Replace the large by-value `ProjectLoadContext`
-  transfers in the directory walk. Frame planning reports a 7,599,442,216-byte
-  frame. Move the remaining large project and command temporaries off the
-  native stack. Lift project list, path and metadata file limits.
+- **PROJECT-STORAGE.** Move the remaining large project and command
+  temporaries off the native stack. Lift the project list, path, metadata
+  file, pending directory and project item limits.
 - **UNBOUNDED-SNAPSHOT-MULTI-REGION-STORAGE.** Wire
   `LiveProcessRegionScanner` (`StripPool` 8-worker 256-bit SIMD +
   `VirtualMemoryByteBuffer` `OsPageMemory` pages) directly into

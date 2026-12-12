@@ -10,9 +10,10 @@ target access. The CLI entry and its read/dispatch/print loop are also present.
 Source presence does not establish native acceptance or complete Rust parity.
 
 The Linux x86-64 `squalr-tests` entry exercises parallel strip scans, settings,
-virtual-memory storage, project metadata and symbol catalog round trips,
-the command driver, snapshot paging and geometry. The final success line is
-`Squalr geometry: PASS`. The full CLI still needs native acceptance.
+virtual-memory storage, project metadata, directory loads and symbol catalog
+round trips, the command driver, snapshot paging and geometry. The final
+success line is `Squalr geometry: PASS`. The Linux x86-64 CLI runs one-shot
+commands, including `project create`, `project open` and `plugins list`.
 See [TASKS.md](TASKS.md) and [PORTING.md](PORTING.md) for the remaining
 work and acceptance contract.
 
