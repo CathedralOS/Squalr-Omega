@@ -213,7 +213,9 @@ select a project and `r` to reload the list. Press `/` to filter by name as
 you type. Enter or Down keeps the filter. Backspace edits it, Ctrl+U clears
 it and Escape cancels it. Press `n` to create a project or `e` to rename
 the selection. Ctrl+U clears the suggested name, Enter submits and Escape
-cancels. Windows and macOS report unavailable storage.
+cancels. Press Enter or `o` to open the selection and `c` to close the active
+project. **`x` and Delete immediately remove the selected project directory
+and its contents.** Windows and macOS report unavailable storage.
 
 Press F3 to edit General, Memory and Scan settings. Left and Right or
 `[` and `]` change category. Up, Down, Home and End select a field. Space

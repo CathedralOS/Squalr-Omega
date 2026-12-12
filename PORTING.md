@@ -57,6 +57,15 @@ The pending log holds two project metadata snapshots between drains.
 Catalog invalidation and close events use ordinary queue entries, so a
 rename can retain both identities and both directory notifications.
 
+Project selection invokes open, close and delete synchronously. The active
+marker comes from the engine's opened project. The Rust pane clears its
+local selection of the active project when that project is deleted. This
+port closes the corresponding engine session too, so the privileged
+catalog and watcher cannot retain deleted state. Opening and closing
+borrow the project catalog directly for the same registry update that
+handles a set-project-symbols request. Hierarchy and symbol panes are
+still pending.
+
 The TUI reads all three settings categories at standalone startup. F3 uses
 the CLI's typed list and set executors synchronously. Edits send the full
 selected category. A pending numeric edit grows in page-backed storage.
