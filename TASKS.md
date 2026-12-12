@@ -9,8 +9,10 @@ and upstream.json.
   `tools/verify-cli-e2e` to custom value parsers,
   project items, layout and resolver changes, and symbol deletion by key.
 - **PROJECT-SYMBOLS.** Lift the module, layout and field limits. Finish
-  module field and range deletion, resolver dependency validation and
-  layout reference updates when renaming a type.
+  module field and range deletion, name deduplication, resolver dependency
+  validation and layout reference updates when renaming a type. Complete
+  field parsing for count and display resolvers, active conditions and
+  display formats.
 - **CLI-INPUT-PARITY.** Match Rust error streams and system-specific causes
   on stdin, HTTP resolution and bind failures. Lift remaining command-specific
   token limits and verify each
