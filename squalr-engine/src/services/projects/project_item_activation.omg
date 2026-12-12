@@ -1,0 +1,239 @@
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/numeric/numeric_conversion.omg as numeric;
+use {squalr_engine_api}/src/commands/memory/freeze/memory_freeze_request.omg as freeze;
+use {squalr_engine_api}/src/commands/memory/freeze/memory_freeze_target.omg as freeze_target;
+use {squalr_engine_api}/src/structures/memory/symbolic_pointer_chain.omg as link;
+use {squalr_engine_api}/src/structures/structs/owned_symbolic_pointer_chain.omg as owned;
+use {squalr_engine_api}/src/utils/whitespace.omg;
+use {squalr_engine_projects}/src/project/serialization/project_item_address_target.omg as codec;
+use src/command_executors/project_items/project_item_path_utils.omg as props;
+use {squalr_engine_api}/src/commands/command_line/args_utils.omg as bytes;
+use {squalr_engine_api}/src/structures/projects/project_items/project_item_pair.omg as pair;
+use {squalr_engine_api}/src/structures/projects/project_items/project_item.omg as item;
+use {squalr_engine_api}/src/structures/projects/project_items/project_item_ref.omg as reference;
+use {squalr_engine_api}/src/structures/projects/project_string_list.omg as paths;
+
+// Visit each stored item once, including when several requested roots
+// contain it. Only a real state transition warrants a notification.
+public machine apply_project_item_activation(
+    items: @mutable [|pair|::ProjectItemPair],
+    requested: @|paths|::ProjectStringList,
+    active: bool,
+    targets: @mutable |freeze|::MemoryFreezeTargetList
+) -> bool
+    requires items.length <= 64
+{
+    targets.count = 0;
+    walk(items, requested, active, targets, 0, false)
+
+    machine walk(
+        items: @mutable [|pair|::ProjectItemPair],
+        requested: @|paths|::ProjectStringList,
+        active: bool,
+        targets: @mutable |freeze|::MemoryFreezeTargetList,
+        index: u64,
+        changed: bool
+    ) -> bool
+        terminates by (index, items.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < items.length {
+            true -> {
+                let updated: bool = update(@mutable items[index], requested, active, targets);
+                walk(items, requested, active, targets, index + 1, changed || updated)
+            },
+            false -> changed
+        }
+    }
+
+    machine update(
+        entry: @mutable |pair|::ProjectItemPair,
+        requested: @|paths|::ProjectStringList,
+        active: bool,
+        targets: @mutable |freeze|::MemoryFreezeTargetList
+    ) -> bool {
+        let path: @[u8] = |reference|::project_item_ref_get_project_item_path(|pair|::project_item_pair_get_project_item_ref(entry));
+        transition |item|::project_item_get_is_activated(@entry.project_item) != active && selected(path, requested, 0) {
+            true -> {
+                |item|::project_item_set_activated(@mutable entry.project_item, active);
+                collect_address_target(@entry.project_item, targets);
+                true
+            },
+            false -> false
+        }
+    }
+
+    machine selected(
+        path: @[u8],
+        requested: @|paths|::ProjectStringList,
+        index: u64
+    ) -> bool
+        terminates by (index, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition {
+            index >= 64 || index >= |paths|::project_string_list_get_string_count(requested) -> false,
+            starts_with(path, |paths|::project_string_list_get_string(requested, index), 0, 0) -> true,
+            _ -> selected(path, requested, index + 1)
+        }
+    }
+}
+
+// Path::starts_with compares components. Repeated separators and inner
+// "." components are insignificant. A leading "/" or "." is significant.
+machine starts_with(
+    path: @[u8],
+    prefix: @[u8],
+    position: u64,
+    requested: u64
+) -> bool
+    requires position <= path.length && requested <= prefix.length
+    terminates by (requested, prefix.length) -> |nat|::Nat::BoundedDistance
+{
+    let p: u64 = next(path, position);
+    let r: u64 = next(prefix, requested);
+    transition {
+        r >= prefix.length -> true,
+        p >= path.length -> false,
+        _ -> {
+            let end: u64 = finish(path, p + 1);
+            let limit: u64 = finish(prefix, r + 1);
+            transition |bytes|::arg_bytes_equal(@path[p..end], @prefix[r..limit]) {
+                true -> starts_with(path, prefix, end, limit),
+                false -> false
+            }
+        }
+    }
+
+    machine next(
+        text: @[u8],
+        cursor: u64
+    ) -> u64
+        requires cursor <= text.length
+        ensures result >= cursor && result <= text.length
+        terminates by (cursor, text.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition {
+            cursor == 0 || cursor >= text.length -> cursor,
+            text[cursor] == 47 -> next(text, cursor + 1),
+            text[cursor] == 46 && (cursor + 1 == text.length || text[cursor + 1] == 47) -> next(text, cursor + 1),
+            _ -> cursor
+        }
+    }
+
+    machine finish(
+        text: @[u8],
+        cursor: u64
+    ) -> u64
+        requires cursor <= text.length
+        ensures result >= cursor && result <= text.length
+        terminates by (cursor, text.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition {
+            cursor == 1 && text[0] == 47 -> cursor,
+            cursor < text.length && text[cursor] != 47 -> finish(text, cursor + 1),
+            _ -> cursor
+        }
+    }
+}
+
+// Only address items with a nonblank type and a complete numeric chain
+// yield freeze targets. An unresolved link never becomes an address of zero.
+machine collect_address_target(
+    item: @|item|::ProjectItem,
+    targets: @mutable |freeze|::MemoryFreezeTargetList
+) {
+    match |props|::item_is_address_type(item) {
+        true -> read_address(item, targets),
+        false -> {}
+    }
+
+    machine read_address(
+        item: @|item|::ProjectItem,
+        targets: @mutable |freeze|::MemoryFreezeTargetList
+    ) {
+        mutable type_id: [u8; 256];
+        let len: u64 = |props|::item_read_utf8_prop(item, "symbolic_struct_definition_reference", @mutable type_id);
+        match len > 0 && len <= 256 {
+            true -> prepare(item, @type_id[0..len], targets),
+            false -> {}
+        };
+    }
+
+    machine prepare(
+        item: @|item|::ProjectItem,
+        type_id: @[u8],
+        targets: @mutable |freeze|::MemoryFreezeTargetList
+    ) {
+        mutable chain: |owned|::OwnedSymbolicPointerChain = |owned|::owned_symbolic_pointer_chain_default();
+        match |whitespace|::trim_start(type_id) < type_id.length {
+            true -> {
+                match |codec|::read(item, @mutable chain) {
+                    |codec|::Read::Loaded -> collect_chain(@chain, type_id, targets),
+                    |codec|::Read::Missing -> {
+                        mutable module_name: [u8; 256];
+                        let old: |props|::DirectAddress = |props|::read_direct_address(item, @mutable module_name);
+                        match old.valid && old.module_len <= 256 {
+                            true -> {
+                                let direct: |freeze_target|::MemoryFreezeTarget = |freeze_target|::memory_freeze_target_new(
+                                    old.address,
+                                    @module_name[0..old.module_len],
+                                    type_id,
+                                    chain.pointer_size
+                                );
+                                _ = |freeze|::memory_freeze_target_list_push(targets, @direct);
+                            },
+                            false -> {}
+                        };
+                    },
+                    |codec|::Read::Invalid -> {}
+                };
+            },
+            false -> {}
+        };
+    }
+
+    machine collect_chain(
+        chain: @|owned|::OwnedSymbolicPointerChain,
+        type_id: @[u8],
+        targets: @mutable |freeze|::MemoryFreezeTargetList
+    ) {
+        let root: |link|::SymbolicLinkOffset = |link|::symbolic_pointer_chain_link_as_offset(@chain.links[0]);
+        match chain.link_count > 0 && chain.link_count <= 33 && root.found && root.offset >= 0 {
+            true -> {
+                let address: u64 = |numeric|::narrow_i64_to_u64_wrapping(root.offset);
+                mutable request: |freeze_target|::MemoryFreezeTarget = |freeze_target|::memory_freeze_target_new(
+                    address,
+                    |owned|::owned_symbolic_pointer_chain_get_module_name(chain),
+                    type_id,
+                    chain.pointer_size
+                );
+                match copy_tail(chain, @mutable request, 1) {
+                    true -> {
+                        _ = |freeze|::memory_freeze_target_list_push(targets, @request);
+                    },
+                    false -> {}
+                };
+            },
+            false -> {}
+        };
+    }
+
+    machine copy_tail(
+        chain: @|owned|::OwnedSymbolicPointerChain,
+        freeze_target: @mutable |freeze_target|::MemoryFreezeTarget,
+        index: u64
+    ) -> bool
+        terminates by (index, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition {
+            index >= chain.link_count -> true,
+            index >= 64 -> false,
+            _ -> {
+                let segment: |link|::SymbolicLinkOffset = |link|::symbolic_pointer_chain_link_as_offset(@chain.links[index]);
+                transition segment.found && |freeze_target|::memory_freeze_target_push_pointer_offset(freeze_target, segment.offset) {
+                    true -> copy_tail(chain, freeze_target, index + 1),
+                    false -> false
+                }
+            }
+        }
+    }
+}

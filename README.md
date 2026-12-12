@@ -78,6 +78,7 @@ missing subcommands, prompt summaries, input split
 across pages, Unicode trimming, invalid UTF-8, settings restarts with both
 small and multi-page documents, disk project lifecycle, address item
 creation, renaming, moves and property persistence after reopening,
+activation by folder, overlapping paths and a 65-item selection,
 unresolved and resolved symbolic links across restarts,
 symbol edits, nested layout sizes,
 layout renames and deletions, union and module ordering, field sizing and
