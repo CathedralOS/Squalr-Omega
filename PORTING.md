@@ -123,8 +123,11 @@ has already changed the open catalog when it detects a cycle. The next
 edit observes that state and can repair it. Omega traverses fields in
 declaration order, so a cycle message may start at a different field than
 Rust's hash map iteration. Resolver JSON currently supports Literal,
-LocalField, TypeSize, Binary and Conditional nodes. Invalid JSON still gets
-a generic diagnostic in the port.
+LocalField, TypeSize, Binary and Conditional nodes. Literal values use
+the full signed 128-bit range. Decimal conversion operates on the two
+64-bit words already used by the evaluator and rejects magnitudes beyond
+the corresponding sign's limit. Invalid JSON still gets a generic
+diagnostic in the port.
 
 Layout upserts sort identifiers stably using ASCII case folding. Renames
 and deletions retarget exact type references in claims, module fields and

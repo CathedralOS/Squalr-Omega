@@ -10,8 +10,8 @@ and upstream.json.
   project items and the remaining resolver node types.
 - **PROJECT-SYMBOLS.** Lift the module, layout, resolver and field limits,
   including the 32-byte nested type identifier limit. Complete symbol path
-  and pointer chain resolver JSON, full-width integer literals and the
-  pinned JSON parser's error detail.
+  and pointer chain resolver JSON and match the pinned JSON parser's
+  error detail.
 - **CLI-INPUT-PARITY.** Match Rust error streams and system-specific causes
   on stdin, HTTP resolution and bind failures. Lift remaining command-specific
   token limits and verify each
