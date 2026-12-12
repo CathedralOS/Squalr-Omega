@@ -168,7 +168,7 @@ workspaces, package-local aliases, dependency diamonds and independent roots.
 | `squalr-engine-session`, `squalr-engine`, `squalr-engine-projects` | Sessions, command execution and project data |
 | `plugins/*` | Existing headless plugin package boundaries; implementation unported |
 | `squalr-cli`, `squalr-tests` | CLI application and headless acceptance application |
-| `squalr-tui` | Terminal workspaces, resize, navigation and engine-backed Settings and Plugins panes |
+| `squalr-tui` | Terminal workspaces, project list, Settings and Plugins |
 | `squalr` | Windows desktop docking, software drawing and session plugin controls |
 
 Preserve the CLI command model, terminal workspaces and graphical workflows of
@@ -207,6 +207,11 @@ and uses virtual terminal output. The shell polls for input and size changes
 every 100 ms. It lays out the workspace panes below a seven-row header and
 clips text to the available width.
 
+On Linux, press F1 to browse saved projects. Use Up, Down, Home and End to
+select a project and `r` to reload the list. Press `/` to filter by name as
+you type. Enter or Down keeps the filter. Backspace edits it, Ctrl+U clears
+it and Escape cancels it. Windows and macOS report unavailable storage.
+
 Press F3 to edit General, Memory and Scan settings. Left and Right or
 `[` and `]` change category. Up, Down, Home and End select a field. Space
 toggles a switch, `+` and `-` step a number, and `<` and `>` cycle choices.
@@ -221,7 +226,7 @@ a plugin, Space or Enter to change enablement and `r` to refresh. The list
 follows the selected plugin across refreshes. Changes last for the session.
 The other panes currently show their titles and focus state.
 
-Run the layout, settings, plugin and navigation checks with
+Run the layout, project list, settings, plugin and navigation checks with
 `omega build --compare-tests squalr-tui/build.omg` on a supported host.
 
 Tests may supply captured bytes, deterministic allocation/target failures and
