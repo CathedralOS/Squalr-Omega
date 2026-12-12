@@ -47,11 +47,13 @@ the application's dependency edges.
 
 Build Rust `squalr-cli` from the exact revision in [upstream.json](upstream.json)
 with its pinned toolchain and lockfile. Set `RUST_CLI` to the absolute path
-of that binary. The native verifier runs 28 checks per CLI with the controlled
+of that binary. The native verifier runs 29 checks per CLI with the controlled
 child enabled. These cover long argument lists, invalid HTTP bind addresses,
 shell quoting, command aliases, nested help, missing subcommands, prompt
 summaries, input split across pages, invalid UTF-8, disk project lifecycle,
 loopback HTTP IPC, a scan of the fixture, an update and two follow-up scans.
+The export check records Rust’s serialization failure separately from the
+complete Omega file. See [PORTING.md](PORTING.md) for the format difference.
 It checks specific outcomes and response markers. It does not compare every
 field, log line or command.
 

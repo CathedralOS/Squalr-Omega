@@ -1,4 +1,4 @@
-// Pure-Omega native full 23-check differential E2E verifier for `squalr-cli`.
+// Pure-Omega native differential E2E verifier for `squalr-cli`.
 //
 // Runs one-shot flags, interactive REPL, disk project lifecycle, live TCP
 // `--http-ipc`, and live `/proc/<pid>` child-process scan/write/rescan checks
@@ -1080,6 +1080,8 @@ reaches |prog_auth|::ProgramLaunch + |time_host|::TimeHost {
         blocks? |time_host|::TimeHost::sleep(250);
         _ = blocks? |cproc|::ConsoleProcessService::write_pipe(@child.stdin, "project save\n");
         blocks? |time_host|::TimeHost::sleep(250);
+        _ = blocks? |cproc|::ConsoleProcessService::write_pipe(@child.stdin, "project export\n");
+        blocks? |time_host|::TimeHost::sleep(250);
         _ = blocks? |cproc|::ConsoleProcessService::write_pipe(@child.stdin, "project close\n");
         blocks? |time_host|::TimeHost::sleep(250);
         _ = blocks? |cproc|::ConsoleProcessService::write_pipe(@child.stdin, "quit\n");
@@ -1449,6 +1451,74 @@ reaches |proc_auth|::StandardOutput
     }
 }
 
+data DiskChecks [copy] {
+    lifecycle: bool;
+    export_ok: bool;
+}
+
+// At the pinned revision serde_json stops at the first ProjectItemRef
+// map key. Check that failure explicitly on Rust, and check the complete
+// path-keyed document on Omega. Both must emit the same ProjectInfo shape.
+machine verify_export(proj_dir: @[u8], leaf: @[u8], rust: bool) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    mutable path: LineBuf;
+    path.len = 0;
+    line_push_bytes(@mutable path, proj_dir);
+    line_push_bytes(@mutable path, "/export/");
+    line_push_bytes(@mutable path, leaf);
+    line_push_bytes(@mutable path, ".json");
+    transition path.len > 0 && path.len <= LINE_CAP {
+        true -> blocks? inspect(@path.bytes[0..path.len], leaf, rust),
+        false -> (false)
+    }
+
+    machine inspect(path: @[u8], leaf: @[u8], rust: bool) -> bool
+    blocks?
+    terminates?
+    {
+        transition |byte_obs|::no_nul(path) {
+            true -> blocks? read_export(path, leaf, rust),
+            false -> (false)
+        }
+    }
+
+    machine read_export(path: @[u8], leaf: @[u8], rust: bool) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    terminates?
+    {
+        mutable bytes: [u8; 8192];
+        let result: |fs|::IoResult = blocks? |fs|::Filesystem::read_all(path as + |paths|::Path, @mutable bytes[..], 8192);
+        let size: u64 = match result {
+            |fs|::IoResult::Ok { count } -> count,
+            _ -> 0
+        };
+        transition size > 0 && size < 8192 {
+            true -> check(@bytes[0..size], leaf, rust),
+            false -> (false)
+        }
+    }
+
+    machine check(bytes: @[u8], leaf: @[u8], rust: bool) -> bool
+    terminates?
+    {
+        let common: bool = contains_bytes(bytes, "{\"project_info\":{\"project_name\":")
+            && contains_bytes(bytes, leaf)
+            && contains_bytes(bytes, "\"project_file_path\":")
+            && contains_bytes(bytes, "\"project_symbol_catalog\":")
+            && contains_bytes(bytes, "\"plugin_configuration\":null},\"project_items\":{");
+        transition {
+            !common || bytes.length == 0 -> (false),
+            rust -> (bytes[bytes.length - 1] == 123 && !contains_bytes(bytes, "\"item_type\":")),
+            _ -> (bytes[bytes.length - 1] == 125 && contains_bytes(bytes, "/project_items\":{\"item_type\":{\"project_item_type_id\":\"directory\"}")
+                && contains_bytes(bytes, "\"properties\":{\"symbolic_struct_ref\":"))
+        }
+    }
+}
+
 machine verify_one_binary(
     label: @[u8],
     bin_path: @[u8],
@@ -1468,7 +1538,7 @@ reaches |proc_auth|::StandardOutput
       + |net_auth|::NetworkInitiateContact
       + |net_auth|::NetworkSend
       + |net_auth|::NetworkReceive
-      + |fs_auth|::FilesystemMetadataQuery {
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
     // 1. --help
     let a_help: [@[u8]; 1] = ["--help"];
     let r_help: ChildRunRes = blocks? run_cli_piped(bin_path, @a_help[..], "", bufs);
@@ -1618,7 +1688,7 @@ reaches |proc_auth|::StandardOutput
     record_check(tally, label, "settings_scan_list", r_sscan.ok_exit && res_has_marker(bufs, r_sscan, "\"results_page_size\": ")
         && res_has_marker(bufs, r_sscan, "\"floating_point_tolerance\": \"") && !res_has_marker(bufs, r_sscan, "Tolerance10E"));
 
-    // 9. Disk project lifecycle (create -> project.json -> REPL open/save/close -> delete)
+    // 9. Disk project lifecycle (create -> project.json -> REPL open/save/export/close -> delete)
     mutable proj_buf: [u8; 256];
     let proj_len: u64 = join_path_buf(work_dir, proj_leaf, @mutable proj_buf);
     mutable pjson_buf: [u8; 256];
@@ -1626,11 +1696,16 @@ reaches |proc_auth|::StandardOutput
         true -> join_path_buf(@proj_buf[0..proj_len], "project.json", @mutable pjson_buf),
         _ -> 0
     };
-    let ok_proj: bool = match proj_len > 0 && proj_len <= PATH_CAP && pjson_len > 0 && pjson_len <= PATH_CAP {
-        true -> blocks? check_disk_lifecycle(bin_path, @proj_buf[0..proj_len], @pjson_buf[0..pjson_len], bufs),
-        _ -> false
+    let rust: bool = slice_eq(label, "rust");
+    let disk: DiskChecks = match proj_len > 0 && proj_len <= PATH_CAP && pjson_len > 0 && pjson_len <= PATH_CAP {
+        true -> blocks? check_disk_lifecycle(bin_path, @proj_buf[0..proj_len], @pjson_buf[0..pjson_len], proj_leaf, rust, bufs),
+        _ -> DiskChecks { lifecycle: false, export_ok: false }
     };
-    record_check(tally, label, "project_disk_lifecycle", ok_proj);
+    record_check(tally, label, "project_disk_lifecycle", disk.lifecycle);
+    match rust {
+        true -> record_check(tally, label, "project_export_rust_key_error", disk.export_ok),
+        false -> record_check(tally, label, "project_export_path_keys", disk.export_ok)
+    };
 
     // 10-13. Live TCP --http-ipc (/health, /events, 404, POST /command)
     blocks? run_http_ipc_suite(label, bin_path, port_a, bufs, tally);
@@ -1708,19 +1783,22 @@ reaches |proc_auth|::StandardOutput
         bin_path: @[u8],
         proj_dir: @'p [u8],
         pjson_path: @[u8],
+        leaf: @[u8],
+        rust: bool,
         bufs: @mutable IoBuffers
-    ) -> bool
+    ) -> DiskChecks
     blocks?
     terminates?
-    reaches |prog_auth|::ProgramLaunch + |time_host|::TimeHost + |fs_auth|::FilesystemMetadataQuery {
+    reaches |prog_auth|::ProgramLaunch + |time_host|::TimeHost + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
         let a_cr: [@'p [u8]; 4] = ["project", "create", "-p", proj_dir];
         let r_cr: ChildRunRes = blocks? run_cli_piped(bin_path, @a_cr[..], "", bufs);
         let has_json: bool = blocks? path_is_file(pjson_path);
         let repl_ok: bool = blocks? run_paced_project_repl(bin_path, proj_dir, bufs);
+        let exported: bool = blocks? verify_export(proj_dir, leaf, rust);
         let a_del: [@'p [u8]; 4] = ["project", "delete", "-p", proj_dir];
         let r_del: ChildRunRes = blocks? run_cli_piped(bin_path, @a_del[..], "", bufs);
         let gone: bool = !(blocks? path_exists(proj_dir));
-        r_cr.ok_exit && has_json && repl_ok && r_del.ok_exit && gone
+        DiskChecks { lifecycle: r_cr.ok_exit && has_json && repl_ok && r_del.ok_exit && gone, export_ok: exported }
     }
 }
 
@@ -1793,7 +1871,7 @@ reaches |proc_auth|::ProcessArguments
           + |net_auth|::NetworkInitiateContact
           + |net_auth|::NetworkSend
           + |net_auth|::NetworkReceive
-          + |fs_auth|::FilesystemMetadataQuery {
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
         mutable bufs: IoBuffers;
         mutable tally: Tally = Tally { passed: 0, total: 0 };
         let wl: u64 = match cfg.work_len <= PATH_CAP { true -> cfg.work_len, _ -> PATH_CAP };
