@@ -230,8 +230,11 @@ project directory and all its files.**
 Double-click a project or select it and press Enter to open its item tree.
 Click a folder's plus or minus sign or double-click its row to expand or
 collapse it. Right expands a folder or moves to its first child. Left
-collapses a folder or selects its parent. Use **Close** to return to the
-project list. The desktop item tree is read-only.
+collapses a folder or selects its parent. Click **New Folder** to create
+a folder inside the selected folder or beside the selected file. With no
+selection it goes at the project root. Click empty space or press Left on
+a collapsed top-level row to clear the selection. The new folder is selected
+and its parents expand. Use **Close** to return to the project list.
 
 To choose a folder, place `project_settings.json` beside the executable.
 For example, use `{"projects_root":"D:/Projects","project_update_interval_ms":200}`.
@@ -350,8 +353,9 @@ Run the executable from a fresh scratch directory containing only a
 The check requires that root, creates two projects there, rejects invalid
 and duplicate names, and renames the second project to `Café Ω`.
 It verifies Unicode paste and rejects an oversized paste using private
-text blocks. It opens the new project, verifies the empty tree, closes
-it and checks Cancel before confirming deletion of the renamed project.
+text blocks. It opens the empty project, creates a folder and two children,
+then reopens it to verify the names and order. It checks Cancel before
+confirming deletion of the renamed project.
 The first project must remain.
 
 For a Windows DPI check, build with
@@ -442,16 +446,17 @@ with `s`, Left or `h`. With an item selected, press Tab to inspect its fields
 in Struct Viewer. Up and Down wrap through fields. Use `[` and `]` to cycle
 integer display formats. Shift+Tab returns to the tree.
 
-**Project items and symbols are read-only on Windows.** The following
-editing commands are available on Linux.
+On Linux and Windows, press `n` in the tree to create a folder in the
+selected directory or beside the selected file. Enter accepts the suggested
+name, Ctrl+U clears it and Escape cancels.
+
+The following item and symbol editing commands are available on Linux.
 
 Space toggles activation for the selection and its descendants. The
 checkboxes show activation even when a freeze fails. Check the status
 line for failed targets.
 
-Press `n` in the tree to create a folder in the selected directory or
-beside the selected file. Enter accepts the suggested name, Ctrl+U clears
-it and Escape cancels. To delete an item, press `x` or Delete twice on
+To delete an item, press `x` or Delete twice on
 the same path. **Confirming deletion of a folder removes its contents.**
 The `project_items` root stays in place.
 

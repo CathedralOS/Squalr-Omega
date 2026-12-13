@@ -79,8 +79,18 @@ the desktop and terminal. Both views walk visible rows in preorder and
 retain the properties in the session. The desktop caches the item labels
 and hides the synthetic root even for an empty project, matching the
 pinned desktop tree. Opening and closing run synchronously in the message
-pump. The desktop supports single selection and folder navigation.
-Item edits, multi-selection, drag and drop, and live previews are pending.
+pump. The desktop exposes New Folder directly while the other choices
+in the pinned Add menu are pending. It selects the new folder by path,
+expands its ancestors and preserves the other expanded branches.
+Multi-selection, drag and drop, other edits and live previews are pending.
+
+Windows folder creation takes one valid Windows name under a loaded
+project directory. The executor checks the ancestors again before
+creating a child, reloads the tree and normalizes its order. It updates
+only `manifest.sort_order` in the original metadata through an exclusive
+`project.tmp` sibling. A failed load or save keeps the previous tree and
+tries to remove only the newly created empty directory. The Rust command
+allows recursive parent creation and leaves new directories on failure.
 
 The Windows desktop asks for confirmation before deleting a project.
 The terminal follows the pinned immediate keyboard action. Both pass
@@ -379,12 +389,12 @@ engine's freeze handler. Address and pointer rows start with the stored
 freeze value or `??`, matching the initial Rust tree. Pointer targets and
 live previews from virtual snapshots are pending.
 
-The Linux tree uses the project name editor for new directories and scans
+On Linux and Windows the tree uses the name editor for new folders and scans
 the target's children for the first free name in the sequence
 `New Folder`, `New Folder 2`, and so on. It applies the same name limits
-as the project editor. The create and delete requests use paths relative
+as the project editor. Creation and Linux deletion use paths relative
 to the opened project directory, including the `project_items` component.
-The pane keeps a pending delete confirmation by path across refreshes
+The Linux pane keeps a pending delete confirmation by path across refreshes
 while the item exists. Confirming it consumes the pending path. Opening
 another project clears it. The pane refuses to remove the synthetic root.
 

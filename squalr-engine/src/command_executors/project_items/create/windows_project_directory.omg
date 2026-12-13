@@ -1,0 +1,189 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+use {system}/filesystem.omg;
+use {system}/filesystem_host.omg as paths;
+use {squalr_engine_api}/src/commands/command_line/args_utils.omg as args;
+use {squalr_engine_api}/src/commands/project_items/create/project_items_create_request.omg as requests;
+use {squalr_engine_api}/src/commands/project_items/create/project_items_create_response.omg as responses;
+use {squalr_engine_api}/src/structures/projects/project.omg;
+use {squalr_engine_api}/src/structures/projects/project_info.omg as info;
+use {squalr_engine_api}/src/structures/projects/project_items/project_item_ref.omg as reference;
+use {squalr_engine_api}/src/structures/projects/project_items/project_item_type_ref.omg as kind;
+use {squalr_engine_projects}/src/project/serialization/project_serialization.omg as serialization;
+use {squalr_engine_session}/src/engine_unprivileged_state.omg as session;
+use {squalr_engine_session}/src/projects/project_manager.omg as manager;
+use src/command_executors/project/open/windows_project_open.omg as loader;
+use src/command_executors/project/windows_project_folder.omg as folder;
+use src/command_executors/project_items/project_item_sort_order.omg as sort;
+use src/command_executors/project_items/windows_project_item_order.omg as order;
+
+// Both frontends select a node by its full path. Send the same project-relative
+// parent as the pinned ProjectItemsCreateRequest.
+public machine create_at(
+    state: @mutable |session|::EngineUnprivilegedState,
+    parent: @[u8],
+    name: @[u8]
+) -> |responses|::ProjectItemsCreateResponse
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+{
+    let directory: @[u8] = |info|::project_info_get_project_directory(@state.project_manager.opened_project.project_info);
+    transition state.project_manager.has_opened_project && directory.length > 0 && directory.length < parent.length && parent.length <= 512 && |args|::arg_starts_with(
+            parent,
+            directory
+        ) && parent[directory.length] == 47 && |folder|::valid_name(name) {
+        true -> {
+            mutable request: |requests|::ProjectItemsCreateRequest = |requests|::project_items_create_request_new();
+            |requests|::project_items_create_request_set_parent_directory_path(@mutable request, @parent[directory.length + 1..parent.length]);
+            |requests|::project_items_create_request_set_project_item_name(@mutable request, name);
+            |requests|::project_items_create_request_set_is_directory(@mutable request, true);
+            blocks? execute(state, @request)
+        },
+        false -> |responses|::project_items_create_response_default()
+    }
+}
+
+public machine execute(
+    state: @mutable |session|::EngineUnprivilegedState,
+    request: @|requests|::ProjectItemsCreateRequest
+) -> |responses|::ProjectItemsCreateResponse
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+{
+    mutable response: |responses|::ProjectItemsCreateResponse = |responses|::project_items_create_response_new();
+    let success: bool = match
+    state.project_manager.has_opened_project && request.is_directory {
+        true -> blocks? stage(@state.project_manager.opened_project, @mutable state.project_load, request, @mutable response), false -> false
+    }
+    ;
+    match success {
+        true -> {
+            |manager|::project_manager_set_opened_project(@mutable state.project_manager, @state.project_load.project);
+            |session|::engine_unprivileged_state_notify_project_items_changed(state);
+            response.success = true;
+        },
+        false -> {}
+    };
+    response
+}
+
+machine stage(
+    opened: @|project|::Project,
+    context: @mutable |serialization|::ProjectLoadContext,
+    request: @|requests|::ProjectItemsCreateRequest,
+    response: @mutable |responses|::ProjectItemsCreateResponse
+) -> bool
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+{
+    let directory: @[u8] = |info|::project_info_get_project_directory(@opened.project_info);
+    let relative: @[u8] = |requests|::project_items_create_request_get_parent_directory_path(request);
+    let name: @[u8] = |requests|::project_items_create_request_get_project_item_name(request);
+    transition directory.length > 0 && directory.length <= 499 && relative.length < 512 - directory.length && |folder|::valid_name(name) {
+        true -> {
+            mutable buffer: [u8; 512];
+            let length: u64 = |serialization|::append_path_component(directory, relative, @mutable buffer);
+            transition length < 512 && name.length < 512 - length && directory.length < length {
+                true -> {
+                    let parent: @[u8] = @buffer[0..length];
+                    transition known_directory(opened, parent) && blocks? ancestors(parent, directory.length) {
+                        true -> {
+                            mutable child: [u8; 512];
+                            let size: u64 = |serialization|::append_path_component(parent, name, @mutable child);
+                            transition size <= 512 {
+                                true -> blocks? create(context, directory, @child[0..size], response),
+                                false -> false
+                            }
+                        },
+                        false -> false
+                    }
+                },
+                false -> false
+            }
+        },
+        false -> false
+    }
+}
+
+machine known_directory(
+    opened: @|project|::Project,
+    path: @[u8]
+) -> bool {
+    let key: |reference|::ProjectItemRef = |reference|::project_item_ref_new(path);
+    let lookup: |project|::ProjectItemLookup = |project|::project_lookup_project_item_index(opened, @key);
+    transition lookup {
+        |project|::ProjectItemLookup::Found { index } ->
+            index < 256 && |args|::arg_bytes_equal(
+                |kind|::project_item_type_ref_get_project_item_type_id(@opened.project_items[index].project_item.item_type),
+                "directory"
+            ),
+        _ -> false
+    }
+}
+
+// A previously opened directory could have been replaced with a junction.
+machine ancestors(
+    path: @[u8],
+    cursor: u64
+) -> bool
+    reaches |fs|::FilesystemMetadataQuery
+    blocks?
+    terminates?
+{
+    transition {
+        cursor >= path.length -> blocks? |folder|::is_directory(path),
+        (path[cursor] == 47 || path[cursor] == 92) && !(blocks? |folder|::is_directory(@path[0..cursor])) -> false,
+        _ -> blocks? ancestors(path, cursor + 1)
+    }
+}
+
+machine create(
+    context: @mutable |serialization|::ProjectLoadContext,
+    directory: @[u8],
+    path: @[u8],
+    response: @mutable |responses|::ProjectItemsCreateResponse
+) -> bool
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+{
+    let result: |filesystem|::UnitResult = blocks? |folder|::reserve(path);
+    let created: bool = result in |filesystem|::UnitResult::Ok;
+    let available: bool = match result {
+        |filesystem|::UnitResult::Ok -> true,
+        |filesystem|::UnitResult::Error { kind } -> kind in |filesystem|::ErrorKind::AlreadyExists && blocks? |folder|::is_directory(path)
+    };
+    let loaded: bool = match available {
+        true -> blocks? |loader|::load(context, directory),
+        false -> false
+    };
+    let saved: bool = match loaded && known_directory(@context.project, path) {
+        true -> {
+            |sort|::normalize_project_item_sort_order(@mutable context.project, directory);
+            blocks? |order|::save(context, directory)
+        },
+        false -> false
+    };
+    match {
+        saved -> |responses|::project_items_create_response_set_created_project_item_path(response, path),
+        created && |bytes|::no_nul(path) -> {
+            // Remove only the empty directory reserved by this request.
+            blocks? remove_empty(path);
+        },
+        _ -> {}
+    };
+    saved
+}
+
+machine remove_empty(
+    path: @[u8]
+)
+    requires |bytes|::no_nul(path)
+    reaches |fs|::FilesystemNamespaceMutation + |fs|::FilesystemMetadataMutation
+    blocks?
+{
+    _ = blocks? |filesystem|::Filesystem::remove_dir(path as + |paths|::Path);
+}
