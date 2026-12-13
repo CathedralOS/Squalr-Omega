@@ -411,6 +411,14 @@ It also checks opening a nested item, inspecting a field, switching to
 symbols, preserving the project after a failed open and closing it. The
 test leaves the fixture unchanged.
 
+To check persistent folder edits on Windows, build with
+`omega build --profile project_order_check squalr-tui/build.omg`.
+Run that executable in a fresh directory with a `project_settings.json`
+containing `{"projects_root":"./project_order_check","project_update_interval_ms":200}`.
+It creates a test project under that root, moves a collapsed folder with
+a child, reopens the project to verify the saved order and moves it back.
+The project remains there for inspection.
+
 On Linux, press F4 to select a process. The list starts with all processes.
 Use Up, Down, Home and End to navigate. Press `/` or Up on the first row to
 search by name. Search ignores ASCII case and surrounding spaces. Enter
@@ -450,6 +458,11 @@ On Linux and Windows, press `n` in the tree to create a folder in the
 selected directory or beside the selected file. Enter accepts the suggested
 name, Ctrl+U clears it and Escape cancels.
 
+On both systems, press `[` to move an item before its previous sibling
+or `]` to move it after its next sibling. The new order is saved with the
+project. Folders move with all their contents, including those hidden by
+a collapsed row.
+
 The following item and symbol editing commands are available on Linux.
 
 Space toggles activation for the selection and its descendants. The
@@ -459,10 +472,6 @@ line for failed targets.
 To delete an item, press `x` or Delete twice on
 the same path. **Confirming deletion of a folder removes its contents.**
 The `project_items` root stays in place.
-
-Press `[` to move an item before its previous sibling or `]` to move it
-after its next sibling. The new order is saved with the project. Folders
-move with all their contents, including those hidden by a collapsed row.
 
 To move an item to another folder, press `m`, select the destination,
 and press `b`. Selecting a file targets its parent folder. Press `u` to

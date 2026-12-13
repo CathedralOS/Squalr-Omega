@@ -398,12 +398,15 @@ The Linux pane keeps a pending delete confirmation by path across refreshes
 while the item exists. Confirming it consumes the pending path. Opening
 another project clears it. The pane refuses to remove the synthetic root.
 
-Sibling reordering walks the full tree in preorder, including collapsed
+On Windows and Linux, sibling reordering walks the full tree in preorder, including collapsed
 descendants. Only the links around the selected sibling pair change
 during the walk. The live graph stays intact until a successful save.
-The TUI passes up to 256 paths to the same sort and save code as the
-CLI, whose request list holds 64. Both normalize paths against the
-opened directory and keep the requested spelling of each known item.
+The TUI passes up to 256 paths to the same sort code as the CLI, whose
+request list holds 64. Both normalize paths against the opened directory
+and keep the requested spelling of each known item. Windows reads the
+latest metadata, ranks the live items in the staging workspace and saves
+the new order before updating the session. It does not reload item files.
+The pinned executor changes the in-memory manifest before saving.
 
 The Linux tree follows the pinned single-source move workflow. It keeps
 a path across navigation and refreshes while the source exists. A file
