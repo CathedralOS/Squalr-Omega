@@ -38,6 +38,15 @@ nested pair. Divider drags keep each neighbor within 10% to 90% of their
 combined space. Weights use integer millionths and cumulative boundaries
 round down to whole pixels.
 
+The title bar is 28 pixels high with two 36-pixel buttons. A pane with
+multiple visible tabs reserves 24 pixels per footer row with two pixels
+between rows. The software renderer uses equal widths within a row and
+a wider target for symbol editors. The Rust footer measures glyphs.
+Maximizing temporarily starts layout at the selected tab group. Other
+panes and dividers have no hit areas until the user restores the layout.
+The maximized window follows tab selection and stays out of the settings
+file. Closing the maximized tab also restores the layout.
+
 Tab headers wrap to keep longer titles accessible. The software renderer
 uses a solid outline for the split preview and a bar for insertion between
 tabs. The desktop uses the pinned 24-pixel drag threshold. The Windows
