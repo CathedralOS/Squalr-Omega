@@ -40,8 +40,26 @@ round down to whole pixels.
 
 Tab headers wrap to keep longer titles accessible. The software renderer
 uses a solid outline for the split preview and a bar for insertion between
-tabs. The desktop uses the pinned 24-pixel drag threshold. Layout changes
-stay in memory until the application exits.
+tabs. The desktop uses the pinned 24-pixel drag threshold. The Windows
+menu toggles visibility without deleting the window or its saved ratio.
+A hidden active tab yields to the first visible sibling. A split divides
+the available space among visible children in proportion to their weights.
+
+The desktop reads and writes the pinned `DockSettingsConfig` JSON beside
+the executable. The reader accepts `Split`, `Tab` and standalone `Window`
+nodes. It removes the retired symbol table, adds missing tabs beside
+their pinned anchors and repairs invalid selections. It rounds positive
+split fractions to millionths. The writer emits a standalone window for a
+singleton group. The Rust loader can keep partial layouts. Here a missing
+base window, an unknown or repeated window, a split with fewer than two
+children or a ratio outside the supported range causes a fallback to the
+default layout. This keeps the finite window set addressable by the menu.
+The reader stages a complete tree before replacing the live layout.
+
+Like engine settings, the layout uses page-backed buffers and atomic
+sibling replacement on Windows. The desktop coalesces drag changes until
+release, loss of capture or shutdown. Loading alone leaves the file alone.
+The layout is frontend state and travels separately from engine settings.
 
 The desktop Settings inspector opens on Memory like the pinned view.
 Both frontends decode the same typed General, Memory and Scan list
