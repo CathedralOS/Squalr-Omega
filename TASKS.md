@@ -16,6 +16,7 @@ and upstream.json.
   on stdin, HTTP resolution and bind failures. Lift remaining command-specific
   token limits, symbolic struct bounds and field error length limits.
   Verify command-specific request construction against the pinned definitions.
+  Lift the 64-task registration and 256-byte task identifier limits.
 - **PROJECT-STORAGE.** Move the remaining large project and command
   temporaries off the native stack. Lift the project list, path, metadata
   file, request path count and project item limits. Support opening the export
@@ -48,7 +49,8 @@ and upstream.json.
   Connect plugin changes to project persistence and process activation.
   Verify interactive terminal modes and resize events on macOS and
   ARM64 hosts.
-- **GUI.** Finish Output dispatch beyond Settings and Plugins.
+- **GUI.** Finish Output dispatch beyond Settings, Plugins, Registry
+  and Trackable Tasks.
   Implement the remaining panes beyond Output, Plugins and Settings.
   Connect plugin changes to project persistence, process activation and
   engine events. Support keyboard navigation in the remaining panes,
