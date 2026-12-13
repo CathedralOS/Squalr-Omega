@@ -213,7 +213,9 @@ The desktop saves tab order, active tabs, visibility and split sizes in
 `docking_settings.json` beside the executable. **Reset Layout** also saves
 the restored layout.
 
-The **Output** pane shows the session's most recent 4096 log messages.
+The **Output** pane shows the session's most recent 4096 log records.
+Long commands and help text can use several records. Copying the log
+joins those pieces without adding line breaks.
 It wraps text to fit and follows new messages while you are at the bottom.
 Scroll up with the wheel or drag the scrollbar to read older messages.
 Press End with the log focused to follow new arrivals again.
@@ -223,9 +225,10 @@ also press the Menu key and Enter. Copy is disabled when the text is empty.
 
 Click the command line at the bottom of **Output** or press Tab from the
 log. Try `settings general list`, `plugins list` or `help settings`.
-Press Enter to submit. The prompt echoes the command and displays help
-and errors in the log. As in the Rust desktop, it leaves command results
-to the engine and its views. Use the Settings pane to check a change.
+Press Enter to submit. The prompt echoes the command and shows help
+and errors in the log. Try `plugins set-enabled --help` for the required
+options and flags. As in the Rust desktop, the engine and its views
+show command results. Use the Settings pane to check a change.
 The Windows prompt currently runs the Settings and Plugins groups.
 
 Click to place the caret, drag or Shift-click to select text, or
@@ -284,8 +287,9 @@ scrolling across eviction, resuming at the bottom and clearing the log.
 It verifies the copied message order and the Windows Unicode text block
 in private memory without changing the clipboard. The prompt check
 submits a settings change, recalls it, rejects an invalid value and
-checks the log levels for help and errors. It also grows the input buffer
-and reads back an option placed after byte 4096. A private Windows text
+checks the text and severity of help and errors. It copies long help and
+an unknown command with an emoji across a record boundary. It also grows
+the input buffer and reads back an option after byte 4096. A private Windows text
 block exercises paste over a selection that needs a larger allocation.
 
 For a Windows DPI check, build with
