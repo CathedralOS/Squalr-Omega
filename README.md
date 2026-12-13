@@ -417,6 +417,8 @@ Run that executable in a fresh directory with a `project_settings.json`
 containing `{"projects_root":"./project_order_check","project_update_interval_ms":200}`.
 It creates a test project under that root, moves a collapsed folder with
 a child, reopens the project to verify the saved order and moves it back.
+It checks that changing selection requires a fresh delete confirmation,
+removes the test branch and reopens the project to check its sibling.
 The project remains there for inspection.
 
 On Linux, press F4 to select a process. The list starts with all processes.
@@ -463,15 +465,17 @@ or `]` to move it after its next sibling. The new order is saved with the
 project. Folders move with all their contents, including those hidden by
 a collapsed row.
 
+In the Linux and Windows item tree, press `x` or Delete twice on the same
+path to remove an item. **Confirming deletion of a folder permanently
+removes its contents.** The `project_items` root stays in place. If Windows
+reports that deletion succeeded but the project update failed, reopen it to
+check its contents.
+
 The following item and symbol editing commands are available on Linux.
 
 Space toggles activation for the selection and its descendants. The
 checkboxes show activation even when a freeze fails. Check the status
 line for failed targets.
-
-To delete an item, press `x` or Delete twice on
-the same path. **Confirming deletion of a folder removes its contents.**
-The `project_items` root stays in place.
 
 To move an item to another folder, press `m`, select the destination,
 and press `b`. Selecting a file targets its parent folder. Press `u` to
