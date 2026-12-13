@@ -29,6 +29,20 @@ rows and 132-pixel details area. When the pane is short, the list gets
 the first row of space and the details are clipped to the remaining area.
 The priority controls use text in place of the Rust icon assets.
 
+The desktop represents the 14 pinned windows as tab groups and nested
+splits. A singleton uses a one-tab group. Each split has at least two
+children, so 14 groups need at most 13 split nodes. Moving a tab removes
+empty groups and collapses splits with just one remaining child. A split
+along its parent's axis adds a sibling there. The other axis creates a
+nested pair. Divider drags keep each neighbor within 10% to 90% of their
+combined space. Weights use integer millionths and cumulative boundaries
+round down to whole pixels.
+
+Tab headers wrap to keep longer titles accessible. The software renderer
+uses a solid outline for the split preview and a bar for insertion between
+tabs. The desktop uses the pinned 24-pixel drag threshold. Layout changes
+stay in memory until the application exits.
+
 The desktop Settings inspector opens on Memory like the pinned view.
 Both frontends decode the same typed General, Memory and Scan list
 responses. Each desktop edit sets a single request field and reloads
@@ -233,8 +247,7 @@ Normalization keeps the first configured position of each live item and
 sorts new entries by path component. A reorder inserts the selected group
 at its earliest old position. As in the pinned Rust version, renaming a
 configured item can leave a trailing slash in its saved path, including
-for a file. Renaming a directory updates the directory key in memory.
-Descendant keys are refreshed when the project is reloaded.
+for a file.
 
 The item file service follows the pinned `project_item_file_mutation.rs`.
 It joins runs of ASCII letters and digits with underscores, falls back to

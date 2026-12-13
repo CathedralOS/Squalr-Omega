@@ -51,8 +51,9 @@ and upstream.json.
   modes and resize events on macOS and ARM64 hosts.
 - **GUI.** Implement the remaining panes beyond Plugins and Settings.
   Refresh settings on command events. Connect plugin changes to project
-  persistence, process activation and engine events. Add movable and
-  persistent docks, keyboard navigation, Unicode text, DPI scaling and
+  persistence, process activation and engine events. Persist the layout in
+  `docking_settings.json`. Support hiding and maximizing panes, keyboard
+  navigation, Unicode text, DPI scaling and
   Linux, macOS and Windows ARM64 presentation.
 - **UPSTREAM-OMEGA-COMPILER-BLOCKERS.** Track and clear remaining upstream
   `CathedralOS/Omega` issues affecting standalone package checks and execution:
