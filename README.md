@@ -348,7 +348,8 @@ bitmap at the client's physical resolution with Win32 GDI. Tabs use
 the measured title widths and wrap into rows when needed. Very short
 panes fit the tabs in one row. Windows measures and draws UTF-8 labels
 through `DrawTextW`. Glyph coverage depends on the installed fonts.
-Panes other than Output, Plugins and Settings show their unported status.
+The desktop currently implements the project list, Output, Plugins and
+Settings. Other panes show their unported status.
 General, Memory and Scan settings are saved beside the executable.
 Keyboard edits to settings save after each change. Slider drags save on
 mouse release. Plugin changes last for the current run. Plugin activation
@@ -367,6 +368,12 @@ changes every 100 ms. It lays out the workspace panes below a seven-row
 header. Labels clip at whole graphemes, including combining accents and
 joined emoji. Wide symbols need two free columns.
 
+To check the Windows project list without a console, build with
+`omega build --profile project_list_check squalr-tui/build.omg`. Run
+`squalr-tui/build/omega-program.exe` with `squalr-tui/tests/fixtures/project_list`
+as its working directory. Exit code 0 confirms filtering, selection after
+refresh and the absence of editing actions in the Windows list.
+
 On Linux, press F4 to select a process. The list starts with all processes.
 Use Up, Down, Home and End to navigate. Press `/` or Up on the first row to
 search by name. Search ignores ASCII case and surrounding spaces. Enter
@@ -376,15 +383,20 @@ Enter or `o` opens the selected process. The first successful open takes you
 to Project Explorer. Later opens stay in the selector. An asterisk marks
 the opened process.
 
-On Linux, press F1 to browse saved projects. Use Up, Down, Home and End to
+On Linux and Windows, press F1 to browse saved projects. Use Up, Down, Home and End to
 select a project and `r` to reload the list. Press `/` to filter by name as
 you type. Enter or Down keeps the filter. Backspace edits it, Ctrl+U clears
-it and Escape cancels it. Press `n` to create a project or `e` to rename
+it and Escape cancels it.
+
+Windows uses the same `project_settings.json` and Documents fallback as
+the desktop. The Windows TUI supports listing, searching and refreshing.
+The macOS TUI still reports the project list as unavailable.
+
+On Linux, press `n` to create a project or `e` to rename
 the selection. Ctrl+U clears the suggested name, Enter submits and Escape
 cancels. Press Enter or `o` to open the selected project's item tree.
 **In the project list, `x` and Delete immediately remove the selected
-project directory and its contents.** Windows and macOS report unavailable
-storage.
+project directory and its contents.**
 
 In the tree, Up and Down wrap through visible items. Home and End jump to
 the first and last item. Right or `l` expands a directory. Left or `h`
