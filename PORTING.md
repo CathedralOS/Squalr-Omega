@@ -31,9 +31,10 @@ still use the event format's 512-byte and 256-byte limits.
 
 The Windows Project Explorer follows the pinned project list executor.
 It enumerates immediate child directories in filesystem order and uses
-the shared ProjectInfo decoder on each `project.json`. The desktop reads
-`project_settings.json` beside the executable on each refresh. If the
-file is absent, unreadable, larger than 4096 bytes or invalid, it uses
+the shared ProjectInfo decoder on each `project.json`. Both the desktop
+and the TUI read `project_settings.json` beside the executable on each
+refresh. If the file is absent, unreadable, larger than 4096 bytes or
+invalid, the reader uses
 [SHGetFolderPathW](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shgetfolderpathw)
 to find Documents and appends `Squalr`, with `./Squalr` as the fallback.
 Listing does not create directories. The Windows document reader skips
@@ -286,12 +287,21 @@ exit. Invalid input is discarded without swallowing a following command.
 As in the Rust panes, process and project search accept printable ASCII
 and the project name editor uses its narrower character set.
 
-The Linux Project Explorer refreshes the same validated project list as
-the CLI at startup and on request. The engine writes the response directly
-into the page-backed session. The pane filters indices into the 32-entry
-snapshot and preserves selection by directory across refreshes. Search
+The TUI refreshes Project Explorer at startup and on request. Linux uses
+the CLI's project list executor. Windows uses the desktop reader. The
+engine writes the response directly into the page-backed session. The
+pane filters indices into the 32-entry snapshot and preserves selection
+by directory across refreshes. Search
 uses ASCII case folding and a separate growable buffer so switching panes
-keeps an unfinished settings edit. The Windows and macOS TUI still lack a connection to project storage.
+keeps an unfinished settings edit. Listing and project changes have
+separate host bindings. Windows exposes only navigation, filtering and
+refresh. macOS still lacks project storage.
+
+In the pinned TUI, the search field can take the only remaining entry
+row. The port omits the blank separator in panes with six or fewer
+content rows so a project name can remain visible. In the Windows list,
+panes up to eight rows high also condense the summary to the mode,
+filtered count and available keys.
 
 The project name editor uses the pinned ASCII character set. It keeps the
 search prefix and pending name in the project input buffer. The Linux
