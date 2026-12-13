@@ -1,0 +1,213 @@
+use src/views/output/output_command_state.omg as command;
+use {omega}/language/core/memory/run.omg;
+use {system}/virtual_memory.omg as vm;
+use {squalr_engine_api}/src/utils/edit_buffer.omg;
+use {squalr_engine_api}/src/commands/command_line/command_line_command.omg;
+use {squalr_engine_api}/src/commands/command_line/command_line_parser.omg as parser;
+use {squalr_engine_api}/src/commands/command_invocation.omg;
+use {squalr_engine_api}/src/commands/privileged_command.omg;
+use {squalr_engine_api}/src/commands/settings/settings_response.omg;
+use {squalr_engine_api}/src/commands/plugins/plugins_response.omg;
+use {squalr_engine_api}/src/commands/privileged_command_response.omg;
+use {squalr_engine_session}/src/engine_unprivileged_state.omg as session;
+use {squalr_engine}/src/squalr_engine.omg as engine;
+use {squalr_engine}/src/command_executors/settings/settings_command_executor.omg as settings;
+use {squalr_engine}/src/command_executors/plugins/plugins_command_executor.omg as plugins;
+use src/views/output/output_command_help.omg as messages;
+
+// Like the CLI, size the shell word and expansion scratch independently.
+// Only the log echo is bounded by the size of an individual log record.
+public machine dispatch(
+    engine: @mutable |engine|::SqualrEngine,
+    line: @[u8]
+)
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
+{
+    |messages|::echo(engine, line);
+    transition line.length <= 512 {
+        true -> {
+            mutable word: [u8; 512];
+            parse(engine, line, @mutable word[..])
+        },
+        false -> {
+            transition |vm|::VirtualMemoryHost::try_allocate(|vm|::page_round_up_4k(line.length)) {
+                |vm|::VirtualMemoryResult::Ok { extent } -> {
+                    mutable scratch: |edit_buffer|::EditBuffer = |edit_buffer|::open(move extent);
+                    parse(engine, line, |run|::Run::as_mut_slice(@mutable scratch.bytes));
+                    |edit_buffer|::close(move scratch);
+                },
+                |vm|::VirtualMemoryResult::Failed { .. } -> |messages|::error(engine, "Failed to allocate command input.")
+            }
+        }
+    }
+
+    machine parse(
+        engine: @mutable |engine|::SqualrEngine,
+        line: @[u8],
+        word: @mutable [u8]
+    )
+        crashes? Abort
+        crashes? Trap
+    {
+        let head: |parser|::CommandLineHead = |parser|::command_line_head_with_buffer(line, word);
+        transition head {
+            |parser|::CommandLineHead::Group { .. } -> execute(engine, |parser|::dispatch_with_buffer(line, head, word)),
+            |parser|::CommandLineHead::Expanded { plan } -> {
+                transition |vm|::VirtualMemoryHost::try_allocate(|vm|::page_round_up_4k(plan.length)) {
+                    |vm|::VirtualMemoryResult::Ok { extent } -> {
+                        mutable output: |edit_buffer|::EditBuffer = |edit_buffer|::open(move extent);
+                        let parsed: |parser|::CommandLineParse = |parser|::dispatch_expanded(line, plan, word, |run|::Run::as_mut_slice(@mutable output.bytes));
+                        |edit_buffer|::close(move output);
+                        execute(engine, parsed)
+                    },
+                    |vm|::VirtualMemoryResult::Failed { .. } -> |messages|::error(engine, "Failed to expand command input.")
+                }
+            },
+            _ -> |messages|::diagnostic(engine, head)
+        }
+    }
+}
+
+machine execute(
+    engine: @mutable |engine|::SqualrEngine,
+    parsed: |parser|::CommandLineParse
+) {
+    transition parsed {
+        |parser|::CommandLineParse::Parsed { command } -> route(engine, command),
+        |parser|::CommandLineParse::Refused -> |messages|::error(engine, "Unrecognized command")
+    }
+
+    machine route(
+        engine: @mutable |engine|::SqualrEngine,
+        command: |command_line_command|::CommandLineCommand
+    ) {
+        transition command {
+            |command_line_command|::CommandLineCommand::Privileged { command as request } -> send(engine, request),
+            _ -> unavailable(engine)
+        }
+    }
+}
+
+// The standalone Windows desktop owns persistence at the end of the
+// message loop. Keep the session's invocation and publication middleware
+// around the same typed executors used by the panes.
+machine send(
+    engine: @mutable |engine|::SqualrEngine,
+    request: |privileged_command|::PrivilegedCommand
+) {
+    let pending: |command_invocation|::CommandInvocation = |session|::engine_unprivileged_state_create_command_invocation(
+        @mutable engine.engine_unprivileged_state,
+        |command_invocation|::CommandInvocationSource::Prompt,
+        |command_invocation|::EngineCommand::Privileged { command: request }
+    );
+    let plan: |session|::CommandDispatchPlan = |session|::engine_unprivileged_state_prepare_command_invocation(
+        @mutable engine.engine_unprivileged_state,
+        pending
+    );
+    transition plan {
+        |session|::CommandDispatchPlan::Dispatch { invocation } -> {
+            transition @invocation.command {
+                |command_invocation|::EngineCommand::Privileged { command } -> run(engine, @invocation, command)
+            }
+        },
+        |session|::CommandDispatchPlan::Respond { invocation, response } -> {
+            _ = |session|::engine_unprivileged_state_publish_command_response(@mutable engine.engine_unprivileged_state, @invocation, response);
+        },
+        |session|::CommandDispatchPlan::Reject { invocation, reason, reason_len } ->
+            |session|::engine_unprivileged_state_log_rejected_invocation(@mutable engine.engine_unprivileged_state, @invocation, reason, reason_len)
+    }
+
+    machine run(
+        engine: @mutable |engine|::SqualrEngine,
+        invocation: @|command_invocation|::CommandInvocation,
+        request: @|privileged_command|::PrivilegedCommand
+    ) {
+        transition request {
+            |privileged_command|::PrivilegedCommand::Settings { command } -> {
+                let result: |settings_response|::SettingsResponse = |settings|::execute_in_session(
+                    |engine|::squalr_engine_borrow_privileged_state_mut(engine),
+                    command
+                );
+                publish(engine, invocation, |privileged_command_response|::PrivilegedCommandResponse::Settings { response: result })
+            },
+            |privileged_command|::PrivilegedCommand::Plugins { command } -> {
+                let result: |plugins_response|::PluginsResponse = |plugins|::plugins_command_executor_execute(
+                    |engine|::squalr_engine_borrow_privileged_state_mut(engine),
+                    command
+                );
+                publish(engine, invocation, |privileged_command_response|::PrivilegedCommandResponse::Plugins { response: result })
+            },
+            _ -> unavailable(engine)
+        }
+    }
+
+    machine publish(
+        engine: @mutable |engine|::SqualrEngine,
+        invocation: @|command_invocation|::CommandInvocation,
+        response: |privileged_command_response|::PrivilegedCommandResponse
+    ) {
+        _ = |session|::engine_unprivileged_state_publish_command_response(
+            @mutable engine.engine_unprivileged_state,
+            invocation,
+            |command_invocation|::EngineCommandResponse::Privileged { response: response }
+        );
+    }
+}
+
+machine unavailable(
+    engine: @mutable |engine|::SqualrEngine
+) {
+    |messages|::error(engine, "This command is unavailable in the Windows desktop. Supported groups are settings and plugins.")
+}
+
+// WM_CHAR supplies printable text. Handle navigation and editing on
+// WM_KEYDOWN so Enter dispatches exactly once and Space remains text.
+public machine key(
+    engine: @mutable |engine|::SqualrEngine,
+    state: @mutable |command|::OutputCommandState,
+    input: @mutable [u8],
+    code: u64,
+    shift: bool,
+    control: bool
+) -> bool
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
+{
+    let length: u64 = state.length;
+    transition {
+        code == 13 -> {
+            transition |command|::submit(state, input) {
+                true -> {
+                    dispatch(engine, |command|::latest(state, input));
+                    true
+                },
+                false -> false
+            }
+        },
+        code == 38 || code == 40 -> {
+            |command|::navigate(state, input, code == 38);
+            true
+        },
+        code == 37 || code == 39 || code == 8 || code == 46 -> {
+            |command|::step(state, input, code == 37 || code == 8, shift, code == 8 || code == 46);
+            true
+        },
+        code == 36 || code == 35 -> {
+            let edge: u64 = match code == 36 {
+                true -> 0,
+                false -> length
+            };
+            |command|::select_to(state, edge, shift);
+            true
+        },
+        control && code == 65 -> {
+            state.anchor = 0;
+            state.caret = length;
+            true
+        },
+        _ -> false
+    }
+}

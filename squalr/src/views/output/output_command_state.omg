@@ -1,0 +1,396 @@
+use {omega}/language/core/math/nat.omg;
+use {squalr_engine_api}/src/utils/utf8.omg;
+use {squalr_engine_api}/src/utils/whitespace.omg;
+use {squalr_engine_api}/src/commands/command_line/args_utils.omg;
+
+// The caller owns a growable buffer. History occupies the prefix, followed
+// by the editable draft. Offsets are byte indices into valid UTF-8.
+// Age zero is the live draft and age one is the most recent command.
+public data OutputCommandState {
+    offsets: [u64; 129];
+    count: u64;
+    age: u64;
+    length: u64;
+    caret: u64;
+    anchor: u64;
+    high_surrogate: u64;
+}
+
+machine tail(
+    state: @OutputCommandState
+) -> u64 {
+    transition state.count <= 128 {
+        true -> state.offsets[state.count],
+        false -> 0
+    }
+}
+
+public machine draft<'bytes>(
+    state: @OutputCommandState,
+    bytes: @'bytes[u8]
+) -> @'bytes[u8] {
+    let start: u64 = tail(state);
+    transition start <= bytes.length && state.length <= bytes.length - start {
+        true -> (@bytes[start..start + state.length]),
+        false -> (@bytes[0..0])
+    }
+}
+
+public machine latest<'bytes>(
+    state: @OutputCommandState,
+    bytes: @'bytes[u8]
+) -> @'bytes[u8] {
+    let end: u64 = tail(state);
+    transition state.count > 0 && state.count <= 128 && end <= bytes.length {
+        true -> {
+            let start: u64 = state.offsets[state.count - 1];
+            transition start <= end {
+                true -> (@bytes[start..end]),
+                false -> (@bytes[0..0])
+            }
+        },
+        false -> (@bytes[0..0])
+    }
+}
+
+// Reserve enough to recall any history entry or insert one full scalar
+// before taking the next message off the Windows queue.
+public machine needs_space(
+    state: @OutputCommandState,
+    capacity: u64
+) -> bool {
+    let end: u64 = tail(state);
+    end > capacity || state.length > capacity - end || capacity - end - state.length < 4 || capacity - end < end
+}
+
+machine transfer(
+    bytes: @mutable [u8],
+    source: u64,
+    target: u64,
+    length: u64
+)
+    terminates by length
+{
+    transition {
+        length == 0 || source == target || source >= bytes.length || target >= bytes.length -> {},
+        source > target -> {
+            bytes[target] = bytes[source];
+            transfer(bytes, source + 1, target + 1, length - 1)
+        },
+        length <= bytes.length - target && length <= bytes.length - source -> {
+            let from: u64 = source + length - 1;
+            let to: u64 = target + length - 1;
+            transition from < bytes.length && to < bytes.length {
+                true -> {
+                    bytes[to] = bytes[from];
+                    transfer(bytes, source, target, length - 1)
+                },
+                false -> {}
+            }
+        },
+        _ -> {}
+    }
+}
+
+public machine select_to(
+    state: @mutable OutputCommandState,
+    index: u64,
+    extend: bool
+) {
+    state.caret = index;
+    match !extend {
+        true -> {
+            state.anchor = index;
+        },
+        false -> {}
+    };
+}
+
+public machine insert(
+    state: @mutable OutputCommandState,
+    bytes: @mutable [u8],
+    text: @[u8]
+) -> bool {
+    let start: u64 = tail(state);
+    let limit: u64 = bytes.length;
+    let caret: u64 = state.caret;
+    let anchor: u64 = state.anchor;
+    transition start <= limit {
+        true -> {
+            transition caret < anchor {
+                true -> replace(state, @mutable bytes[start..limit], text, caret, anchor),
+                false -> replace(state, @mutable bytes[start..limit], text, anchor, caret)
+            }
+        },
+        false -> false
+    }
+
+    machine replace(
+        state: @mutable OutputCommandState,
+        buffer: @mutable [u8],
+        text: @[u8],
+        first: u64,
+        last: u64
+    ) -> bool {
+        let length: u64 = state.length;
+        transition first <= last && last <= length && length <= buffer.length {
+            true -> {
+                let remaining: u64 = length - last;
+                transition first <= buffer.length && text.length <= buffer.length - first {
+                    true -> {
+                        let next: u64 = first + text.length;
+                        transition next <= buffer.length && remaining <= buffer.length - next && remaining <= 18446744073709551615u64 - next {
+                            true -> {
+                                let updated: u64 = next + remaining;
+                                transfer(buffer, last, next, remaining);
+                                copy(buffer, first, text, 0);
+                                state.length = updated;
+                                select_to(state, next, false);
+                                true
+                            },
+                            false -> false
+                        }
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        }
+    }
+
+    machine copy(
+        bytes: @mutable [u8],
+        position: u64,
+        text: @[u8],
+        index: u64
+    )
+        terminates by (index, text.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < text.length && position < bytes.length {
+            true -> {
+                bytes[position] = text[index];
+                copy(bytes, position + 1, text, index + 1)
+            },
+            false -> {}
+        }
+    }
+}
+
+public machine character(
+    state: @mutable OutputCommandState,
+    bytes: @mutable [u8],
+    unit: u64
+) -> bool {
+    let high: u64 = state.high_surrogate;
+    state.high_surrogate = 0;
+    transition {
+        unit < 32 || unit == 127 || unit > 65535 -> false,
+        unit >= 0xD800 && unit <= 0xDBFF -> {
+            state.high_surrogate = unit;
+            false
+        },
+        unit >= 0xDC00 && unit <= 0xDFFF -> {
+            transition high >= 0xD800 && high <= 0xDBFF {
+                true -> scalar(state, bytes, 65536 + (high - 0xD800) * 1024 + (unit - 0xDC00)),
+                false -> false
+            }
+        },
+        _ -> scalar(state, bytes, unit)
+    }
+
+    machine scalar(
+        state: @mutable OutputCommandState,
+        bytes: @mutable [u8],
+        value: u64
+    ) -> bool {
+        mutable encoded: [u8; 4];
+        transition value <= 0x10FFFF {
+            true -> {
+                let size: u64 = |utf8|::encode(value as u32, @mutable encoded[..]);
+                size > 0 && size <= 4 && insert(state, bytes, @encoded[0..size])
+            },
+            false -> false
+        }
+    }
+}
+
+public machine step(
+    state: @mutable OutputCommandState,
+    bytes: @mutable [u8],
+    left: bool,
+    extend: bool,
+    erase: bool
+) {
+    let target: u64 = next(draft(state, bytes), state.caret, left);
+    match {
+        state.caret == state.anchor || (!erase && extend) -> select_to(state, target, extend || erase),
+        !erase -> {
+            let edge: u64 = match (state.anchor < state.caret) == left {
+                true -> state.anchor,
+                false -> state.caret
+            };
+            select_to(state, edge, false);
+        },
+        _ -> {}
+    };
+    match erase {
+        true -> {
+            _ = insert(state, bytes, "");
+        },
+        false -> {}
+    };
+
+    machine next(
+        text: @[u8],
+        position: u64,
+        left: bool
+    ) -> u64 {
+        transition {
+            position > text.length -> text.length,
+            left -> |utf8|::pop(@text[0..position]),
+            _ -> {
+                let scalar: |utf8|::Scalar = |utf8|::scalar(@text[position..text.length]);
+                transition scalar.length <= text.length - position {
+                    true -> position + scalar.length,
+                    false -> position
+                }
+            }
+        }
+    }
+}
+
+public machine navigate(
+    state: @mutable OutputCommandState,
+    bytes: @mutable [u8],
+    previous: bool
+) {
+    transition {
+        state.count == 0 || state.count > 128 || (!previous && state.age == 0) -> {},
+        !previous && state.age == 1 -> clear(state),
+        _ -> {
+            let age: u64 = match {
+                previous && state.age < state.count -> state.age + 1,
+                !previous && state.age > 0 -> state.age - 1,
+                _ -> state.count
+            };
+            match age > 0 && age <= state.count && state.count <= 128 {
+                true -> {
+                    let index: u64 = state.count - age;
+                    recall(state, bytes, index, age);
+                },
+                false -> {}
+            };
+        }
+    }
+
+    machine recall(
+        state: @mutable OutputCommandState,
+        bytes: @mutable [u8],
+        index: u64,
+        age: u64
+    ) {
+        let target: u64 = tail(state);
+        transition index < 128 && target <= bytes.length {
+            true -> {
+                let start: u64 = state.offsets[index];
+                let end: u64 = state.offsets[index + 1];
+                match start <= end && end <= target && end - start <= bytes.length - target {
+                    true -> {
+                        transfer(bytes, start, target, end - start);
+                        state.length = end - start;
+                        state.age = age;
+                        select_to(state, end - start, false);
+                    },
+                    false -> {}
+                };
+            },
+            false -> {}
+        }
+    }
+}
+
+machine clear(
+    state: @mutable OutputCommandState
+) {
+    state.age = 0;
+    state.length = 0;
+    select_to(state, 0, false);
+}
+
+// When this succeeds latest() is the command to dispatch, even when
+// the previous entry was identical. Blank input leaves the draft intact.
+public machine submit(
+    state: @mutable OutputCommandState,
+    bytes: @mutable [u8]
+) -> bool {
+    let base: u64 = tail(state);
+    let start: u64 = |whitespace|::trim_start(draft(state, bytes));
+    transition base <= bytes.length && state.length <= bytes.length - base && start < state.length && state.count <= 128 {
+        true -> {
+            let end: u64 = |whitespace|::trim_end(@bytes[base..base + state.length], start);
+            transition start < end && end <= state.length {
+                true -> {
+                    let duplicate: bool = |args_utils|::arg_bytes_equal(latest(state, bytes), @bytes[base + start..base + end]);
+                    match !duplicate {
+                        true -> append(state, bytes, base + start, end - start),
+                        false -> {}
+                    };
+                    clear(state);
+                    true
+                },
+                false -> false
+            }
+        },
+        false -> false
+    }
+
+    machine append(
+        state: @mutable OutputCommandState,
+        bytes: @mutable [u8],
+        source: u64,
+        length: u64
+    ) {
+        let end: u64 = tail(state);
+        match state.count == 128 && state.offsets[1] <= end {
+            true -> {
+                let discarded: u64 = state.offsets[1];
+                transfer(bytes, discarded, 0, end - discarded);
+                shift_offsets(state, discarded, 0);
+                state.count = 127;
+            },
+            false -> {}
+        };
+        let target: u64 = tail(state);
+        match state.count < 128 && target <= bytes.length && length <= bytes.length - target {
+            true -> {
+                transfer(bytes, source, target, length);
+                state.offsets[state.count + 1] = target + length;
+                state.count = state.count + 1;
+            },
+            false -> {}
+        };
+    }
+
+    machine shift_offsets(
+        state: @mutable OutputCommandState,
+        removed: u64,
+        index: u64
+    )
+        requires index <= 128
+        terminates by 128u64 - index
+    {
+        transition index < 128 {
+            true -> {
+                let next: u64 = state.offsets[index + 1];
+                match next >= removed {
+                    true -> {
+                        state.offsets[index] = next - removed;
+                    },
+                    false -> {}
+                };
+                shift_offsets(state, removed, index + 1)
+            },
+            false -> {}
+        }
+    }
+}

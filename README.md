@@ -185,7 +185,7 @@ workspaces, package-local aliases, dependency diamonds and independent roots.
 | `plugins/*` | Existing headless plugin package boundaries; implementation unported |
 | `squalr-cli`, `squalr-tests` | CLI application and headless acceptance application |
 | `squalr-tui` | Terminal workspaces, project list and item tree, Settings and Plugins |
-| `squalr` | Windows desktop docking, software drawing, Output log, Plugins and Settings |
+| `squalr` | Windows desktop docking, software drawing, Output log and prompt, Plugins and Settings |
 
 Preserve the CLI command model, terminal workspaces and graphical workflows of
 the pinned Rust source. Use software rendering for the GUI. The installer stays
@@ -221,6 +221,13 @@ Right-click in the log and select **Copy** to copy all retained messages,
 including those outside the visible area. With the log focused, you can
 also press the Menu key and Enter. Copy is disabled when the text is empty.
 
+Click the command line at the bottom of **Output** or press Tab from the
+log. Try `settings general list`, `plugins list` or `help settings`.
+Press Enter to submit. The prompt echoes the command and displays help
+and errors in the log. As in the Rust desktop, it leaves command results
+to the engine and its views. Use the Settings pane to check a change.
+The Windows prompt currently runs the Settings and Plugins groups.
+
 Select **Plugins** in the toolbar or its tab in the lower group. Scroll
 with the mouse wheel, drag the scrollbar or click its track. Click a row
 to inspect the plugin and its checkbox to toggle enablement. Use the
@@ -247,6 +254,7 @@ Enter and Space activate the focused control. Esc dismisses a menu.
 | Windows menu | Use the arrows to choose a window, then Enter to toggle visibility. |
 | Pane title | Left and Right switch tabs. Home and End jump to the first and last visible tabs. Enter maximizes or restores. Delete hides the current tab. |
 | Output log | Up and Down scroll by a line. Page Up and Page Down scroll by a pane. Home and End go to the oldest and newest messages. |
+| Output command line | Enter submits. Up and Down recall up to 128 commands. Left, Right, Home and End move the caret. Hold Shift to select or use Ctrl+A to select all. Backspace and Delete remove text. |
 | Settings | Left and Right switch categories or adjust a control. Tab skips headings and disabled options. F5 reloads values. |
 | Slider | Left and Right change by one. Page Up and Page Down change by ten. Home and End go to the limits. |
 | Dropdown | Press Enter to open the list, move with the arrows, then Enter to commit or Esc to cancel. |
@@ -268,14 +276,18 @@ It also checks that local and forwarded log messages share the last
 offscreen check reads back the newest error message's color and checks
 scrolling across eviction, resuming at the bottom and clearing the log.
 It verifies the copied message order and the Windows Unicode text block
-in private memory without changing the clipboard.
+in private memory without changing the clipboard. The prompt check
+submits a settings change, recalls it, rejects an invalid value and
+checks the log levels for help and errors. It also grows the input buffer
+and reads back an option placed after byte 4096.
 
 For a Windows DPI check, build with
 `omega build --profile desktop_dpi_check squalr/build.omg` and run
 `squalr/build/omega-program.exe`. The check creates a hidden window on
 the current monitor, then draws offscreen at 100%, 125%, 150%, 175%
 and 200%. Exit code 0 confirms window sizing, scaled text, pixel coverage
-and clicks on the rendered checkbox.
+and clicks on the rendered checkbox. It also posts Unicode characters
+to the hidden window and checks the caret position at each scale.
 
 For a restart check, build with
 `omega build --profile desktop_layout_check squalr/build.omg`. Run the
@@ -292,7 +304,7 @@ bitmap at the client's physical resolution with Win32 GDI. Tabs use
 the measured title widths and wrap into rows when needed. Very short
 panes fit the tabs in one row. Windows measures and draws UTF-8 labels
 through `DrawTextW`. Glyph coverage depends on the installed fonts.
-The Output command line and its input menu are still pending. Panes
+The command line still needs a context menu and mouse selection. Panes
 other than Output, Plugins and Settings show their unported status.
 General, Memory and Scan settings are saved beside the executable.
 Keyboard edits to settings save after each change. Slider drags save on
