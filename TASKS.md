@@ -41,7 +41,9 @@ and upstream.json.
   `windows_*`), and run native host verification across hosted targets.
 - **TUI.** Add IPC launch and engine event refresh. Complete pane commands,
   summaries and entry lists beyond Plugins, Settings and project browsing.
-  Add project item editing, viewer and symbol commands.
+  Add project item editing, memory and code viewer commands for items
+  and symbols, and process selection. Verify promotion with an open
+  process and lift the symbol delete key limit.
   Connect live item previews to virtual snapshots. Port project
   storage to Windows and macOS.
   Connect plugin changes to project persistence and process activation.
