@@ -7,6 +7,7 @@ and upstream.json.
   `linux_x86_64` CLI with pinned Rust revision
   `568aa7589b68b2fd4621cc66c6dde23fa14c7f50`. Cover pointer items and lift
   the 32-offset freeze target limit for project-item activation.
+  Lift the 16,384 PID snapshot and 256-row process list response limits.
 - **PROJECT-SYMBOLS.** Lift the module, layout, resolver and field limits,
   including the 32-byte nested type identifier limit and the path, link
   and name bounds on stored chains. Match the pinned JSON parser's error
@@ -40,10 +41,9 @@ and upstream.json.
   complete non-Linux live OS process/memory target providers (`macos_*`,
   `windows_*`), and run native host verification across hosted targets.
 - **TUI.** Add IPC launch and engine event refresh. Complete pane commands,
-  summaries and entry lists beyond Plugins, Settings and project browsing.
-  Add project item editing, memory and code viewer commands for items
-  and symbols, and process selection. Verify promotion with an open
-  process and lift the symbol delete key limit.
+  summaries and entry lists beyond Plugins, Settings, Process Selector
+  and Project Explorer. Add project item editing and memory and code viewer
+  commands for items and symbols. Lift the symbol delete key limit.
   Connect live item previews to virtual snapshots. Port project
   storage to Windows and macOS.
   Connect plugin changes to project persistence and process activation.
