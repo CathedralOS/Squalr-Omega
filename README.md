@@ -254,6 +254,8 @@ commands outside the pane, verifies that two views refresh independently,
 compares text widths and pixels against a UTF-16 reference and measures
 a long label. It sends keyboard actions through the standalone engine,
 checks the focus outline and verifies plugin selection after reordering.
+It also checks that local and forwarded log messages share the last
+4096 entries in order and that filtered messages take no space.
 
 For a Windows DPI check, build with
 `omega build --profile desktop_dpi_check squalr/build.omg` and run
