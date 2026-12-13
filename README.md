@@ -241,6 +241,13 @@ To move an item to another folder, press `m`, select the destination,
 and press `b`. Selecting a file targets its parent folder. Press `u` to
 clear the staged item. A failed move leaves it staged for another try.
 
+Press `s` to browse symbol claims. Up and Down wrap through claims, Home
+and End jump to either end, and `r` refreshes the list. **In the symbol
+list, `x` or Delete immediately removes the selected claim.** Return to
+the tree with `s`, Left or `h`. Press `p` on a tree item to request symbol
+promotion. Promotion requires an open process, which the standalone TUI
+cannot select yet.
+
 Press F3 to edit General, Memory and Scan settings. Left and Right or
 `[` and `]` change category. Up, Down, Home and End select a field. Space
 toggles a switch, `+` and `-` step a number, and `<` and `>` cycle choices.

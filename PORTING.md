@@ -98,6 +98,14 @@ destination resolves to its parent. The existing item move executor
 relocates the item on disk, reloads the project and updates the manifest.
 A successful move or a fresh project clears the staged path.
 
+Project Symbols borrows the opened catalog's claim rows on every draw.
+It retains the full locator across refreshes, including the module name,
+so equal offsets in different modules stay distinct. The Linux commands
+use the project symbol delete and item promotion executors. Promotion
+leaves overwrite disabled. Symbol deletion refuses keys of 256 bytes or
+more because a full command buffer cannot distinguish a truncated key.
+The standalone TUI still lacks process selection for promotion.
+
 The TUI reads all three settings categories at standalone startup. F3 uses
 the CLI's typed list and set executors synchronously. Edits send the full
 selected category. A pending numeric edit grows in page-backed storage.
