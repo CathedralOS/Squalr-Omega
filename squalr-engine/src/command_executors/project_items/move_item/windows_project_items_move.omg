@@ -1,0 +1,192 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+use {system}/filesystem_host.omg as paths;
+use {system}/families/windows/filesystem_host.omg as windows;
+use {squalr_engine_api}/src/commands/command_line/args_utils.omg as args;
+use {squalr_engine_api}/src/commands/project_items/move_item/project_items_move_request.omg as requests;
+use {squalr_engine_api}/src/commands/project_items/move_item/project_items_move_response.omg as responses;
+use {squalr_engine_api}/src/structures/projects/project.omg;
+use {squalr_engine_api}/src/structures/projects/project_path_list.omg as list;
+use {squalr_engine_projects}/src/project/serialization/project_serialization.omg as serialization;
+use {squalr_engine_session}/src/engine_unprivileged_state.omg as session;
+use src/command_executors/project/list/windows_project_list.omg as listing;
+use src/command_executors/project/windows_project_folder.omg as folder;
+use src/command_executors/project_items/project_item_path_utils.omg as item_paths;
+use src/command_executors/project_items/windows_project_item_mutation.omg as mutation;
+use src/services/projects/project_item_file_mutation.omg as items;
+
+data Moves {
+    sources: |list|::ProjectPathList;
+    destinations: |list|::ProjectPathList;
+}
+
+// Like the pinned executor, attempt each source independently, reload once
+// and report the number of completed renames even if another one failed.
+public machine execute(
+    state: @mutable |session|::EngineUnprivilegedState,
+    request: @|requests|::ProjectItemsMoveItemRequest
+) -> |responses|::ProjectItemsMoveItemResponse
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+{
+    let count: u64 = request.project_item_paths.path_count;
+    mutable buffer: [u8; 512];
+    let length: u64 = |item_paths|::copy_opened_project_directory(@state.project_manager.opened_project, @mutable buffer);
+    transition {
+        count == 0 -> |responses|::ProjectItemsMoveItemResponse { success: true, moved_project_item_count: 0 },
+        state.project_manager.has_opened_project && length > 0 && length <= 499 && count <= 64 ->
+            blocks? run(state, @buffer[0..length], @request.project_item_paths, |requests|::project_items_move_item_request_get_target_directory_path(request)),
+        _ -> |responses|::project_items_move_item_response_default()
+    }
+}
+
+machine run(
+    state: @mutable |session|::EngineUnprivilegedState,
+    directory: @[u8],
+    sources: @|list|::ProjectPathList,
+    relative: @[u8]
+) -> |responses|::ProjectItemsMoveItemResponse
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+{
+    mutable target: [u8; 512];
+    let length: u64 = match directory.length < 512 && relative.length > 0 && relative.length < 512 - directory.length {
+        true -> |serialization|::append_path_component(directory, relative, @mutable target),
+        false -> 0
+    };
+    mutable moved: Moves;
+    match length > 0 && length < 512 {
+        true -> {
+            let parent: @[u8] = @target [0..length];
+            let valid: bool = |mutation|::known_directory(@state.project_manager.opened_project, parent) && blocks? |folder|::ancestors(
+                parent,
+                directory.length
+            );
+            let ready: bool = match valid {
+                true -> blocks? |listing|::read_project(directory, @mutable state.project_load.document, @mutable state.project_load.project.project_info),
+                false -> false
+            };
+            match ready {
+                true -> blocks? move_all(@mutable state.project_manager.opened_project, directory, sources, parent, @mutable moved, 0),
+                false -> {}
+            };
+        },
+        false -> {}
+    };
+    let count: u64 = moved.sources.path_count;
+    let saved: bool = match count > 0 {
+        true -> blocks? |mutation|::reload_after_changes(state, directory, @moved.sources, @moved.destinations),
+        false -> false
+    };
+    |responses|::ProjectItemsMoveItemResponse {
+        success: saved && count == sources.path_count,
+        moved_project_item_count: count
+    }
+}
+
+machine move_all(
+    opened: @mutable |project|::Project,
+    directory: @[u8],
+    sources: @|list|::ProjectPathList,
+    parent: @[u8],
+    moved: @mutable Moves,
+    index: u64
+)
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation
+    blocks?
+    terminates?
+{
+    transition index < sources.path_count && index < 64 {
+        true -> {
+            blocks? move_one(opened, directory, |list|::project_path_list_get_path(sources, index), parent, moved);
+            blocks? move_all(opened, directory, sources, parent, moved, index + 1)
+        },
+        false -> {}
+    }
+}
+
+machine move_one(
+    opened: @mutable |project|::Project,
+    directory: @[u8],
+    relative: @[u8],
+    parent: @[u8],
+    moved: @mutable Moves
+)
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation
+    blocks?
+    terminates?
+{
+    mutable source: |mutation|::Source;
+    let ready: bool = blocks? |mutation|::resolve_source(opened, directory, relative, @mutable source);
+    let start: u64 = |item_paths|::path_basename_start(relative);
+    transition ready && start < relative.length && parent.length < 512 && relative.length - start < 512 - parent.length {
+        true -> {
+            mutable previous: [u8; 512];
+            mutable destination: [u8; 512];
+            let from: u64 = |serialization|::append_path_component(directory, relative, @mutable previous);
+            let to: u64 = |serialization|::append_path_component(parent, @relative[start..relative.length], @mutable destination);
+            let size: u64 = source.length;
+            transition from > 0 && from <= 512 && to > 0 && to <= 512 && size > 0 && size < 4096 {
+                true -> {
+                    let before: @[u8] = @previous[0..from];
+                    let after: @[u8] = @destination[0..to];
+                    let valid: bool = !source.directory || can_move_folder(opened, before, after);
+                    let renamed: bool = match valid {
+                        true -> blocks? rename(@source.absolute[0..size], after),
+                        false -> false
+                    };
+                    match renamed {
+                        true -> {
+                            // One pair per successful input. Both lists have the request capacity.
+                            _ = |list|::project_path_list_add_path(@mutable moved.sources, before);
+                            _ = |list|::project_path_list_add_path(@mutable moved.destinations, after);
+                        },
+                        false -> {}
+                    };
+                },
+                false -> {}
+            }
+        },
+        false -> {}
+    }
+}
+
+machine can_move_folder(
+    opened: @mutable |project|::Project,
+    source: @[u8],
+    destination: @[u8]
+) -> bool {
+    let end: u64 = source.length;
+    transition end < destination.length && destination[end] == 47 && |args|::arg_starts_with(destination, source) {
+        true -> false,
+        false -> |items|::descendant_paths_fit(opened, source, destination)
+    }
+}
+
+// Flags zero rejects an occupied name in the rename itself, including
+// case-insensitive collisions and a destination created since selection.
+machine rename(
+    source: @[u8],
+    destination: @[u8]
+) -> bool
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation
+    blocks?
+{
+    transition |bytes|::no_nul(source) && |bytes|::no_nul(destination) {
+        true -> blocks? move_file(source, destination),
+        false -> false
+    }
+
+    machine move_file(
+        source: @[u8],
+        destination: @[u8]
+    ) -> bool
+        requires |bytes|::no_nul(source) && |bytes|::no_nul(destination)
+        blocks?
+    {
+        let result: i32 = blocks? |windows|::WindowsFilesystemHost::move_file(source as + |paths|::Path, destination as + |paths|::Path, 0);
+        result == 0
+    }
+}

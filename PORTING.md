@@ -416,11 +416,18 @@ latest metadata, ranks the live items in the staging workspace and saves
 the new order before updating the session. It does not reload item files.
 The pinned executor changes the in-memory manifest before saving.
 
-The Linux tree follows the pinned single-source move workflow. It keeps
+On Windows and Linux the TUI follows the pinned single-source move workflow. It keeps
 a path across navigation and refreshes while the source exists. A file
 destination resolves to its parent. The existing item move executor
 relocates the item on disk, reloads the project and updates the manifest.
 A successful move or a fresh project clears the staged path.
+The Windows executor requires a loaded destination directory. The pinned
+command can create a missing destination. Windows checks loaded descendant
+path lengths and refuses reparse points. A rename never replaces an existing
+item. As in the pinned executor, a batch keeps successful moves even when
+another source fails. The engine reports the completed count and reloads
+once to prune the old paths and include the new ones. A failed metadata
+save after a move leaves the reloaded tree visible.
 
 Project Symbols borrows the opened catalog's claim rows on every draw.
 It retains the full locator across refreshes, including the module name,
