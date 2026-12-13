@@ -29,6 +29,20 @@ rows and 132-pixel details area. When the pane is short, the list gets
 the first row of space and the details are clipped to the remaining area.
 The priority controls use text in place of the Rust icon assets.
 
+The desktop Settings inspector opens on Memory like the pinned view.
+Both frontends decode the same typed General, Memory and Scan list
+responses. Each desktop edit sets a single request field and reloads
+the engine's values synchronously. Desktop edits stay in the session
+until the executable-relative store and event handling are connected.
+
+The pinned Memory view ties both query checkboxes to the same boolean.
+The port makes the alternatives exclusive. All memory clears
+`only_query_usermode` and user-mode memory sets it. The custom range row
+is disabled because the pinned view has no handler. The software sliders
+use the pinned ranges, the 128-pixel track and a square 20-pixel handle.
+A click sets a value immediately and dragging continues outside the pane.
+Narrow panes stack slider and menu labels above the controls.
+
 In the TUI, the seven-row Info block reads the engine mode, process and
 project state. The Plugins pane calls
 the same typed list and enablement handlers as the CLI. These return
