@@ -73,6 +73,15 @@ The current bounds are 256 items including the root, 512 bytes per path
 and 64 KiB per item file. A failed read leaves the active project intact.
 The native folder picker and file change monitoring are still pending.
 
+The desktop opens the selected project on double-click or keyboard
+activation. The engine builds the same manifest-ordered path graph for
+the desktop and terminal. Both views walk visible rows in preorder and
+retain the properties in the session. The desktop caches the item labels
+and hides the synthetic root even for an empty project, matching the
+pinned desktop tree. Opening and closing run synchronously in the message
+pump. The desktop supports single selection and folder navigation.
+Item edits, multi-selection, drag and drop, and live previews are pending.
+
 The Windows desktop asks for confirmation before deleting a project.
 The terminal follows the pinned immediate keyboard action. Both pass
 the selected directory through the engine. The Windows executor requires

@@ -185,7 +185,7 @@ workspaces, package-local aliases, dependency diamonds and independent roots.
 | `plugins/*` | Existing headless plugin package boundaries; implementation unported |
 | `squalr-cli`, `squalr-tests` | CLI application and headless acceptance application |
 | `squalr-tui` | Terminal workspaces, project list and item tree, Settings and Plugins |
-| `squalr` | Windows desktop docking, software drawing, project list, Output log and prompt, Plugins and Settings |
+| `squalr` | Windows desktop docking, software drawing, project list and item tree, Output log and prompt, Plugins and Settings |
 
 Preserve the CLI command model, terminal workspaces and graphical workflows of
 the pinned Rust source. Use software rendering for the GUI. The installer stays
@@ -225,8 +225,13 @@ Enter or **Save** moves the folder and keeps it selected. Escape or
 With a project selected, click **Delete** or press the Delete key to
 review the project name. **Cancel** has focus initially. Press Escape
 to dismiss the prompt. **Confirming Delete permanently removes the
-project directory and all its files.** Opening a project and editing
-its contents still require another frontend.
+project directory and all its files.**
+
+Double-click a project or select it and press Enter to open its item tree.
+Click a folder's plus or minus sign or double-click its row to expand or
+collapse it. Right expands a folder or moves to its first child. Left
+collapses a folder or selects its parent. Use **Close** to return to the
+project list. The desktop item tree is read-only.
 
 To choose a folder, place `project_settings.json` beside the executable.
 For example, use `{"projects_root":"D:/Projects","project_update_interval_ms":200}`.
@@ -293,7 +298,7 @@ Enter and Space activate the focused control. Esc dismisses a menu.
 | --- | --- |
 | Windows menu | Use the arrows to choose a window, then Enter to toggle visibility. |
 | Pane title | Left and Right switch tabs. Home and End jump to the first and last visible tabs. Enter maximizes or restores. Delete hides the current tab. |
-| Project Explorer | Up and Down select a project. Home and End jump to either end. Page Up and Page Down move by a pane. F5 refreshes the list. F2 edits the selection. Enter saves and Escape cancels. |
+| Project Explorer | Up and Down select a project. Home and End jump to either end. Page Up and Page Down move by a pane. F5 refreshes the list. Enter opens the selection. F2 starts a rename, Enter saves and Escape cancels. In the tree, Shift+Tab moves focus to Close. |
 | Output log | Up and Down scroll by a line. Page Up and Page Down scroll by a pane. Home and End go to the oldest and newest messages. |
 | Output command line | Enter submits. Up and Down recall up to 128 commands. Left, Right, Home and End move the caret. Hold Shift to select or use Ctrl+A to select all. Backspace and Delete remove text. Ctrl+X, Ctrl+C and Ctrl+V cut, copy and paste. Menu or Shift+F10 opens the input menu. |
 | Settings | Left and Right switch categories or adjust a control. Tab skips headings and disabled options. F5 reloads values. |
@@ -332,7 +337,10 @@ To check the Windows project reader, run
 `squalr/build/omega-program.exe` from the repository root. The check reads
 `squalr/tests/fixtures/project_selector`. It verifies Unicode folder names,
 skipping missing and invalid metadata, selection across changes to the
-list and refreshing against a missing directory.
+list and refreshing against a missing directory. It rejects a broken
+item, opens a nested project, checks expand, collapse and close, and
+reads back the folder, file, selection and Close button pixels from
+the software renderer.
 
 To exercise Windows project creation and rename, build with
 `omega build --profile desktop_project_edit_check squalr/build.omg`.
@@ -342,8 +350,9 @@ Run the executable from a fresh scratch directory containing only a
 The check requires that root, creates two projects there, rejects invalid
 and duplicate names, and renames the second project to `Café Ω`.
 It verifies Unicode paste and rejects an oversized paste using private
-text blocks. It checks Cancel, then confirms deletion of the renamed
-project and verifies that the first project remains.
+text blocks. It opens the new project, verifies the empty tree, closes
+it and checks Cancel before confirming deletion of the renamed project.
+The first project must remain.
 
 For a Windows DPI check, build with
 `omega build --profile desktop_dpi_check squalr/build.omg` and run
@@ -369,7 +378,7 @@ bitmap at the client's physical resolution with Win32 GDI. Tabs use
 the measured title widths and wrap into rows when needed. Very short
 panes fit the tabs in one row. Windows measures and draws UTF-8 labels
 through `DrawTextW`. Glyph coverage depends on the installed fonts.
-The desktop currently implements the project selector, Output, Plugins and
+The desktop currently implements the project selector and tree, Output, Plugins and
 Settings. Other panes show their unported status.
 General, Memory and Scan settings are saved beside the executable.
 Keyboard edits to settings save after each change. Slider drags save on
