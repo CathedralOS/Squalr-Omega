@@ -9,6 +9,10 @@ relationships should remain recognizable.
   with a moving Rust checkout. Record intentional behavioral deviations.
 - Every package owns its nested build.omg. Keep ordinary dependency edges;
   do not flatten source into one application to bypass package/compiler gaps.
+- Use descriptive module names and aliases, such as `|geometry|::Rect`.
+  Avoid single-letter import aliases.
+- Run `omega source format -- <files>` on every touched Omega file and
+  verify with `omega source format --check -- <files>` before committing.
 - A build-only package is unported, not an implemented empty library. Do not
   add successful placeholder bodies, mocked scan outputs or unused framework.
 - Use ordinary Omega data, ownership, machines and build mechanisms. Compiler
