@@ -76,6 +76,20 @@ window or its saved ratio.
 A hidden active tab yields to the first visible sibling. A split divides
 the available space among visible children in proportion to their weights.
 
+The pinned egui 0.33.3 focus handling uses Tab, Shift+Tab, Enter and
+Space. The software desktop uses the same keys. Its focus order follows
+the visible pane titles in screen order. Tab stops inside a pane belong
+only to its active view. The tab strip, Settings categories and plugin
+list each use a single stop with arrow navigation. This differs from
+egui's spatial focus search. The shortcut table in README.md documents
+the desktop-specific keys for hiding, maximizing, reordering and editing.
+Divider drags and moving a tab between groups still require the pointer.
+
+The Windows message loop reads Shift with `GetKeyState` for the queued
+Tab event. Navigation repeats while a key is down. Holding Enter, Space
+or Delete performs one action. Keyboard edits use the pointer controls'
+typed command dispatch and persist at the end of the message.
+
 The desktop reads and writes the pinned `DockSettingsConfig` JSON beside
 the executable. The reader accepts `Split`, `Tab` and standalone `Window`
 nodes. It removes the retired symbol table, adds missing tabs beside
