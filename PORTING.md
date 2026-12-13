@@ -392,11 +392,19 @@ live previews from virtual snapshots are pending.
 On Linux and Windows the tree uses the name editor for new folders and scans
 the target's children for the first free name in the sequence
 `New Folder`, `New Folder 2`, and so on. It applies the same name limits
-as the project editor. Creation and Linux deletion use paths relative
+as the project editor. Creation and deletion use paths relative
 to the opened project directory, including the `project_items` component.
-The Linux pane keeps a pending delete confirmation by path across refreshes
+The pane keeps a pending delete confirmation by path across refreshes
 while the item exists. Confirming it consumes the pending path. Opening
 another project clears it. The pane refuses to remove the synthetic root.
+
+The Windows TUI submits one confirmed item per request. The Windows
+executor accepts only a loaded path under the hidden root. It refuses
+missing items, reparse points and a change between file and directory.
+The pinned executor accepts multiple paths and skips missing ones. The
+port checks the canonical parent and name before removing a file or a
+directory tree. If the subsequent reload succeeds but saving the order
+fails, the TUI shows the reloaded tree and reports the partial failure.
 
 On Windows and Linux, sibling reordering walks the full tree in preorder, including collapsed
 descendants. Only the links around the selected sibling pair change
