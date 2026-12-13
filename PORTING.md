@@ -119,6 +119,22 @@ use the project symbol delete and item promotion executors. Promotion
 leaves overwrite disabled. Before deleting a symbol the TUI checks that
 the selected row still has the same locator.
 
+Struct Viewer borrows one selected item's property list on Linux. It
+checks the tree path and project slot before reading or changing a field.
+It uses a selection-relative viewport and compresses the pinned summary
+to leave space for fields in small terminals. The editor supports UTF-8
+string storage with ASCII input and single integer values, including
+signed and big-endian types. Decimal input uses the engine numeric parser.
+The display can also show binary or hex. Read-only, nested and unsupported
+fields reject input. Edits go through the typed details command, except
+for directory names, which use the rename command. The viewer follows
+the returned path and refuses to rename the synthetic root.
+
+Two input differences protect in-progress text. Changing item or field
+clears a draft so it cannot be submitted against a different value.
+An unquoted `r` refreshes only on an empty draft. Ctrl+V quotes the next
+printable character. The editor uses the same 4096-byte limit as DataValue.
+
 The Linux Process Selector loads synchronously at startup and on request.
 The standalone engine fills a caller-provided slice through the process
 list executor. The pane holds rows and visible indices in page-backed
@@ -232,6 +248,10 @@ text and aligns the backing filename. The response includes each path
 that changed. A failed move keeps the property edit on the old path.
 A directory ignores this property edit. Explicit directory renames take
 the last path component and use the resulting directory name for display.
+The pinned rename executor replaces only the selected key after moving
+a directory. Here the engine also updates descendant keys so the live tree
+and manifest still point to the files on disk. It checks that every new
+path fits before moving the directory.
 
 Address items store a UTF-8 `target_data` property containing the pinned
 `pointer_chain` record. New items also carry the description and read-only
