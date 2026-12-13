@@ -48,11 +48,12 @@ and upstream.json.
   Connect plugin changes to project persistence and process activation.
   Verify interactive terminal modes and resize events on macOS and
   ARM64 hosts.
-- **GUI.** Finish Output command entry, dispatch, history and the input
-  context menu. Implement the remaining panes beyond Output, Plugins and Settings.
+- **GUI.** Finish Output dispatch beyond Settings and Plugins. Match the
+  pinned prompt diagnostics, input context menu and pointer selection.
+  Implement the remaining panes beyond Output, Plugins and Settings.
   Connect plugin changes to project persistence, process activation and
   engine events. Support keyboard navigation in the remaining panes,
-  Unicode text input and Linux, macOS and Windows ARM64 presentation.
+  IME composition and Linux, macOS and Windows ARM64 presentation.
   Verify moving a live window between monitors with different DPIs.
 - **UPSTREAM-OMEGA-COMPILER-BLOCKERS.** Track and clear remaining upstream
   `CathedralOS/Omega` issues affecting standalone package checks and execution:

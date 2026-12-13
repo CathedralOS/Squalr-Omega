@@ -33,8 +33,25 @@ The desktop Output view reads the session ring directly. It keeps a
 height per slot, remeasures new arrivals and recalculates wrapping on
 width and DPI changes. As in the pinned `output_view.rs`, it uses the
 severity colors and follows the end of the log until the reader scrolls
-away. Wrapped line breaks use the system font and DrawTextW. The log
-currently uses the full pane while command entry remains unported.
+away. Wrapped line breaks use the system font and DrawTextW. The prompt
+uses the bottom 28 logical pixels, with four pixels between it and the log.
+
+The desktop and TUI share the growable edit buffer in the engine API.
+The desktop keeps the 128 most recent commands followed by the editable
+draft in one allocation. Submission trims Unicode whitespace, preserves
+a blank draft and skips adjacent duplicates as in `output_command_state.rs`.
+The message loop reads UTF-16 with `PeekMessageW` and combines surrogate
+pairs before editing the UTF-8 draft. Caret movement uses Unicode scalars.
+
+Output parses the complete submitted line with the shared shell parser.
+It uses the session's `Prompt` invocation source, middleware and response
+publisher for Settings and Plugins. The Windows host saves Settings with
+the rest of the message's edits. The general standalone dispatcher still
+links POSIX filesystem operations, so other commands produce a visible
+error. Help and parse errors use compact descriptions from the parser's
+command and option tables. The 512-byte log record limit also applies to
+the command echo. As in `output_command_dispatcher.rs`, the prompt leaves
+response display to the engine's listeners.
 
 Output's Copy command follows the pinned `build_log_history_copy_text`
 and Windows backend (`arboard` 3.6.1 and `clipboard-win` 5.4.1).
@@ -131,9 +148,10 @@ the desktop-specific keys for hiding, maximizing, reordering and editing.
 Divider drags and moving a tab between groups still require the pointer.
 
 The Windows message loop reads Shift with `GetKeyState` for the queued
-Tab event. Navigation repeats while a key is down. Holding Enter, Space
-or Delete performs one action. Keyboard edits use the pointer controls'
-typed command dispatch and persist at the end of the message.
+Tab event. Navigation repeats while a key is down. Outside text entry,
+holding Enter, Space or Delete performs one action. Keyboard edits use
+the same typed commands as pointer controls and persist at the end of
+the message.
 
 The desktop reads and writes the pinned `DockSettingsConfig` JSON beside
 the executable. The reader accepts `Split`, `Tab` and standalone `Window`
