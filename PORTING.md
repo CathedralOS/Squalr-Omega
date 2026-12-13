@@ -92,6 +92,12 @@ The TUI passes up to 256 paths to the same sort and save code as the
 CLI, whose request list holds 64. Both normalize paths against the
 opened directory and keep the requested spelling of each known item.
 
+The Linux tree follows the pinned single-source move workflow. It keeps
+a path across navigation and refreshes while the source exists. A file
+destination resolves to its parent. The existing item move executor
+relocates the item on disk, reloads the project and updates the manifest.
+A successful move or a fresh project clears the staged path.
+
 The TUI reads all three settings categories at standalone startup. F3 uses
 the CLI's typed list and set executors synchronously. Edits send the full
 selected category. A pending numeric edit grows in page-backed storage.

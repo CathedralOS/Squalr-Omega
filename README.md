@@ -237,6 +237,10 @@ Press `[` to move an item before its previous sibling or `]` to move it
 after its next sibling. The new order is saved with the project. Folders
 move with all their contents, including those hidden by a collapsed row.
 
+To move an item to another folder, press `m`, select the destination,
+and press `b`. Selecting a file targets its parent folder. Press `u` to
+clear the staged item. A failed move leaves it staged for another try.
+
 Press F3 to edit General, Memory and Scan settings. Left and Right or
 `[` and `]` change category. Up, Down, Home and End select a field. Space
 toggles a switch, `+` and `-` step a number, and `<` and `>` cycle choices.
