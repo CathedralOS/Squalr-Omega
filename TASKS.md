@@ -41,8 +41,9 @@ and upstream.json.
   native host verification across hosted targets.
 - **TUI.** Add IPC launch and engine event refresh. Complete pane commands,
   summaries and entry lists beyond Plugins, Settings, Process Selector
-  and Project Explorer. Add project item editing and memory and code viewer
-  commands for items and symbols.
+  and Project Explorer. Connect Struct Viewer to scan results and support
+  combined selections, remaining field types and live value updates. Add
+  memory and code viewer commands for items and symbols.
   Connect live item previews to virtual snapshots. Port project
   storage to Windows and macOS.
   Connect plugin changes to project persistence and process activation.

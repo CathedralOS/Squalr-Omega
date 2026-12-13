@@ -272,6 +272,15 @@ list, `x` or Delete immediately removes the selected claim.** Return to
 the tree with `s`, Left or `h`. Press `p` on a tree item to request symbol
 promotion. Open a process with F4 first.
 
+With an item selected in the Linux tree, press Tab to focus Struct Viewer.
+Up and Down wrap through fields. Type a replacement string or decimal
+integer and press Enter to save it. Use Backspace to correct a value and
+Ctrl+U or Escape to clear it. Changing fields or items discards the draft.
+Press `r` with an empty draft to refresh. Use `[` and `]` to cycle integer
+display formats without changing the input base. Ctrl+V quotes the next
+character so you can type a leading `r` or either bracket. A name edit
+also renames the file or folder. Shift+Tab returns to the tree.
+
 Press F3 to edit General, Memory and Scan settings. Left and Right or
 `[` and `]` change category. Up, Down, Home and End select a field. Space
 toggles a switch, `+` and `-` step a number, and `<` and `>` cycle choices.
