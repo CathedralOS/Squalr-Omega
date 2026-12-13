@@ -1,0 +1,232 @@
+use {squalr_engine_api}/src/structures/projects/project_items/project_item_pair.omg;
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+use {system}/filesystem.omg;
+use {system}/filesystem_host.omg as paths;
+use {squalr_engine_api}/src/structures/projects/project.omg;
+use {squalr_engine_api}/src/structures/projects/project_items/built_in_types/project_item_type_directory.omg as directory_item;
+use {squalr_engine_api}/src/structures/projects/project_items/project_item_ref.omg as reference;
+use src/project/serialization/project_item_serialization.omg as items;
+use src/project/serialization/project_serialization.omg as serialization;
+
+// Populate the staging project after project.json has been decoded.
+// Queue directory indices in the loader's existing workspace, so a deep
+// tree never needs more than one open ReadDir or a stack of path buffers.
+public machine load(
+    context: @mutable |serialization|::ProjectLoadContext,
+    directory: @[u8]
+) -> bool
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+{
+    let name: @[u8] = |project|::project_get_project_directory_name();
+    transition directory.length > 0 && directory.length < 512 && name.length < 512 - directory.length {
+        true -> {
+            mutable path: [u8; 512];
+            let length: u64 = |serialization|::resolve_project_root_directory_path(directory, @mutable path);
+            transition length <= 512 {
+                true -> blocks? start(context, @path[0..length]),
+                false -> false
+            }
+        },
+        false -> false
+    }
+
+    machine start(
+        context: @mutable |serialization|::ProjectLoadContext,
+        path: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+    {
+        transition |bytes|::no_nul(path) {
+            true -> blocks? root(context, path),
+            false -> false
+        }
+    }
+
+    machine root(
+        context: @mutable |serialization|::ProjectLoadContext,
+        path: @[u8]
+    ) -> bool
+        requires |bytes|::no_nul(path)
+        blocks?
+        terminates?
+    {
+        let found: |filesystem|::MetadataResult = blocks? |filesystem|::Filesystem::symlink_metadata(path as + |paths|::Path);
+        let ready: bool = match found {
+            |filesystem|::MetadataResult::Ok { meta } -> |filesystem|::metadata_is_dir(@meta),
+            |filesystem|::MetadataResult::Error { kind } -> {
+                transition kind in |filesystem|::ErrorKind::NotFound {
+                    true -> {
+                        let created: |filesystem|::UnitResult = blocks? |filesystem|::Filesystem::create_dir(path as + |paths|::Path);
+                        created in |filesystem|::UnitResult::Ok
+                    },
+                    false -> false
+                }
+            }
+        };
+        context.project.project_items_len = 0;
+        context.pending_count = 0;
+        transition ready && add_directory(context, path) {
+            true -> {
+                context.project.project_root_ref = |reference|::project_item_ref_new(path);
+                let complete: bool = blocks? walk(context, 0);
+                context.pending_count = 0;
+                |project|::project_set_has_unsaved_changes(@mutable context.project, false);
+                complete
+            },
+            false -> false
+        }
+    }
+
+    machine walk(
+        context: @mutable |serialization|::ProjectLoadContext,
+        cursor: u64
+    ) -> bool
+        blocks?
+        terminates?
+    {
+        transition cursor < context.pending_count && cursor < 256 {
+            true -> {
+                let index: u64 = context.directories[cursor].item_index;
+                let pair: @|project_item_pair|::ProjectItemPair = |project|::project_get_project_item_pair(@context.project, index);
+                let parent: |reference|::ProjectItemRef = |reference|::project_item_ref_new(|reference|::project_item_ref_get_project_item_path(@pair.project_item_ref));
+                let path: @[u8] = |reference|::project_item_ref_get_project_item_path(@parent);
+                let finished: bool = blocks? scan(context, path);
+                transition finished {
+                    true -> blocks? walk(context, cursor + 1),
+                    false -> false
+                }
+            },
+            false -> cursor == context.pending_count
+        }
+    }
+
+    machine scan(
+        context: @mutable |serialization|::ProjectLoadContext,
+        path: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+    {
+        transition |bytes|::no_nul(path) {
+            true -> blocks? read_directory(context, path),
+            false -> false
+        }
+    }
+
+    machine read_directory(
+        context: @mutable |serialization|::ProjectLoadContext,
+        path: @[u8]
+    ) -> bool
+        requires |bytes|::no_nul(path)
+        blocks?
+        terminates?
+    {
+        let opened: |filesystem|::OpenDirResult = blocks? |filesystem|::Filesystem::open_dir(path as + |paths|::Path);
+        transition opened {
+            |filesystem|::OpenDirResult::Ok { directory } -> {
+                mutable stream: |filesystem|::ReadDir = move directory;
+                let finished: bool = blocks? drain(context, @mutable stream, path);
+                let closed: |filesystem|::UnitResult = blocks? |filesystem|::Filesystem::close_dir(move stream);
+                finished && closed in |filesystem|::UnitResult::Ok
+            },
+            |filesystem|::OpenDirResult::Error { .. } -> false
+        }
+    }
+
+    machine drain(
+        context: @mutable |serialization|::ProjectLoadContext,
+        stream: @mutable |filesystem|::ReadDir,
+        path: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+    {
+        let next: |filesystem|::DirEntryResult = blocks? |filesystem|::Filesystem::read_dir_next(stream);
+        transition next {
+            |filesystem|::DirEntryResult::End -> true,
+            |filesystem|::DirEntryResult::Error { .. } -> false,
+            |filesystem|::DirEntryResult::Ok { entry } -> {
+                let accepted: bool = match entry.name_len > 0 && entry.name_len <= 765 {
+                    true -> blocks? child(context, path, @entry.name[0..entry.name_len], entry.is_dir, entry.is_file),
+                    false -> false
+                };
+                transition accepted {
+                    true -> blocks? drain(context, stream, path),
+                    false -> false
+                }
+            }
+        }
+    }
+
+    machine child(
+        context: @mutable |serialization|::ProjectLoadContext,
+        parent: @[u8],
+        name: @[u8],
+        directory: bool,
+        file: bool
+    ) -> bool
+        blocks?
+    {
+        transition {
+            !directory && !(file && |serialization|::is_project_item_file_path(name)) -> true,
+            parent.length >= 512 || name.length > 511 - parent.length -> false,
+            _ -> {
+                mutable path: [u8; 512];
+                let length: u64 = |serialization|::append_path_component(parent, name, @mutable path);
+                transition length <= 512 {
+                    true -> blocks? insert(context, @path[0..length], directory),
+                    false -> false
+                }
+            }
+        }
+    }
+
+    machine insert(
+        context: @mutable |serialization|::ProjectLoadContext,
+        path: @[u8],
+        directory: bool
+    ) -> bool
+        blocks?
+    {
+        transition {
+            directory -> add_directory(context, path),
+            |bytes|::no_nul(path) -> blocks? add_item(context, path),
+            _ -> false
+        }
+    }
+
+    machine add_item(
+        context: @mutable |serialization|::ProjectLoadContext,
+        path: @[u8]
+    ) -> bool
+        requires |bytes|::no_nul(path)
+        blocks?
+    {
+        let loaded: bool = blocks? |items|::project_item_load_into_from_path(@mutable context.pending_item, path as + |paths|::Path);
+        let key: |reference|::ProjectItemRef = |reference|::project_item_ref_new(path);
+        loaded && |project|::project_insert_project_item_parts(@mutable context.project, @key, @context.pending_item)
+    }
+}
+
+machine add_directory(
+    context: @mutable |serialization|::ProjectLoadContext,
+    path: @[u8]
+) -> bool {
+    let key: |reference|::ProjectItemRef = |reference|::project_item_ref_new(path);
+    context.pending_item = |directory_item|::project_item_type_directory_new_project_item(@key);
+    let index: u64 = context.project.project_items_len;
+    let cursor: u64 = context.pending_count;
+    let inserted: bool = |project|::project_insert_project_item_parts(@mutable context.project, @key, @context.pending_item);
+    transition inserted && index < context.project.project_items_len && cursor < 256 {
+        true -> {
+            context.directories[cursor].item_index = index;
+            context.pending_count = cursor + 1;
+            true
+        },
+        false -> false
+    }
+}

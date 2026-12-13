@@ -59,7 +59,19 @@ Rename validates the selected folder and metadata again, then moves
 the whole directory without replacing a destination. Windows rejects
 names with path separators, control characters, reserved punctuation
 or a trailing dot. The controls trim surrounding whitespace before
-submission. Windows project opening and item storage remain unported.
+submission.
+
+Windows opens a project by its directory or by name under the configured
+root. The engine rereads the metadata and stages the entire tree before
+installing the project. Like the pinned loader, it creates a missing
+`project_items` folder, visits directories, accepts JSON extensions
+regardless of ASCII case and fails the load on an unreadable or malformed
+item. The Windows walker queues directory indices in the existing loader
+workspace and closes each directory before reading the next. It refuses
+reparse roots and skips nested reparse points where Rust follows links.
+The current bounds are 256 items including the root, 512 bytes per path
+and 64 KiB per item file. A failed read leaves the active project intact.
+The native folder picker and file change monitoring are still pending.
 
 The Windows desktop asks for confirmation before deleting a project.
 The terminal follows the pinned immediate keyboard action. Both pass
@@ -319,7 +331,9 @@ by directory across refreshes. Search
 uses ASCII case folding and a separate growable buffer so switching panes
 keeps an unfinished settings edit. Listing and project changes have
 separate host bindings. Windows supports navigating, filtering, refreshing,
-creating, renaming and deleting projects. macOS still lacks project storage.
+creating, renaming, deleting, opening and closing projects. The Windows
+tree, symbol list and Struct Viewer allow inspection only. macOS still
+lacks project storage.
 
 In the pinned TUI, the search field can take the only remaining entry
 row. The port omits the blank separator in panes with six or fewer
@@ -337,7 +351,7 @@ The pending log holds two project metadata snapshots between drains.
 Catalog invalidation and close events use ordinary queue entries, so a
 rename can retain both identities and both directory notifications.
 
-On Linux, project selection invokes open, close and delete synchronously. The active
+On Linux and Windows, project selection invokes open, close and delete synchronously. The active
 marker comes from the engine's opened project. The Rust pane clears its
 local selection of the active project when that project is deleted. This
 port closes the corresponding engine session too, so the privileged
@@ -345,18 +359,18 @@ catalog and watcher cannot retain deleted state. Opening and closing
 borrow the project catalog directly for the same registry update that
 handles a set-project-symbols request.
 
-The Linux item tree borrows the standalone engine's opened project on
+The item tree borrows the standalone engine's opened project on
 refresh. It keeps paths and indices into the engine's 256 item slots so
 it can restore selection and expanded directories by path without copying
 item properties onto the stack. It links parents after sorting to allow
 children to precede their parent in the manifest. A single synthetic
-`project_items` root is hidden only when it has children. Space calls the
+`project_items` root is hidden only when it has children. On Linux, Space calls the
 same activation executor as the CLI. Numeric address targets use the
 engine's freeze handler. Address and pointer rows start with the stored
 freeze value or `??`, matching the initial Rust tree. Pointer targets and
 live previews from virtual snapshots are pending.
 
-The tree uses the project name editor for new directories and scans
+The Linux tree uses the project name editor for new directories and scans
 the target's children for the first free name in the sequence
 `New Folder`, `New Folder 2`, and so on. It applies the same name limits
 as the project editor. The create and delete requests use paths relative

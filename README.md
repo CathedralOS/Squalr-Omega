@@ -389,12 +389,14 @@ changes every 100 ms. It lays out the workspace panes below a seven-row
 header. Labels clip at whole graphemes, including combining accents and
 joined emoji. Wide symbols need two free columns.
 
-To check the Windows project list without a console, build with
+To check the Windows project selector and tree without a console, build with
 `omega build --profile project_list_check squalr-tui/build.omg`. Run
 `squalr-tui/build/omega-program.exe` with `squalr-tui/tests/fixtures/project_list`
 as its working directory. Exit code 0 confirms filtering, selection after
-refresh, starting and canceling name edits, and refusing Delete when
-the filter has no matches. The fixture stays read-only.
+refresh, starting and canceling name edits, and handling an empty selection.
+It also checks opening a nested item, inspecting a field, switching to
+symbols, preserving the project after a failed open and closing it. The
+test leaves the fixture unchanged.
 
 On Linux, press F4 to select a process. The list starts with all processes.
 Use Up, Down, Home and End to navigate. Press `/` or Up on the first row to
@@ -419,15 +421,24 @@ does not ask for confirmation.
 Windows uses the same `project_settings.json` and Documents fallback as
 the desktop. The macOS TUI still reports the project list as unavailable.
 
-On Linux, press Enter or `o` to open the selected project's item tree.
-
-In the tree, Up and Down wrap through visible items. Home and End jump to
+On Linux and Windows, press Enter or `o` to open the selected project's
+item tree. Up and Down wrap through visible items. Home and End jump to
 the first and last item. Right or `l` expands a directory. Left or `h`
-collapses it or selects the visible parent. Space toggles activation for
-the selection and its descendants. The checkboxes show activation even
-when a freeze fails. Check the status line for failed targets. Press `r`
-to refresh from the running engine or `c` to close the project and return
-to the list.
+collapses it or selects the visible parent. Press `r` to refresh from the
+running engine or `c` to close the project and return to the list.
+
+Press `s` to browse symbol claims. Up and Down wrap through claims, Home
+and End jump to either end, and `r` refreshes the list. Return to the tree
+with `s`, Left or `h`. With an item selected, press Tab to inspect its fields
+in Struct Viewer. Up and Down wrap through fields. Use `[` and `]` to cycle
+integer display formats. Shift+Tab returns to the tree.
+
+**Project items and symbols are read-only on Windows.** The following
+editing commands are available on Linux.
+
+Space toggles activation for the selection and its descendants. The
+checkboxes show activation even when a freeze fails. Check the status
+line for failed targets.
 
 Press `n` in the tree to create a folder in the selected directory or
 beside the selected file. Enter accepts the suggested name, Ctrl+U clears
@@ -443,21 +454,17 @@ To move an item to another folder, press `m`, select the destination,
 and press `b`. Selecting a file targets its parent folder. Press `u` to
 clear the staged item. A failed move leaves it staged for another try.
 
-Press `s` to browse symbol claims. Up and Down wrap through claims, Home
-and End jump to either end, and `r` refreshes the list. **In the symbol
-list, `x` or Delete immediately removes the selected claim.** Return to
-the tree with `s`, Left or `h`. Press `p` on a tree item to request symbol
-promotion. Open a process with F4 first.
+**In the Linux symbol list, `x` or Delete immediately removes the selected
+claim.** Press `p` on a tree item to request symbol promotion. Open a
+process with F4 first.
 
-With an item selected in the Linux tree, press Tab to focus Struct Viewer.
-Up and Down wrap through fields. Type a replacement Unicode string or
+In the Linux Struct Viewer, type a replacement Unicode string or
 decimal integer and press Enter to save it. Backspace removes one Unicode
 scalar. Ctrl+U or Escape clears the draft. Changing fields or items
 also discards the draft.
-Press `r` with an empty draft to refresh. Use `[` and `]` to cycle integer
-display formats without changing the input base. Ctrl+V quotes the next
+Press `r` with an empty draft to refresh. Ctrl+V quotes the next
 character so you can type a leading `r` or either bracket. A name edit
-also renames the file or folder. Shift+Tab returns to the tree.
+also renames the file or folder.
 
 Press F3 to edit General, Memory and Scan settings. Left and Right or
 `[` and `]` change category. Up, Down, Home and End select a field. Space
