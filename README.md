@@ -419,7 +419,9 @@ It creates a test project under that root, moves a collapsed folder with
 a child, reopens the project to verify the saved order and moves it back.
 It checks that changing selection requires a fresh delete confirmation,
 removes the test branch and reopens the project to check its sibling.
-The project remains there for inspection.
+It also tests a refused move, a successful retry with a nested folder,
+and a batch containing a name collision. The project remains there for
+inspection.
 
 On Linux, press F4 to select a process. The list starts with all processes.
 Use Up, Down, Home and End to navigate. Press `/` or Up on the first row to
@@ -471,15 +473,17 @@ removes its contents.** The `project_items` root stays in place. If Windows
 reports that deletion succeeded but the project update failed, reopen it to
 check its contents.
 
+To move an item on Linux or Windows, press `m`, select the destination,
+and press `b`. Selecting a file targets its parent folder. Press `u` to
+clear the staged item. A refused move leaves it staged for another try.
+If Windows moved the item but could not save the new order, reopen the
+project to check its contents.
+
 The following item and symbol editing commands are available on Linux.
 
 Space toggles activation for the selection and its descendants. The
 checkboxes show activation even when a freeze fails. Check the status
 line for failed targets.
-
-To move an item to another folder, press `m`, select the destination,
-and press `b`. Selecting a file targets its parent folder. Press `u` to
-clear the staged item. A failed move leaves it staged for another try.
 
 **In the Linux symbol list, `x` or Delete immediately removes the selected
 claim.** Press `p` on a tree item to request symbol promotion. Open a
