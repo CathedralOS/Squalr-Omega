@@ -1,0 +1,265 @@
+use {omega}/language/core/math/nat.omg;
+use {squalr_engine_api}/src/commands/command_line/args_utils.omg;
+use src/views/output/output_command_state.omg as command;
+
+// egui 0.33.3 TextEditUndoer saves the text and both ends of the selection.
+// Slot zero starts with the empty draft. Saved states precede the current
+// slot and redo states follow it. One extra slot holds the changing draft.
+public data Snapshot [copy] {
+    start: u64;
+    end: u64;
+    anchor: u64;
+    caret: u64;
+}
+
+public data History {
+    entries: [Snapshot; 101];
+    current: u64;
+    last: u64;
+    changing: bool;
+    started: u64;
+    modified: u64;
+    longest: u64;
+}
+
+// MSG.time is a wrapping millisecond count. Compare consecutive input
+// timestamps so waiting for a checkpoint never needs an idle timer.
+machine elapsed(
+    now: u64,
+    since: u64
+) -> u64 {
+    let later: u64 = now & 0xFFFFFFFF;
+    let earlier: u64 = since & 0xFFFFFFFF;
+    (later + 4294967296u64 - earlier) & 0xFFFFFFFF
+}
+
+machine equal(
+    saved: @[u8],
+    point: Snapshot,
+    text: @[u8],
+    anchor: u64,
+    caret: u64
+) -> bool {
+    transition point.anchor == anchor && point.caret == caret && point.start <= point.end && point.end <= saved.length {
+        true -> |args_utils|::arg_bytes_equal(@saved[point.start..point.end], text),
+        false -> false
+    }
+}
+
+// Feed the draft before the next message. If the archive is too small
+// the caller grows it and retries before taking more input.
+public machine record(
+    history: @mutable History,
+    saved: @mutable [u8],
+    state: @|command|::OutputCommandState,
+    input: @[u8],
+    now: u64
+) -> bool {
+    settle(history, saved, now);
+    let text: @[u8] = |command|::draft(state, input);
+    let current: u64 = history.current;
+    transition current <= 100 && text.length == state.length && state.caret <= text.length && state.anchor <= text.length {
+        true -> {
+            let point: Snapshot = history.entries[current];
+            transition {
+                equal(saved, point, text, state.anchor, state.caret) -> true,
+                history.changing && current > 0 -> {
+                    let previous: Snapshot = history.entries[current - 1];
+                    transition equal(saved, previous, text, state.anchor, state.caret) {
+                        true -> {
+                            history.current = current - 1;
+                            history.last = current - 1;
+                            history.changing = false;
+                            true
+                        },
+                        false -> write(history, saved, state, text, now, current, previous.end)
+                    }
+                },
+                current < 100 -> write(history, saved, state, text, now, current + 1, point.end),
+                _ -> false
+            }
+        },
+        false -> false
+    }
+}
+
+machine write(
+    history: @mutable History,
+    saved: @mutable [u8],
+    state: @|command|::OutputCommandState,
+    text: @[u8],
+    now: u64,
+    slot: u64,
+    start: u64
+) -> bool
+    requires slot <= 100
+{
+    transition start <= saved.length && text.length <= saved.length - start {
+        true -> {
+            let limit: u64 = saved.length;
+            copy(@mutable saved[start..limit], text, 0);
+            history.entries[slot] = Snapshot {
+                start: start,
+                end: start + text.length,
+                anchor: state.anchor,
+                caret: state.caret
+            };
+            history.current = slot;
+            history.last = slot;
+            match text.length > history.longest {
+                true -> {
+                    history.longest = text.length;
+                },
+                false -> {}
+            };
+            match !history.changing {
+                true -> {
+                    history.changing = true;
+                    history.started = now;
+                },
+                false -> {}
+            };
+            history.modified = now;
+            match elapsed(now, history.started) >= 30000 {
+                true -> commit(history, saved),
+                false -> {}
+            };
+            true
+        },
+        false -> false
+    }
+
+    machine copy(
+        target: @mutable [u8],
+        text: @[u8],
+        index: u64
+    )
+        terminates by (index, text.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < text.length && index < target.length {
+            true -> {
+                target [index] = text[index];
+                copy(target, text, index + 1)
+            },
+            false -> {}
+        }
+    }
+}
+
+machine settle(
+    history: @mutable History,
+    saved: @mutable [u8],
+    now: u64
+) {
+    transition history.changing && elapsed(now, history.modified) >= 1000 {
+        true -> commit(history, saved),
+        false -> {}
+    }
+}
+
+// Drop the oldest saved point only once its replacement becomes stable.
+machine commit(
+    history: @mutable History,
+    saved: @mutable [u8]
+) {
+    history.changing = false;
+    transition history.current == 100 {
+        true -> {
+            let removed: u64 = history.entries[0].end;
+            let end: u64 = history.entries[100].end;
+            shift_bytes(saved, removed, end, 0);
+            shift_entries(history, removed, 0);
+            history.current = 99;
+            history.last = 99;
+        },
+        false -> {}
+    }
+
+    machine shift_bytes(
+        saved: @mutable [u8],
+        source: u64,
+        end: u64,
+        target: u64
+    )
+        terminates by (source, end) -> |nat|::Nat::BoundedDistance
+    {
+        transition target < source && source < end && source < saved.length {
+            true -> {
+                saved[target] = saved[source];
+                shift_bytes(saved, source + 1, end, target + 1)
+            },
+            false -> {}
+        }
+    }
+
+    machine shift_entries(
+        history: @mutable History,
+        removed: u64,
+        index: u64
+    )
+        terminates by (index, 100u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < 100 {
+            true -> {
+                let point: Snapshot = history.entries[index + 1];
+                let start: u64 = point.start;
+                let end: u64 = point.end;
+                transition removed <= start && removed <= end {
+                    true -> {
+                        history.entries[index] = Snapshot {
+                            start: start - removed,
+                            end: end - removed,
+                            anchor: point.anchor,
+                            caret: point.caret
+                        };
+                        shift_entries(history, removed, index + 1)
+                    },
+                    false -> {}
+                }
+            },
+            false -> {}
+        }
+    }
+}
+
+public machine step(
+    history: @mutable History,
+    saved: @mutable [u8],
+    state: @mutable |command|::OutputCommandState,
+    input: @mutable [u8],
+    now: u64,
+    redo: bool
+) -> bool {
+    settle(history, saved, now);
+    let current: u64 = history.current;
+    transition {
+        redo && current < history.last && current < 100 -> restore(history, saved, state, input, current + 1),
+        !redo && current > 0 && current <= 100 -> restore(history, saved, state, input, current - 1),
+        _ -> false
+    }
+
+    machine restore(
+        history: @mutable History,
+        saved: @mutable [u8],
+        state: @mutable |command|::OutputCommandState,
+        input: @mutable [u8],
+        index: u64
+    ) -> bool
+        requires index <= 100
+    {
+        let point: Snapshot = history.entries[index];
+        transition point.start <= point.end && point.end <= saved.length {
+            true -> {
+                transition |command|::restore_draft(state, input, @saved[point.start..point.end], point.anchor, point.caret) {
+                    true -> {
+                        history.current = index;
+                        commit(history, saved);
+                        true
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        }
+    }
+}

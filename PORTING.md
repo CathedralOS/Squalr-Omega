@@ -89,6 +89,16 @@ temporary page allocation for lines over 2048 bytes. If allocation fails
 the caret stays in place. The desktop and TUI share the engine API's
 grapheme implementation. See the [Unicode checks](tools/terminal-unicode/README.md).
 
+The Output command line follows egui 0.33.3's `TextEdit` and `Undoer`.
+It keeps up to 100 checkpoints plus the current changing draft, with
+UTF-8 byte offsets for both selection ends. The Windows message loop
+uses [MSG.time](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-msg)
+to check the one-second pause and 30-second continuous edit interval
+when processing input. It needs no periodic wakeup. A separate growable
+allocation holds the draft snapshots. Editing after undo discards the
+redo path. If that allocation cannot grow, the desktop logs the failure
+and disables undo and redo for the session.
+
 The input menu follows `output_context_menu_view.rs`. Cut and Copy need
 selected text. Cut waits for successful clipboard publication before
 deleting the selection. The keyboard also accepts the Windows shortcuts
