@@ -217,16 +217,30 @@ Press Esc to dismiss an open menu.
 **Reset Layout** restores the default splits and tabs while preserving the
 engine session.
 
+Press Tab or Shift+Tab to move the blue focus outline. The toolbar comes
+first, followed by visible panes from top to bottom and left to right.
+Enter and Space activate the focused control. Esc dismisses a menu.
+
+| Focus | Keyboard controls |
+| --- | --- |
+| Windows menu | Use the arrows to choose a window, then Enter to toggle visibility. |
+| Pane title | Left and Right switch tabs. Home and End jump to the first and last visible tabs. Enter maximizes or restores. Delete hides the current tab. |
+| Settings | Left and Right switch categories or adjust a control. Tab skips headings and disabled options. F5 reloads values. |
+| Slider | Left and Right change by one. Page Up and Page Down change by ten. Home and End go to the limits. |
+| Dropdown | Press Enter to open the list, move with the arrows, then Enter to commit or Esc to cancel. |
+| Plugin list | Up, Down, Home and End select a plugin. Space toggles it. Left raises its priority and Right lowers it. The Menu key opens the priority menu. F5 refreshes the list. |
+
 Run `omega build --compare-tests squalr/build.omg` to check the layout,
-scrolling, label conversion and control hit areas. For an offscreen
-Windows check, build with
+keyboard navigation, scrolling, label conversion and control hit areas.
+For an offscreen Windows check, build with
 `omega build --profile desktop_check squalr/build.omg` and run
 `squalr/build/omega-program.exe`. Exit code 0 confirms the split preview,
 tab insertion marker, maximize and restore buttons, and checkbox rendering
 and engine readback after moving Settings. The check also sends settings
 commands outside the pane, verifies that two views refresh independently,
 compares text widths and pixels against a UTF-16 reference and measures
-a long label.
+a long label. It sends keyboard actions through the standalone engine,
+checks the focus outline and verifies plugin selection after reordering.
 
 For a restart check, build with
 `omega build --profile desktop_layout_check squalr/build.omg`. Run the
@@ -242,9 +256,9 @@ panes fit the tabs in one row. Windows measures and draws UTF-8 labels
 through `DrawTextW`. Glyph coverage depends on the installed fonts.
 Panes other than Plugins and Settings show their unported status.
 General, Memory and Scan settings are saved beside the executable.
-Slider changes reach disk when you release the mouse. Plugin changes
-last for the current run. Plugin activation and project persistence
-remain open.
+Keyboard edits to settings save after each change. Slider drags save on
+mouse release. Plugin changes last for the current run. Plugin activation
+and project persistence remain open.
 
 ### Terminal navigation
 

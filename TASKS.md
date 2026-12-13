@@ -51,8 +51,9 @@ and upstream.json.
   ARM64 hosts.
 - **GUI.** Implement the remaining panes beyond Plugins and Settings.
   Connect plugin changes to project persistence, process activation and
-  engine events. Support keyboard navigation, Unicode text input, DPI
-  scaling and Linux, macOS and Windows ARM64 presentation.
+  engine events. Support keyboard navigation in the remaining panes,
+  Unicode text input, DPI scaling and Linux, macOS and Windows ARM64
+  presentation.
 - **UPSTREAM-OMEGA-COMPILER-BLOCKERS.** Track and clear remaining upstream
   `CathedralOS/Omega` issues affecting standalone package checks and execution:
   - Stage 05 (`05_prepared-typed-trees-to-lowered-program`) `ForeignIdentity`
