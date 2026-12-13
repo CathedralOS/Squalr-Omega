@@ -67,10 +67,16 @@ break. If the oldest piece has been evicted, only the retained suffix
 is available.
 
 The input uses the rendered font and horizontal scroll offset to locate
-the nearest caret position at a UTF-8 scalar boundary. A double click
-selects a word or a run of separators. For non-ASCII characters it uses
-Windows letter and digit classification, which can differ from Rust's
-Unicode alphanumeric test. Mouse selection uses window capture.
+the nearest caret position at a UTF-8 scalar boundary. Mouse selection
+uses window capture. Double clicks and Ctrl-based word editing follow
+egui 0.33.3's `text_cursor_state.rs`. The editor walks word segments
+from unicode-segmentation 1.12.0, stops at periods and tests underscores
+and alphanumeric characters using the pinned Rust core properties.
+For backward movement it reverses extended grapheme clusters, then maps
+the resulting scalar position back to a UTF-8 offset. Reversal uses a
+temporary page allocation for lines over 2048 bytes. If allocation fails
+the caret stays in place. The desktop and TUI share the engine API's
+grapheme implementation. See the [Unicode checks](tools/terminal-unicode/README.md).
 
 The input menu follows `output_context_menu_view.rs`. Cut and Copy need
 selected text. Cut waits for successful clipboard publication before
