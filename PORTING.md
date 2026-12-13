@@ -53,7 +53,22 @@ command and option tables. The 512-byte log record limit also applies to
 the command echo. As in `output_command_dispatcher.rs`, the prompt leaves
 response display to the engine's listeners.
 
-Output's Copy command follows the pinned `build_log_history_copy_text`
+The input uses the rendered font and horizontal scroll offset to locate
+the nearest caret position at a UTF-8 scalar boundary. A double click
+selects a word or a run of separators. For non-ASCII characters it uses
+Windows letter and digit classification, which can differ from Rust's
+Unicode alphanumeric test. Mouse selection uses window capture.
+
+The input menu follows `output_context_menu_view.rs`. Cut and Copy need
+selected text. Cut waits for successful clipboard publication before
+deleting the selection. The keyboard also accepts the Windows shortcuts
+Shift+Delete, Ctrl+Insert and Shift+Insert from egui-winit 0.33.3.
+Only an explicit paste reads the clipboard. The desktop copies the
+bounded UTF-16 block into private memory before releasing it. It treats
+CRLF as one line break and replaces each line break with a space for the
+single-line input. Empty text preserves the current selection.
+
+The log's Copy command follows the pinned `build_log_history_copy_text`
 and Windows backend (`arboard` 3.6.1 and `clipboard-win` 5.4.1).
 It joins the messages with LF in temporary UTF-8 storage and converts
 them with `MultiByteToWideChar`. It leaves the terminal zero in a movable

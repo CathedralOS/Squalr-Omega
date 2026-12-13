@@ -228,6 +228,12 @@ and errors in the log. As in the Rust desktop, it leaves command results
 to the engine and its views. Use the Settings pane to check a change.
 The Windows prompt currently runs the Settings and Plugins groups.
 
+Click to place the caret, drag or Shift-click to select text, or
+double-click a word. Right-click the input for **Cut**, **Copy** and
+**Paste**. Cut and Copy require a selection. Paste replaces selected
+text or inserts at the caret. Line breaks become spaces. Press Enter
+to run the edited command.
+
 Select **Plugins** in the toolbar or its tab in the lower group. Scroll
 with the mouse wheel, drag the scrollbar or click its track. Click a row
 to inspect the plugin and its checkbox to toggle enablement. Use the
@@ -254,7 +260,7 @@ Enter and Space activate the focused control. Esc dismisses a menu.
 | Windows menu | Use the arrows to choose a window, then Enter to toggle visibility. |
 | Pane title | Left and Right switch tabs. Home and End jump to the first and last visible tabs. Enter maximizes or restores. Delete hides the current tab. |
 | Output log | Up and Down scroll by a line. Page Up and Page Down scroll by a pane. Home and End go to the oldest and newest messages. |
-| Output command line | Enter submits. Up and Down recall up to 128 commands. Left, Right, Home and End move the caret. Hold Shift to select or use Ctrl+A to select all. Backspace and Delete remove text. |
+| Output command line | Enter submits. Up and Down recall up to 128 commands. Left, Right, Home and End move the caret. Hold Shift to select or use Ctrl+A to select all. Backspace and Delete remove text. Ctrl+X, Ctrl+C and Ctrl+V cut, copy and paste. Menu or Shift+F10 opens the input menu. |
 | Settings | Left and Right switch categories or adjust a control. Tab skips headings and disabled options. F5 reloads values. |
 | Slider | Left and Right change by one. Page Up and Page Down change by ten. Home and End go to the limits. |
 | Dropdown | Press Enter to open the list, move with the arrows, then Enter to commit or Esc to cancel. |
@@ -279,7 +285,8 @@ It verifies the copied message order and the Windows Unicode text block
 in private memory without changing the clipboard. The prompt check
 submits a settings change, recalls it, rejects an invalid value and
 checks the log levels for help and errors. It also grows the input buffer
-and reads back an option placed after byte 4096.
+and reads back an option placed after byte 4096. A private Windows text
+block exercises paste over a selection that needs a larger allocation.
 
 For a Windows DPI check, build with
 `omega build --profile desktop_dpi_check squalr/build.omg` and run
@@ -287,7 +294,8 @@ For a Windows DPI check, build with
 the current monitor, then draws offscreen at 100%, 125%, 150%, 175%
 and 200%. Exit code 0 confirms window sizing, scaled text, pixel coverage
 and clicks on the rendered checkbox. It also posts Unicode characters
-to the hidden window and checks the caret position at each scale.
+to the hidden window and checks caret placement, reverse selection,
+double-click word selection and horizontal scrolling at each scale.
 
 For a restart check, build with
 `omega build --profile desktop_layout_check squalr/build.omg`. Run the
@@ -304,8 +312,7 @@ bitmap at the client's physical resolution with Win32 GDI. Tabs use
 the measured title widths and wrap into rows when needed. Very short
 panes fit the tabs in one row. Windows measures and draws UTF-8 labels
 through `DrawTextW`. Glyph coverage depends on the installed fonts.
-The command line still needs a context menu and mouse selection. Panes
-other than Output, Plugins and Settings show their unported status.
+Panes other than Output, Plugins and Settings show their unported status.
 General, Memory and Scan settings are saved beside the executable.
 Keyboard edits to settings save after each change. Slider drags save on
 mouse release. Plugin changes last for the current run. Plugin activation
