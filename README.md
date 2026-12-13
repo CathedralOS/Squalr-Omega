@@ -217,6 +217,9 @@ The **Output** pane shows the session's most recent 4096 log messages.
 It wraps text to fit and follows new messages while you are at the bottom.
 Scroll up with the wheel or drag the scrollbar to read older messages.
 Press End with the log focused to follow new arrivals again.
+Right-click in the log and select **Copy** to copy all retained messages,
+including those outside the visible area. With the log focused, you can
+also press the Menu key and Enter. Copy is disabled when the text is empty.
 
 Select **Plugins** in the toolbar or its tab in the lower group. Scroll
 with the mouse wheel, drag the scrollbar or click its track. Click a row
@@ -264,6 +267,8 @@ It also checks that local and forwarded log messages share the last
 4096 entries in order and that filtered messages take no space. The
 offscreen check reads back the newest error message's color and checks
 scrolling across eviction, resuming at the bottom and clearing the log.
+It verifies the copied message order and the Windows Unicode text block
+in private memory without changing the clipboard.
 
 For a Windows DPI check, build with
 `omega build --profile desktop_dpi_check squalr/build.omg` and run
@@ -287,7 +292,7 @@ bitmap at the client's physical resolution with Win32 GDI. Tabs use
 the measured title widths and wrap into rows when needed. Very short
 panes fit the tabs in one row. Windows measures and draws UTF-8 labels
 through `DrawTextW`. Glyph coverage depends on the installed fonts.
-The Output command line and context menus are still pending. Panes
+The Output command line and its input menu are still pending. Panes
 other than Output, Plugins and Settings show their unported status.
 General, Memory and Scan settings are saved beside the executable.
 Keyboard edits to settings save after each change. Slider drags save on
