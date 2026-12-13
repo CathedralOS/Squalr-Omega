@@ -85,6 +85,13 @@ The pane keeps a pending delete confirmation by path across refreshes
 while the item exists. Confirming it consumes the pending path. Opening
 another project clears it. The pane refuses to remove the synthetic root.
 
+Sibling reordering walks the full tree in preorder, including collapsed
+descendants. Only the links around the selected sibling pair change
+during the walk. The live graph stays intact until a successful save.
+The TUI passes up to 256 paths to the same sort and save code as the
+CLI, whose request list holds 64. Both normalize paths against the
+opened directory and keep the requested spelling of each known item.
+
 The TUI reads all three settings categories at standalone startup. F3 uses
 the CLI's typed list and set executors synchronously. Edits send the full
 selected category. A pending numeric edit grows in page-backed storage.
