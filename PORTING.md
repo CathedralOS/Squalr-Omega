@@ -53,6 +53,17 @@ the sixth tab. Here the final row takes both remaining tabs and shrinks
 them proportionally to 144 pixels each. If the pane is too short for all
 the rows, it uses a single compressed row clipped to the available height.
 
+The Windows renderer converts counted UTF-8 labels to UTF-16 for both
+measurement and drawing. Supplementary characters use surrogate pairs.
+Each malformed sequence consumes its longest valid prefix, or one byte
+for an invalid lead, and emits U+FFFD. Labels up to 256 bytes use a local
+buffer. Longer labels use a temporary page-backed vector with space for
+one UTF-16 unit per input byte. The renderer releases the pages after the
+synchronous call. The GDI wrapper keeps the entire slice borrowed while
+passing its address and exact unit count to `DrawTextW`. It rejects
+`DT_MODIFYSTRING`, which would allow Windows to write to the shared
+buffer. Allocation or conversion failure skips the label.
+
 Maximizing temporarily starts layout at the selected tab group. Other
 panes and dividers have no hit areas until the user restores the layout.
 The maximized window follows tab selection and stays out of the settings

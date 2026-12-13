@@ -218,11 +218,13 @@ Press Esc to dismiss an open menu.
 engine session.
 
 Run `omega build --compare-tests squalr/build.omg` to check the layout,
-scrolling and control hit areas. For an offscreen Windows check, build
-with `omega build --profile desktop_check squalr/build.omg`, then run
+scrolling, label conversion and control hit areas. For an offscreen
+Windows check, build with
+`omega build --profile desktop_check squalr/build.omg` and run
 `squalr/build/omega-program.exe`. Exit code 0 confirms the split preview,
 tab insertion marker, maximize and restore buttons, and checkbox rendering
-and engine readback after moving Settings.
+and engine readback after moving Settings. The check also compares text
+widths and pixels against a UTF-16 reference and measures a long label.
 
 For a restart check, build with
 `omega build --profile desktop_layout_check squalr/build.omg`. Run the
@@ -234,12 +236,13 @@ panes from the engine. Both runs should exit with code 0. The check uses
 
 The window presents a 32-bit software bitmap with Win32 GDI. Tabs use
 the measured title widths and wrap into rows when needed. Very short
-panes fit the tabs in one row. Labels use the Windows ANSI
-text API for the current ASCII titles and built-in metadata. Other panes
-show their unported status. General, Memory and Scan settings are saved
-beside the executable. Slider changes reach disk when you release the
-mouse. Plugin changes last for the current run. Plugin activation and
-project persistence remain open.
+panes fit the tabs in one row. Windows measures and draws UTF-8 labels
+through `DrawTextW`. Glyph coverage depends on the installed fonts.
+Panes other than Plugins and Settings show their unported status.
+General, Memory and Scan settings are saved beside the executable.
+Slider changes reach disk when you release the mouse. Plugin changes
+last for the current run. Plugin activation and project persistence
+remain open.
 
 ### Terminal navigation
 
