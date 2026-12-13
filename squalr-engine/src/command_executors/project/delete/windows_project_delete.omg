@@ -1,0 +1,185 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/memory/unsafe.omg;
+use {system}/filesystem.omg;
+use {system}/filesystem_host.omg as paths;
+use {squalr_engine_api}/src/commands/command_line/args_utils.omg;
+use {squalr_engine_api}/src/commands/project/delete/project_delete_request.omg as requests;
+use {squalr_engine_api}/src/commands/project/delete/project_delete_response.omg as responses;
+use {squalr_engine_api}/src/structures/settings/project_settings.omg as settings;
+use {squalr_engine_session}/src/engine_unprivileged_state.omg as session;
+use {squalr_engine_session}/src/projects/project_manager.omg as manager;
+use {squalr_engine_session}/src/settings/settings_files.omg;
+use src/command_executors/project/list/windows_project_list.omg as listing;
+use src/command_executors/project/project_path_utils.omg as path;
+use src/command_executors/project/windows_project_folder.omg as folder;
+
+// The Windows selectors operate on closed projects from the configured
+// root. Check the current root again in case the settings changed.
+public machine execute(
+    request: @|requests|::ProjectDeleteRequest,
+    files: @|settings_files|::SettingsFiles,
+    state: @mutable |session|::EngineUnprivilegedState
+) -> |responses|::ProjectDeleteResponse
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration + |unsafe|::ForeignCodeExecution
+    blocks?
+    terminates?
+{
+    let options: |settings|::ProjectSettings = blocks? |listing|::project_settings(files);
+    let root: @[u8] = |settings|::project_settings_get_projects_root(@options);
+    let direct: bool = |requests|::project_delete_request_has_project_directory_path(request);
+    let directory: @[u8] = |requests|::project_delete_request_get_project_directory_path(request);
+    let name: @[u8] = match {
+        direct -> basename(directory),
+        |requests|::project_delete_request_has_project_name(request) -> |requests|::project_delete_request_get_project_name(request),
+        _ -> ""
+    };
+    mutable joined: [u8; 512];
+    let length: u64 = |folder|::child(root, name, @mutable joined);
+    transition length > 0 && length <= 499 && !|manager|::project_manager_get_has_opened_project(@state.project_manager) {
+        true -> {
+            let target: @[u8] = @joined[0..length];
+            transition !direct || |args_utils|::arg_bytes_equal(directory, target) {
+                true -> {
+                    let removed: bool = blocks? remove(state, root, target, name);
+                    match removed {
+                        true -> |session|::notify_staged_project_deleted(state),
+                        false -> {}
+                    };
+                    |responses|::ProjectDeleteResponse { success: removed }
+                },
+                false -> |responses|::project_delete_response_new()
+            }
+        },
+        false -> |responses|::project_delete_response_new()
+    }
+}
+
+machine basename(
+    directory: @[u8]
+) -> @[u8] {
+    let split: u64 = |path|::path_parent_len(directory);
+    transition split > 0 && split < directory.length {
+        true -> @directory[split + 1..directory.length],
+        false -> ""
+    }
+}
+
+machine remove(
+    state: @mutable |session|::EngineUnprivilegedState,
+    root: @[u8],
+    target: @[u8],
+    name: @[u8]
+) -> bool
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+{
+    let regular: bool = blocks? |folder|::is_directory(target);
+    transition regular {
+        true -> {
+            mutable parent: [u8; 4096];
+            mutable child: [u8; 4096];
+            let base: |filesystem|::UnitResult = blocks? canonicalize(root, @mutable parent[..]);
+            let found: |filesystem|::UnitResult = blocks? canonicalize(target, @mutable child[..]);
+            let size: u64 = terminated_length(@child, 0);
+            transition base in |filesystem|::UnitResult::Ok && found in |filesystem|::UnitResult::Ok && size > 0 && size < 4096 {
+                true -> {
+                    let absolute: @[u8] = @child[0..size];
+                    transition direct_child(@parent, absolute, name) {
+                        true -> blocks? remove_checked(state, target, absolute),
+                        false -> false
+                    }
+                },
+                false -> false
+            }
+        },
+        false -> false
+    }
+
+    machine remove_checked(
+        state: @mutable |session|::EngineUnprivilegedState,
+        target: @[u8],
+        absolute: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+    {
+        let loaded: bool = blocks? |listing|::read_project(target, @mutable state.project_load.document, @mutable state.project_load.project.project_info);
+        transition loaded && |bytes|::no_nul(absolute) {
+            true -> blocks? remove_tree(absolute),
+            false -> false
+        }
+    }
+
+    machine remove_tree(
+        absolute: @[u8]
+    ) -> bool
+        requires |bytes|::no_nul(absolute)
+        blocks?
+        terminates?
+    {
+        // The Windows walker refuses reparse roots and treats child
+        // reparse points as leaves. Pass the verified absolute path.
+        let result: |filesystem|::UnitResult = blocks? |filesystem|::Filesystem::remove_dir_all(absolute as + |paths|::Path);
+        result in |filesystem|::UnitResult::Ok
+    }
+}
+
+machine canonicalize(
+    path: @[u8],
+    output: @mutable [u8]
+) -> |filesystem|::UnitResult
+    reaches |fs|::FilesystemMetadataQuery
+    blocks?
+{
+    transition |bytes|::no_nul(path) {
+        true -> blocks? query(path, output),
+        false -> |filesystem|::UnitResult::Error { kind: |filesystem|::ErrorKind::InvalidInput }
+    }
+
+    machine query(
+        path: @[u8],
+        output: @mutable [u8]
+    ) -> |filesystem|::UnitResult
+        requires |bytes|::no_nul(path)
+        blocks?
+    {
+        blocks? |filesystem|::Filesystem::canonicalize(path as + |paths|::Path, output)
+    }
+}
+
+machine direct_child(
+    parent: @[u8; 4096],
+    absolute: @[u8],
+    name: @[u8]
+) -> bool {
+    let limit: u64 = terminated_length(parent, 0);
+    let split: u64 = |path|::path_parent_len(absolute);
+    transition limit > 0 && limit < 4096 && split > 0 && split < absolute.length {
+        true -> {
+            let end: u64 = match parent[limit - 1] == 92 {
+                true -> limit - 1,
+                false -> limit
+            };
+            end == split && end <= 4096 && |args_utils|::arg_bytes_equal(@parent[0..end], @absolute[0..split]) && |args_utils|::arg_bytes_equal(
+                name,
+                @absolute[split + 1..absolute.length]
+            )
+        },
+        false -> false
+    }
+}
+
+machine terminated_length(
+    path: @[u8; 4096],
+    position: u64
+) -> u64
+    terminates by (position, 4096u64) -> |nat|::Nat::BoundedDistance
+{
+    transition position < 4096 && path[position] != 0 {
+        true -> terminated_length(path, position + 1),
+        false -> position
+    }
+}

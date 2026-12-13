@@ -59,8 +59,17 @@ Rename validates the selected folder and metadata again, then moves
 the whole directory without replacing a destination. Windows rejects
 names with path separators, control characters, reserved punctuation
 or a trailing dot. The controls trim surrounding whitespace before
-submission. Windows project opening, deletion and item storage remain
-unported.
+submission. Windows project opening and item storage remain unported.
+
+The Windows desktop asks for confirmation before deleting a project.
+The terminal follows the pinned immediate keyboard action. Both pass
+the selected directory through the engine. The Windows executor requires
+a closed project with readable metadata and checks that its resolved
+path is a direct child of the current project root. This restricts deletion
+more than the Rust executor, which also accepts unrelated paths and
+synthesizes missing metadata. The Windows filesystem walker refuses a
+reparse root and removes nested links without traversing their targets.
+Only successful deletion sends the project-deleted notification.
 
 The desktop Output view reads the session ring directly. It keeps a
 height per slot, remeasures new arrivals and recalculates wrapping on
@@ -310,7 +319,7 @@ by directory across refreshes. Search
 uses ASCII case folding and a separate growable buffer so switching panes
 keeps an unfinished settings edit. Listing and project changes have
 separate host bindings. Windows supports navigating, filtering, refreshing,
-creating and renaming projects. macOS still lacks project storage.
+creating, renaming and deleting projects. macOS still lacks project storage.
 
 In the pinned TUI, the search field can take the only remaining entry
 row. The port omits the blank separator in panes with six or fewer
@@ -328,7 +337,7 @@ The pending log holds two project metadata snapshots between drains.
 Catalog invalidation and close events use ordinary queue entries, so a
 rename can retain both identities and both directory notifications.
 
-Project selection invokes open, close and delete synchronously. The active
+On Linux, project selection invokes open, close and delete synchronously. The active
 marker comes from the engine's opened project. The Rust pane clears its
 local selection of the active project when that project is deleted. This
 port closes the corresponding engine session too, so the privileged
