@@ -29,6 +29,24 @@ rows and 132-pixel details area. When the pane is short, the list gets
 the first row of space and the details are clipped to the remaining area.
 The priority controls use text in place of the Rust icon assets.
 
+Desktop layout uses logical pixels at 96 per inch. The Windows UI thread
+requests per-monitor DPI awareness before creating the window and restores
+its previous context on exit. The [DPI context API](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setthreaddpiawarenesscontext)
+requires Windows 10 version 1607 or later. The pinned
+`create_native_options` requests a transparent, undecorated window.
+This port keeps the native frame and fits it within
+the monitor's work area when applying the initial 1280 × 840 client size,
+the 512 × 256 minimum or a change of scale.
+
+The native host handles sent messages internally. The pump reads the
+window DPI and client size after dispatch, including when there is no
+queued message. On a DPI change, it preserves the logical size where
+space permits. GDI maps the logical coordinates to physical pixels for
+text and shapes and returns to pixel coordinates for the final copy.
+Hit testing inverts the rounded edges of half-open rectangles. This
+keeps a click on the first painted pixel inside a control at fractional
+scales, even when the last logical column is only partly visible.
+
 The desktop represents the 14 pinned windows as tab groups and nested
 splits. A singleton uses a one-tab group. Each split has at least two
 children, so 14 groups need at most 13 split nodes. Moving a tab removes
@@ -41,10 +59,12 @@ round down to whole pixels.
 The title bar is 28 pixels high with two 36-pixel buttons. A pane with
 multiple visible tabs reserves 24 pixels per footer row with two pixels
 between rows. The software renderer measures the 14 fixed titles in
-the selected font once at startup. Each tab gets 20 pixels of padding
-and a natural width between 96 and 160 pixels. As in the Rust footer,
-a greedy pass counts the rows. The second pass balances the tab count
-and stretches all rows before the last to fill the pane.
+the selected font at startup and on DPI changes. It measures the whole
+label at the physical font size before converting the width to logical
+pixels. Each tab gets 20 pixels of padding and a natural width between
+96 and 160 pixels. As in the Rust footer, a greedy pass counts the rows.
+The second pass balances the tab count and stretches all rows before
+the last to fill the pane.
 
 Two cases need extra handling to keep the final tab reachable. For
 example, four 96-pixel tabs followed by two 160-pixel tabs fit in three

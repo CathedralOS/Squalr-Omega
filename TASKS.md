@@ -51,8 +51,8 @@ and upstream.json.
 - **GUI.** Implement the remaining panes beyond Plugins and Settings.
   Connect plugin changes to project persistence, process activation and
   engine events. Support keyboard navigation in the remaining panes,
-  Unicode text input, DPI scaling and Linux, macOS and Windows ARM64
-  presentation.
+  Unicode text input and Linux, macOS and Windows ARM64 presentation.
+  Verify moving a live window between monitors with different DPIs.
 - **UPSTREAM-OMEGA-COMPILER-BLOCKERS.** Track and clear remaining upstream
   `CathedralOS/Omega` issues affecting standalone package checks and execution:
   - Stage 05 (`05_prepared-typed-trees-to-lowered-program`) `ForeignIdentity`
@@ -63,7 +63,7 @@ and upstream.json.
   - Investigate the Stage 06 `memory access has no complete live backing`
     diagnostic in `upsert_in_existing_module` when routing project and item
     deletion through `Filesystem::remove_dir_all` with blocking calls.
-  - Resolve the Psi synchronization refusal in the verifier and the Linux
-    filesystem calling policy. Verify the Psi host binding for
+  - Resolve the Psi synchronization refusal in the verifier, Windows
+    desktop tests and Linux filesystem calling policy. Verify the host binding for
     `LinuxStripThreadIo::pthread_create_strip`, then recheck the earlier
     `VerifiedValueMissing(ValueId(8))` on `squalr-tests`.

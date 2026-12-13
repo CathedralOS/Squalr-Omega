@@ -244,7 +244,7 @@ Enter and Space activate the focused control. Esc dismisses a menu.
 | Plugin list | Up, Down, Home and End select a plugin. Space toggles it. Left raises its priority and Right lowers it. The Menu key opens the priority menu. F5 refreshes the list. |
 
 Run `omega build --compare-tests squalr/build.omg` to check the layout,
-keyboard navigation, scrolling, label conversion and control hit areas.
+keyboard navigation, scrolling, label conversion, DPI scaling and hit areas.
 For an offscreen Windows check, build with
 `omega build --profile desktop_check squalr/build.omg` and run
 `squalr/build/omega-program.exe`. Exit code 0 confirms the split preview,
@@ -255,6 +255,13 @@ compares text widths and pixels against a UTF-16 reference and measures
 a long label. It sends keyboard actions through the standalone engine,
 checks the focus outline and verifies plugin selection after reordering.
 
+For a Windows DPI check, build with
+`omega build --profile desktop_dpi_check squalr/build.omg` and run
+`squalr/build/omega-program.exe`. The check creates a hidden window on
+the current monitor, then draws offscreen at 100%, 125%, 150%, 175%
+and 200%. Exit code 0 confirms window sizing, scaled text, pixel coverage
+and clicks on the rendered checkbox.
+
 For a restart check, build with
 `omega build --profile desktop_layout_check squalr/build.omg`. Run the
 result twice in the same writable directory. The first run moves Settings,
@@ -263,7 +270,10 @@ reloads the file. The next run restores the split layout and reads both
 panes from the engine. Both runs should exit with code 0. The check uses
 `docking_settings.test.json`. Rebuild without the profile to open the GUI.
 
-The window presents a 32-bit software bitmap with Win32 GDI. Tabs use
+The Windows desktop requests a 1280 × 840 client with a 512 × 256
+minimum in logical pixels, subject to the monitor's available space.
+The window follows the monitor's scale and draws into a 32-bit software
+bitmap at the client's physical resolution with Win32 GDI. Tabs use
 the measured title widths and wrap into rows when needed. Very short
 panes fit the tabs in one row. Windows measures and draws UTF-8 labels
 through `DrawTextW`. Glyph coverage depends on the installed fonts.
