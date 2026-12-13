@@ -237,6 +237,11 @@ double-click a word. Right-click the input for **Cut**, **Copy** and
 text or inserts at the caret. Line breaks become spaces. Press Enter
 to run the edited command.
 
+Use Ctrl+Left and Ctrl+Right to move by word. Hold Shift to extend the
+selection. Ctrl+Backspace and Ctrl+Delete remove the previous or next
+word. Ctrl+W also deletes the previous word. Ctrl+H removes one character.
+Ctrl+U clears back to the start of the line and Ctrl+K clears to the end.
+
 Select **Plugins** in the toolbar or its tab in the lower group. Scroll
 with the mouse wheel, drag the scrollbar or click its track. Click a row
 to inspect the plugin and its checkbox to toggle enablement. Use the
@@ -289,8 +294,9 @@ in private memory without changing the clipboard. The prompt check
 submits a settings change, recalls it, rejects an invalid value and
 checks the text and severity of help and errors. It copies long help and
 an unknown command with an emoji across a record boundary. It also grows
-the input buffer and reads back an option after byte 4096. A private Windows text
-block exercises paste over a selection that needs a larger allocation.
+the input buffer and selects the final argument of a recalled command
+longer than 4096 bytes. A private Windows text block exercises paste
+over a selection that needs a larger allocation.
 
 For a Windows DPI check, build with
 `omega build --profile desktop_dpi_check squalr/build.omg` and run
