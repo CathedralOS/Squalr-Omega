@@ -215,8 +215,13 @@ the restored layout.
 
 **Project Explorer** lists saved projects by folder name. Click a row to
 select it. Click **Refresh** or press F5 in the pane to reread the list.
-Selection follows the project path. The desktop can list and select
-projects. Opening or editing a project still requires another frontend.
+Selection follows the project path. **New** creates a folder and a
+`project.json`, then selects the suggested name for editing. If
+`New Project` exists, the desktop tries `New Project (1)`, then higher
+numbers. Click **Rename** or press F2 on a selected row to edit its name.
+Enter or **Save** moves the folder and keeps it selected. Escape or
+**Cancel** discards the edit and leaves the folder in place. Opening a
+project and editing its contents still require another frontend.
 
 To choose a folder, place `project_settings.json` beside the executable.
 For example, use `{"projects_root":"D:/Projects","project_update_interval_ms":200}`.
@@ -283,7 +288,7 @@ Enter and Space activate the focused control. Esc dismisses a menu.
 | --- | --- |
 | Windows menu | Use the arrows to choose a window, then Enter to toggle visibility. |
 | Pane title | Left and Right switch tabs. Home and End jump to the first and last visible tabs. Enter maximizes or restores. Delete hides the current tab. |
-| Project Explorer | Up and Down select a project. Home and End jump to either end. Page Up and Page Down move by a pane. F5 refreshes the list. |
+| Project Explorer | Up and Down select a project. Home and End jump to either end. Page Up and Page Down move by a pane. F5 refreshes the list. F2 edits the selection. Enter saves and Escape cancels. |
 | Output log | Up and Down scroll by a line. Page Up and Page Down scroll by a pane. Home and End go to the oldest and newest messages. |
 | Output command line | Enter submits. Up and Down recall up to 128 commands. Left, Right, Home and End move the caret. Hold Shift to select or use Ctrl+A to select all. Backspace and Delete remove text. Ctrl+X, Ctrl+C and Ctrl+V cut, copy and paste. Menu or Shift+F10 opens the input menu. |
 | Settings | Left and Right switch categories or adjust a control. Tab skips headings and disabled options. F5 reloads values. |
@@ -324,6 +329,16 @@ To check the Windows project reader, run
 skipping missing and invalid metadata, selection across changes to the
 list and refreshing against a missing directory.
 
+To exercise Windows project creation and rename, build with
+`omega build --profile desktop_project_edit_check squalr/build.omg`.
+Run the executable from a fresh scratch directory containing only a
+`project_settings.json` with
+`{"projects_root":"./project_edit_check","project_update_interval_ms":200}`.
+The check requires that root, creates two projects there, rejects invalid
+and duplicate names, and renames the second project to `Café Ω`.
+It verifies Unicode paste and rejects an oversized paste using private
+text blocks. It leaves both projects in place for inspection.
+
 For a Windows DPI check, build with
 `omega build --profile desktop_dpi_check squalr/build.omg` and run
 `squalr/build/omega-program.exe`. The check creates a hidden window on
@@ -348,12 +363,12 @@ bitmap at the client's physical resolution with Win32 GDI. Tabs use
 the measured title widths and wrap into rows when needed. Very short
 panes fit the tabs in one row. Windows measures and draws UTF-8 labels
 through `DrawTextW`. Glyph coverage depends on the installed fonts.
-The desktop currently implements the project list, Output, Plugins and
+The desktop currently implements the project selector, Output, Plugins and
 Settings. Other panes show their unported status.
 General, Memory and Scan settings are saved beside the executable.
 Keyboard edits to settings save after each change. Slider drags save on
 mouse release. Plugin changes last for the current run. Plugin activation
-and project persistence remain open.
+and saving plugin choices to a project remain open.
 
 ### Terminal navigation
 
@@ -372,7 +387,8 @@ To check the Windows project list without a console, build with
 `omega build --profile project_list_check squalr-tui/build.omg`. Run
 `squalr-tui/build/omega-program.exe` with `squalr-tui/tests/fixtures/project_list`
 as its working directory. Exit code 0 confirms filtering, selection after
-refresh and the absence of editing actions in the Windows list.
+refresh, starting and canceling name edits, and ignoring unsupported
+open and delete actions.
 
 On Linux, press F4 to select a process. The list starts with all processes.
 Use Up, Down, Home and End to navigate. Press `/` or Up on the first row to
@@ -386,15 +402,15 @@ the opened process.
 On Linux and Windows, press F1 to browse saved projects. Use Up, Down, Home and End to
 select a project and `r` to reload the list. Press `/` to filter by name as
 you type. Enter or Down keeps the filter. Backspace edits it, Ctrl+U clears
-it and Escape cancels it.
+it and Escape cancels it. Press `n` to create a project or `e` to rename
+the selection. Ctrl+U clears the suggested name, Enter submits and Escape
+cancels. A failed save leaves the draft available for correction.
 
 Windows uses the same `project_settings.json` and Documents fallback as
-the desktop. The Windows TUI supports listing, searching and refreshing.
+the desktop. Opening and deleting projects still require Linux.
 The macOS TUI still reports the project list as unavailable.
 
-On Linux, press `n` to create a project or `e` to rename
-the selection. Ctrl+U clears the suggested name, Enter submits and Escape
-cancels. Press Enter or `o` to open the selected project's item tree.
+On Linux, press Enter or `o` to open the selected project's item tree.
 **In the project list, `x` and Delete immediately remove the selected
 project directory and its contents.**
 

@@ -44,8 +44,23 @@ The standalone desktop refresh is synchronous on first display and on
 request. The page-backed list retains up to 32 validated snapshots with
 512-byte paths and 128 KiB of metadata each. The selector holds only the
 paths and name offsets for drawing and compares full paths on refresh.
-It clears the selection when the selected path disappears. Opening a
-project, editing it and showing its item hierarchy remain unported here.
+It clears the selection when the selected path disappears. If a saved
+project falls outside the 32 visible entries, the desktop reports it.
+
+The Windows desktop and TUI share the engine's create and rename
+executors. The desktop reserves a unique `New Project` directory and
+starts inline rename, following the pinned selector. The TUI asks for
+a name first. A named create accepts an empty directory. Both paths
+publish the default metadata from a new sibling temporary file without
+replacing an existing `project.json`. Creation leaves the project closed.
+The pinned serializer materializes the item directory on open.
+
+Rename validates the selected folder and metadata again, then moves
+the whole directory without replacing a destination. Windows rejects
+names with path separators, control characters, reserved punctuation
+or a trailing dot. The controls trim surrounding whitespace before
+submission. Windows project opening, deletion and item storage remain
+unported.
 
 The desktop Output view reads the session ring directly. It keeps a
 height per slot, remeasures new arrivals and recalculates wrapping on
@@ -294,8 +309,8 @@ pane filters indices into the 32-entry snapshot and preserves selection
 by directory across refreshes. Search
 uses ASCII case folding and a separate growable buffer so switching panes
 keeps an unfinished settings edit. Listing and project changes have
-separate host bindings. Windows exposes only navigation, filtering and
-refresh. macOS still lacks project storage.
+separate host bindings. Windows supports navigating, filtering, refreshing,
+creating and renaming projects. macOS still lacks project storage.
 
 In the pinned TUI, the search field can take the only remaining entry
 row. The port omits the blank separator in panes with six or fewer
@@ -304,7 +319,7 @@ panes up to eight rows high also condense the summary to the mode,
 filtered count and available keys.
 
 The project name editor uses the pinned ASCII character set. It keeps the
-search prefix and pending name in the project input buffer. The Linux
+search prefix and pending name in the project input buffer. Linux and Windows
 create and rename commands submit through the engine and reselect by the
 returned path. The UI rejects `.` and `..` as directory names and refuses
 names above the engine request limit of 256 bytes. Create, rename and delete
