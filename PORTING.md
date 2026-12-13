@@ -113,8 +113,23 @@ synchronously. F5 loads the list, and a manual refresh or toggle replaces
 the visible states while preserving the selected ID. The current plugin
 registry reports idle activation and retains enablement in memory. Project
 persistence, event-driven invalidation and plugin activation are pending.
-The renderer replaces non-ASCII and control bytes in displayed text with
-question marks. This keeps engine text separate from terminal controls.
+
+The terminal follows the pinned ratatui-core 0.1.0 buffer. It clips each
+span at an extended grapheme boundary, drops controls and zero-cell
+symbols, and treats ambiguous widths as narrow. The tables come from
+unicode-segmentation 1.12.0 and unicode-width 0.2.2. See
+[the generation instructions](tools/terminal-unicode/README.md).
+Malformed engine text displays one question mark per invalid sequence.
+Actual glyphs and cursor advances depend on the terminal and font.
+For example, tmux 3.2a can clip the second picture in a joined emoji
+at the right edge even when the application writes the complete sequence.
+
+POSIX input assembles UTF-8 across polls. Windows pairs UTF-16 key
+records across key releases and resize notifications. The guard enables
+UTF-8 console output for the session and restores the saved code page on
+exit. Invalid input is discarded without swallowing a following command.
+As in the Rust panes, process and project search accept printable ASCII
+and the project name editor uses its narrower character set.
 
 The Linux Project Explorer refreshes the same validated project list as
 the CLI at startup and on request. The engine writes the response directly
@@ -186,12 +201,15 @@ Struct Viewer borrows one selected item's property list on Linux. It
 checks the tree path and project slot before reading or changing a field.
 It uses a selection-relative viewport and compresses the pinned summary
 to leave space for fields in small terminals. The editor supports UTF-8
-string storage with ASCII input and single integer values, including
-signed and big-endian types. Decimal input uses the engine numeric parser.
-The display can also show binary or hex. Read-only, nested and unsupported
-fields reject input. Edits go through the typed details command, except
-for directory names, which use the rename command. The viewer follows
-the returned path and refuses to rename the synthetic root.
+string input and single integer values, including signed and big-endian
+types. Backspace removes one scalar like Rust's `String::pop`. The
+pending line scrolls by grapheme. An edit that exceeds the byte limit
+leaves the whole previous value intact. Decimal input uses the engine
+numeric parser. The display can also show binary or hex.
+Read-only, nested and unsupported fields reject input. Edits go through
+the typed details command, except for directory names, which use the
+rename command. The viewer follows the returned path and refuses to
+rename the synthetic root.
 
 Two input differences protect in-progress text. Changing item or field
 clears a draft so it cannot be submitted against a different value.

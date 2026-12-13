@@ -1,0 +1,187 @@
+// Match ratatui-core's set_stringn: segment first, then measure each
+// symbol independently with unicode-width's narrow ambiguous widths.
+use {squalr_engine_api}/src/utils/utf8.omg;
+use src/terminal/unicode_properties.omg as properties;
+use src/terminal/grapheme.omg;
+
+public data Symbol [copy] {
+    length: u64;
+    cells: u64;
+    replacement: bool;
+}
+
+public machine next(
+    bytes: @[u8]
+) -> Symbol {
+    let first: |utf8|::Scalar = |utf8|::scalar(bytes);
+    let n: u64 = |grapheme|::length(bytes, first);
+    transition {
+        n == 0 || n > bytes.length -> Symbol { .. },
+        first.invalid -> Symbol { length: n, cells: 1, replacement: true },
+        first.value < 32 || (first.value >= 127 && first.value < 160) -> Symbol { length: n, .. },
+        n == 1 -> Symbol { length: 1, cells: 1, .. },
+        _ -> Symbol { length: n, cells: measure(@bytes[0..n], n, 0, Tail::None), .. }
+    }
+}
+
+data Tail [copy] {
+    case None;
+    case Emoji;
+    case Joined;
+    case Modifier;
+    case JoinedModifier;
+    case EmojiSelector;
+    case JoinedSelector;
+    case TextSelector;
+    case QuoteSelector;
+}
+
+// Scan a single cluster from the right. A selector or skin tone changes
+// the width of its base. A ZWJ joins two emoji into one two-cell symbol.
+machine measure(
+    bytes: @[u8],
+    end: u64,
+    cells: u64,
+    tail: Tail
+) -> u64
+    terminates by end
+{
+    transition {
+        end == 0 || end > bytes.length || cells > 18446744073709551612 -> cells,
+        _ -> {
+            let at: u64 = |utf8|::pop(@bytes[0..end]);
+            transition at < end {
+                true -> {
+                    let cp: u32 = |utf8|::scalar(@bytes[at..end]).value;
+                    let code: u64 = |properties|::packed_width(cp);
+                    transition {
+                        cp == 0xFE0F && tail in Tail::Joined -> measure(bytes, at, cells, Tail::JoinedSelector),
+                        cp == 0xFE0F -> measure(bytes, at, cells, Tail::EmojiSelector),
+                        cp == 0xFE0E -> measure(bytes, at, cells, Tail::TextSelector),
+                        cp == 0xFE01 -> measure(bytes, at, cells, Tail::QuoteSelector),
+                        tail in Tail::EmojiSelector && |properties|::emoji_sequence(cp) -> measure(bytes, at, cells + 2, Tail::Emoji),
+                        tail in Tail::JoinedSelector && |properties|::emoji_sequence(cp) -> measure(bytes, at, cells, Tail::Emoji),
+                        tail in Tail::TextSelector && |properties|::text_sequence(cp) -> measure(bytes, at, cells + 1, Tail::None),
+                        tail in Tail::QuoteSelector && (cp == 0x2018 || cp == 0x2019 || cp == 0x201C || cp == 0x201D) ->
+                            measure(bytes, at, cells + 2, Tail::None),
+                        cp == 0x200D && (tail in Tail::Emoji || tail in Tail::Modifier) -> measure(bytes, at, cells, Tail::Joined),
+                        cp >= 0x1F3FB && cp <= 0x1F3FF && tail in Tail::Joined -> measure(bytes, at, cells, Tail::JoinedModifier),
+                        cp >= 0x1F3FB && cp <= 0x1F3FF -> measure(bytes, at, cells + 2, Tail::Modifier),
+                        (tail in Tail::Modifier || tail in Tail::JoinedModifier) && |properties|::modifier_base(cp) -> measure(bytes, at, cells, Tail::Emoji),
+                        code <= 2 -> measure(bytes, at, cells + code, Tail::None),
+                        cp == 0x17D8 -> measure(bytes, at, cells + 3, Tail::None),
+                        ordinary(cp) -> measure(bytes, at, cells + 1, Tail::None),
+                        tail in Tail::Joined -> measure(bytes, at, cells, Tail::Emoji),
+                        _ -> measure(bytes, at, cells + 2, Tail::Emoji)
+                    }
+                },
+                false -> cells
+            }
+        }
+    }
+}
+
+// Code 3 also marks letters that can form ligatures across multiple
+// graphemes. A terminal cell is measured in isolation.
+machine ordinary(
+    cp: u32
+) -> bool {
+    cp == 0x5DC || (cp >= 0x622 && cp <= 0x882) || (cp >= 0x1780 && cp <= 0x17AF) || cp == 0x1A10 || (cp >= 0x2D31 && cp <= 0x2D6F) || cp == 0xA4FC
+        || cp == 0xA4FD || cp == 0x10C03 || cp == 0x16D67 || cp == 0x16D68 || (cp >= 0x1F1E6 && cp <= 0x1F1FF)
+}
+
+// Return the longest printable run, the following skipped or replaced
+// bytes and the total occupied columns. The renderer can write an entire
+// ordinary label in a single call without copying it.
+public data Run [copy] {
+    end: u64;
+    consumed: u64;
+    cells: u64;
+    replacement: bool;
+}
+
+public machine fit(
+    bytes: @[u8],
+    room: u64
+) -> Run {
+    scan(bytes, room, bytes.length, 0)
+
+    machine scan(
+        bytes: @[u8],
+        room: u64,
+        left: u64,
+        used: u64
+    ) -> Run
+        requires left <= bytes.length && used <= room
+        terminates by left
+    {
+        let i: u64 = bytes.length - left;
+        let done: Run = Run { end: i, consumed: i, cells: used, .. };
+        transition {
+            left == 0 || used == room -> done,
+            _ -> {
+                let item: Symbol = next(@bytes[i..bytes.length]);
+                transition {
+                    item.length == 0 || item.length > left || item.cells > room - used -> done,
+                    item.cells == 0 || item.replacement ->
+                        Run {
+                            end: i,
+                            consumed: bytes.length - (left - item.length),
+                            cells: used + item.cells,
+                            replacement: item.replacement
+                        },
+                    _ -> scan(bytes, room, left - item.length, used + item.cells)
+                }
+            }
+        }
+    }
+}
+
+// Scroll pending text by whole graphemes, keeping the newest input visible.
+public machine suffix(
+    bytes: @[u8],
+    room: u64
+) -> u64 {
+    let total: u64 = width(bytes, bytes.length, 0);
+    trim(bytes, room, bytes.length, total)
+
+    machine width(
+        bytes: @[u8],
+        remaining: u64,
+        cells: u64
+    ) -> u64
+        terminates by remaining
+    {
+        transition remaining > 0 && remaining <= bytes.length {
+            true -> {
+                let item: Symbol = next(@bytes[bytes.length - remaining..bytes.length]);
+                transition item.length > 0 && item.length <= remaining && item.cells <= 18446744073709551615 - cells {
+                    true -> width(bytes, remaining - item.length, cells + item.cells),
+                    false -> cells
+                }
+            },
+            false -> cells
+        }
+    }
+
+    machine trim(
+        bytes: @[u8],
+        room: u64,
+        remaining: u64,
+        cells: u64
+    ) -> u64
+        terminates by remaining
+    {
+        transition {
+            remaining == 0 || remaining > bytes.length -> bytes.length,
+            cells <= room -> bytes.length - remaining,
+            _ -> {
+                let item: Symbol = next(@bytes[bytes.length - remaining..bytes.length]);
+                transition item.length > 0 && item.length <= remaining && item.cells <= cells {
+                    true -> trim(bytes, room, remaining - item.length, cells - item.cells),
+                    false -> bytes.length
+                }
+            }
+        }
+    }
+}

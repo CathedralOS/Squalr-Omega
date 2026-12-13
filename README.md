@@ -252,9 +252,10 @@ VT sequences for F1–F7, Tab, Shift+Tab and Ctrl+Q or Ctrl+C. All three standar
 streams must be attached to an interactive terminal. The shell saves the
 terminal settings, enables raw input and restores the original settings on
 exit. Linux and macOS use termios. Windows reads console input records
-and uses virtual terminal output. The shell polls for input and size changes
-every 100 ms. It lays out the workspace panes below a seven-row header and
-clips text to the available width.
+and uses UTF-8 virtual terminal output. The shell polls for input and size
+changes every 100 ms. It lays out the workspace panes below a seven-row
+header. Labels clip at whole graphemes, including combining accents and
+joined emoji. Wide symbols need two free columns.
 
 On Linux, press F4 to select a process. The list starts with all processes.
 Use Up, Down, Home and End to navigate. Press `/` or Up on the first row to
@@ -304,9 +305,10 @@ the tree with `s`, Left or `h`. Press `p` on a tree item to request symbol
 promotion. Open a process with F4 first.
 
 With an item selected in the Linux tree, press Tab to focus Struct Viewer.
-Up and Down wrap through fields. Type a replacement string or decimal
-integer and press Enter to save it. Use Backspace to correct a value and
-Ctrl+U or Escape to clear it. Changing fields or items discards the draft.
+Up and Down wrap through fields. Type a replacement Unicode string or
+decimal integer and press Enter to save it. Backspace removes one Unicode
+scalar. Ctrl+U or Escape clears the draft. Changing fields or items
+also discards the draft.
 Press `r` with an empty draft to refresh. Use `[` and `]` to cycle integer
 display formats without changing the input base. Ctrl+V quotes the next
 character so you can type a leading `r` or either bracket. A name edit
