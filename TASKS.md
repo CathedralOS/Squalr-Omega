@@ -44,14 +44,14 @@ and upstream.json.
   and Project Explorer. Connect Struct Viewer to scan results and support
   combined selections, remaining field types and live value updates. Add
   memory and code viewer commands for items and symbols.
-  Connect live item previews to virtual snapshots. Port project opening,
-  deletion and hierarchy storage to Windows and the project store to macOS.
+  Connect live item previews to virtual snapshots. Port project opening
+  and hierarchy storage to Windows and the project store to macOS.
   Connect plugin changes to project persistence and process activation.
   Verify interactive terminal modes and resize events on macOS and
   ARM64 hosts.
 - **GUI.** Finish Output dispatch beyond Settings, Plugins, Registry
   and Trackable Tasks.
-  Add folder browsing, open, delete and the item tree to
+  Add folder browsing, open and the item tree to
   Project Explorer. Implement the remaining panes beyond Project Explorer,
   Output, Plugins and Settings.
   Connect plugin changes to project persistence, process activation and

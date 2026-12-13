@@ -220,8 +220,13 @@ Selection follows the project path. **New** creates a folder and a
 `New Project` exists, the desktop tries `New Project (1)`, then higher
 numbers. Click **Rename** or press F2 on a selected row to edit its name.
 Enter or **Save** moves the folder and keeps it selected. Escape or
-**Cancel** discards the edit and leaves the folder in place. Opening a
-project and editing its contents still require another frontend.
+**Cancel** discards the edit and leaves the folder in place.
+
+With a project selected, click **Delete** or press the Delete key to
+review the project name. **Cancel** has focus initially. Press Escape
+to dismiss the prompt. **Confirming Delete permanently removes the
+project directory and all its files.** Opening a project and editing
+its contents still require another frontend.
 
 To choose a folder, place `project_settings.json` beside the executable.
 For example, use `{"projects_root":"D:/Projects","project_update_interval_ms":200}`.
@@ -337,7 +342,8 @@ Run the executable from a fresh scratch directory containing only a
 The check requires that root, creates two projects there, rejects invalid
 and duplicate names, and renames the second project to `Café Ω`.
 It verifies Unicode paste and rejects an oversized paste using private
-text blocks. It leaves both projects in place for inspection.
+text blocks. It checks Cancel, then confirms deletion of the renamed
+project and verifies that the first project remains.
 
 For a Windows DPI check, build with
 `omega build --profile desktop_dpi_check squalr/build.omg` and run
@@ -387,8 +393,8 @@ To check the Windows project list without a console, build with
 `omega build --profile project_list_check squalr-tui/build.omg`. Run
 `squalr-tui/build/omega-program.exe` with `squalr-tui/tests/fixtures/project_list`
 as its working directory. Exit code 0 confirms filtering, selection after
-refresh, starting and canceling name edits, and ignoring unsupported
-open and delete actions.
+refresh, starting and canceling name edits, and refusing Delete when
+the filter has no matches. The fixture stays read-only.
 
 On Linux, press F4 to select a process. The list starts with all processes.
 Use Up, Down, Home and End to navigate. Press `/` or Up on the first row to
@@ -406,13 +412,14 @@ it and Escape cancels it. Press `n` to create a project or `e` to rename
 the selection. Ctrl+U clears the suggested name, Enter submits and Escape
 cancels. A failed save leaves the draft available for correction.
 
+**On Linux and Windows, `x` and Delete in the TUI project list immediately
+remove the selected project directory and its contents.** The terminal
+does not ask for confirmation.
+
 Windows uses the same `project_settings.json` and Documents fallback as
-the desktop. Opening and deleting projects still require Linux.
-The macOS TUI still reports the project list as unavailable.
+the desktop. The macOS TUI still reports the project list as unavailable.
 
 On Linux, press Enter or `o` to open the selected project's item tree.
-**In the project list, `x` and Delete immediately remove the selected
-project directory and its contents.**
 
 In the tree, Up and Down wrap through visible items. Home and End jump to
 the first and last item. Right or `l` expands a directory. Left or `h`
