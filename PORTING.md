@@ -220,6 +220,19 @@ configured item can leave a trailing slash in its saved path, including
 for a file. Renaming a directory updates the directory key in memory.
 Descendant keys are refreshed when the project is reloaded.
 
+The item file service follows the pinned `project_item_file_mutation.rs`.
+It joins runs of ASCII letters and digits with underscores, falls back to
+`project_item` for a name containing no such characters, and tries decimal
+suffixes until a filename is available. A file can keep its current name.
+Item creation uses exclusive access for new files. File paths still
+have a 512-byte limit and the stem buffer holds 256 bytes.
+
+The `name` property in `project-items update-details` changes the display
+text and aligns the backing filename. The response includes each path
+that changed. A failed move keeps the property edit on the old path.
+A directory ignores this property edit. Explicit directory renames take
+the last path component and use the resulting directory name for display.
+
 Address items store a UTF-8 `target_data` property containing the pinned
 `pointer_chain` record. New items also carry the description and read-only
 preview fields. The project codec shares link parsing and formatting with

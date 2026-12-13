@@ -23,7 +23,7 @@ and upstream.json.
   32-level deletion limit and switch to the portable filesystem walker.
   Replace the Linux file metadata layout used for project item snapshots.
   Lift address item link and serialized property limits. Support indirect
-  item targets and match the pinned details editor's filename handling.
+  item targets and the remaining type-specific details edits.
 - **UNBOUNDED-SNAPSHOT-MULTI-REGION-STORAGE.** Wire
   `LiveProcessRegionScanner` (`StripPool` 8-worker 256-bit SIMD +
   `VirtualMemoryByteBuffer` `OsPageMemory` pages) directly into
