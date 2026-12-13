@@ -102,8 +102,8 @@ Project Symbols borrows the opened catalog's claim rows on every draw.
 It retains the full locator across refreshes, including the module name,
 so equal offsets in different modules stay distinct. The Linux commands
 use the project symbol delete and item promotion executors. Promotion
-leaves overwrite disabled. Symbol deletion refuses keys of 256 bytes or
-more because a full command buffer cannot distinguish a truncated key.
+leaves overwrite disabled. Before deleting a symbol the TUI checks that
+the selected row still has the same locator.
 
 The Linux Process Selector loads synchronously at startup and on request.
 The standalone engine fills a caller-provided slice through the process
@@ -313,6 +313,16 @@ takes the first free decimal suffix starting at `_0`. Creation reserves the
 old name even when replacing a field at the same offset. Rename and update
 ignore records with the exact locator key being edited. If a suffix would
 take the name beyond 256 bytes, the port rejects the edit. Rust strings grow.
+
+A module locator key can occupy 280 bytes. The `module:` prefix and
+separator take eight bytes, a stored module name takes up to 256, and
+the hexadecimal offset takes up to 16. Command buffers and catalog lookups
+keep the entire key. Project string lists have 64 slots of 280 bytes each.
+They reject oversized entries so a prefix cannot select a different symbol
+or project item. The CLI tokenizer also rejects a word that overflows
+a command's destination buffer. For example, deleting a 280-byte key
+with an extra byte reports an unrecognized command. Rust accepts the
+longer string and reports zero matches. Both leave the claim intact.
 
 Deletion matches trimmed, case-sensitive locator keys and removes all matching
 claims. As in Rust, the CLI exposes keys and module names. Engine requests
