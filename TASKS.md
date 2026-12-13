@@ -49,9 +49,10 @@ and upstream.json.
   Connect plugin changes to project persistence and process activation.
   Support Unicode input and display widths. Verify interactive terminal
   modes and resize events on macOS and ARM64 hosts.
-- **GUI.** Implement tool panes beyond Plugins. Connect plugin changes to
-  project persistence, process activation and engine events. Add
-  movable and persistent docks, keyboard
+- **GUI.** Implement the remaining panes beyond Plugins and Settings.
+  Load and save desktop settings beside the executable. Refresh settings
+  on command events. Connect plugin changes to project persistence,
+  process activation and engine events. Add movable and persistent docks, keyboard
   navigation, Unicode text, DPI scaling and Linux, macOS and Windows ARM64
   presentation.
 - **UPSTREAM-OMEGA-COMPILER-BLOCKERS.** Track and clear remaining upstream

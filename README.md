@@ -171,7 +171,7 @@ workspaces, package-local aliases, dependency diamonds and independent roots.
 | `plugins/*` | Existing headless plugin package boundaries; implementation unported |
 | `squalr-cli`, `squalr-tests` | CLI application and headless acceptance application |
 | `squalr-tui` | Terminal workspaces, project list and item tree, Settings and Plugins |
-| `squalr` | Windows desktop docking, software drawing and session plugin controls |
+| `squalr` | Windows desktop docking, software drawing, Plugins and Settings |
 
 Preserve the CLI command model, terminal workspaces and graphical workflows of
 the pinned Rust source. Use software rendering for the GUI. The installer stays
@@ -186,16 +186,29 @@ with the mouse wheel, drag the scrollbar or click its track. Click a row
 to inspect the plugin and its checkbox to toggle enablement. Use the
 priority buttons or right-click a row to move it one position.
 **Refresh** reads the list from the engine.
+
+Select **Settings** in the upper middle group. **Memory** opens first.
+Click rows to toggle protection and memory type filters or choose between
+all memory and user-mode memory. **General** controls the engine request
+delay. **Scan** controls page size, read intervals, project file watching,
+page source, alignment, threading and debug validation. Click or drag a
+slider to change its value. Scroll with the wheel or the scrollbar.
+Press Esc to dismiss an open menu.
+
 **Reset Layout** restores the splits and tabs while preserving the
 engine session.
+
 Run `omega build --compare-tests squalr/build.omg` to check the layout,
-scrolling and control hit areas.
+scrolling and control hit areas. For an offscreen Windows check, build
+with `omega build --profile desktop_check squalr/build.omg`, then run
+`squalr/build/omega-program.exe`. Exit code 0 confirms engine readback
+and rendered checkbox colors. Rebuild without the profile to open the GUI.
 
 The window presents a 32-bit software bitmap with Win32 GDI. Long scanner
 tabs wrap to keep the symbol editors visible. Labels use the Windows ANSI
 text API for the current ASCII titles and built-in metadata. Other panes
-show their unported status. Plugin settings last for the current run.
-Plugin activation and project persistence remain open.
+show their unported status. Desktop settings and plugin changes last for
+the current run. Plugin activation and project persistence remain open.
 
 ### Terminal navigation
 
