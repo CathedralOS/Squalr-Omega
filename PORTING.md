@@ -34,8 +34,16 @@ height per slot, remeasures new arrivals and recalculates wrapping on
 width and DPI changes. As in the pinned `output_view.rs`, it uses the
 severity colors and follows the end of the log until the reader scrolls
 away. Wrapped line breaks use the system font and DrawTextW. The log
-currently uses the full pane while command entry and clipboard actions
-remain unported.
+currently uses the full pane while command entry remains unported.
+
+Output's Copy command follows the pinned `build_log_history_copy_text`
+and Windows backend (`arboard` 3.6.1 and `clipboard-win` 5.4.1).
+It joins the messages with LF in temporary UTF-8 storage and converts
+them with `MultiByteToWideChar`. It leaves the terminal zero in a movable
+global memory block for [SetClipboardData](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setclipboarddata).
+The desktop prepares that block before opening the clipboard. A successful
+transfer gives Windows ownership. On failure the desktop frees its block
+and records a local error. Only explicit activation builds the text.
 
 The desktop and TUI share the plugin list service, which applies typed
 command responses and keeps selection by plugin ID. When moving a plugin,
