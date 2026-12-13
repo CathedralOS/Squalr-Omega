@@ -82,7 +82,16 @@ pinned desktop tree. Opening and closing run synchronously in the message
 pump. The desktop exposes New Folder directly while the other choices
 in the pinned Add menu are pending. It selects the new folder by path,
 expands its ancestors and preserves the other expanded branches.
-Multi-selection, drag and drop, other edits and live previews are pending.
+The desktop supports Ctrl and Shift selection. Dragging a selected row
+uses visible tree order. The pinned seven-pixel bands choose insertion
+before or after a sibling. The middle of a folder targets its contents.
+Space below the rows targets the root after its last unselected child.
+The desktop stages the new sibling order before dispatch, moves items
+from other parents, then commits that order only if all moves succeeded.
+Items already in the target directory participate in ordering without
+a redundant rename. A drop can move at most 64 paths between directories.
+The planner rejects an oversized request before the first rename.
+Other edits and live previews are pending.
 
 Windows folder creation takes one valid Windows name under a loaded
 project directory. The executor checks the ancestors again before

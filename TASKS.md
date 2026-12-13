@@ -51,8 +51,8 @@ and upstream.json.
   ARM64 hosts.
 - **GUI.** Finish Output dispatch beyond Settings, Plugins, Registry
   and Trackable Tasks.
-  Add the folder picker, remaining item edits, multi-selection, drag and drop,
-  and live previews to Project Explorer.
+  Add the folder picker, remaining item edits and live previews to Project
+  Explorer.
   Implement the remaining panes beyond Project Explorer,
   Output, Plugins and Settings.
   Connect plugin changes to project persistence, process activation and
