@@ -236,6 +236,14 @@ selection it goes at the project root. Click empty space or press Left on
 a collapsed top-level row to clear the selection. The new folder is selected
 and its parents expand. Use **Close** to return to the project list.
 
+Ctrl-click toggles individual items. Shift-click selects a range of visible
+rows and Ctrl+Shift-click adds a range. Drag a selected row to move the
+group. A line marks an insertion before or after a row. A box marks a
+destination folder. Drop below the list to move items to the end of the
+project root. Escape cancels the drag. A move never overwrites an existing
+name. If only some items move, the tree refreshes and shows **Move
+incomplete**.
+
 To choose a folder, place `project_settings.json` beside the executable.
 For example, use `{"projects_root":"D:/Projects","project_update_interval_ms":200}`.
 By default the desktop looks in the Squalr folder under Documents.
@@ -354,8 +362,10 @@ The check requires that root, creates two projects there, rejects invalid
 and duplicate names, and renames the second project to `Café Ω`.
 It verifies Unicode paste and rejects an oversized paste using private
 text blocks. It opens the empty project, creates a folder and two children,
-then reopens it to verify the names and order. It checks Cancel before
-confirming deletion of the renamed project.
+then reopens it to verify the names and order. It tests sibling reordering,
+nested and root drops, insertion across folders, moving a selection and
+refusing a name collision. It checks Cancel before confirming deletion of
+the renamed project.
 The first project must remain.
 
 For a Windows DPI check, build with
