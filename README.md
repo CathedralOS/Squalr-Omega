@@ -185,7 +185,7 @@ workspaces, package-local aliases, dependency diamonds and independent roots.
 | `plugins/*` | Existing headless plugin package boundaries; implementation unported |
 | `squalr-cli`, `squalr-tests` | CLI application and headless acceptance application |
 | `squalr-tui` | Terminal workspaces, project list and item tree, Settings and Plugins |
-| `squalr` | Windows desktop docking, software drawing, Output log and prompt, Plugins and Settings |
+| `squalr` | Windows desktop docking, software drawing, project list, Output log and prompt, Plugins and Settings |
 
 Preserve the CLI command model, terminal workspaces and graphical workflows of
 the pinned Rust source. Use software rendering for the GUI. The installer stays
@@ -212,6 +212,15 @@ its position for when you reopen it.
 The desktop saves tab order, active tabs, visibility and split sizes in
 `docking_settings.json` beside the executable. **Reset Layout** also saves
 the restored layout.
+
+**Project Explorer** lists saved projects by folder name. Click a row to
+select it. Click **Refresh** or press F5 in the pane to reread the list.
+Selection follows the project path. The desktop can list and select
+projects. Opening or editing a project still requires another frontend.
+
+To choose a folder, place `project_settings.json` beside the executable.
+For example, use `{"projects_root":"D:/Projects","project_update_interval_ms":200}`.
+By default the desktop looks in the Squalr folder under Documents.
 
 The **Output** pane shows the session's most recent 4096 log records.
 Long commands and help text can use several records. Copying the log
@@ -274,6 +283,7 @@ Enter and Space activate the focused control. Esc dismisses a menu.
 | --- | --- |
 | Windows menu | Use the arrows to choose a window, then Enter to toggle visibility. |
 | Pane title | Left and Right switch tabs. Home and End jump to the first and last visible tabs. Enter maximizes or restores. Delete hides the current tab. |
+| Project Explorer | Up and Down select a project. Home and End jump to either end. Page Up and Page Down move by a pane. F5 refreshes the list. |
 | Output log | Up and Down scroll by a line. Page Up and Page Down scroll by a pane. Home and End go to the oldest and newest messages. |
 | Output command line | Enter submits. Up and Down recall up to 128 commands. Left, Right, Home and End move the caret. Hold Shift to select or use Ctrl+A to select all. Backspace and Delete remove text. Ctrl+X, Ctrl+C and Ctrl+V cut, copy and paste. Menu or Shift+F10 opens the input menu. |
 | Settings | Left and Right switch categories or adjust a control. Tab skips headings and disabled options. F5 reloads values. |
@@ -306,6 +316,13 @@ longer than 4096 bytes. A private Windows text block exercises paste
 over a selection that needs a larger allocation. The check grows the undo
 buffer too, then verifies that undo restores the selected text and redo
 restores the paste.
+
+To check the Windows project reader, run
+`omega build --profile desktop_project_check squalr/build.omg` and then
+`squalr/build/omega-program.exe` from the repository root. The check reads
+`squalr/tests/fixtures/project_selector`. It verifies Unicode folder names,
+skipping missing and invalid metadata, selection across changes to the
+list and refreshing against a missing directory.
 
 For a Windows DPI check, build with
 `omega build --profile desktop_dpi_check squalr/build.omg` and run

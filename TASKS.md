@@ -51,7 +51,9 @@ and upstream.json.
   ARM64 hosts.
 - **GUI.** Finish Output dispatch beyond Settings, Plugins, Registry
   and Trackable Tasks.
-  Implement the remaining panes beyond Output, Plugins and Settings.
+  Add browse, create, open, rename, delete and the item tree to
+  Project Explorer. Implement the remaining panes beyond Project Explorer,
+  Output, Plugins and Settings.
   Connect plugin changes to project persistence, process activation and
   engine events. Support keyboard navigation in the remaining panes,
   IME composition and Linux, macOS and Windows ARM64 presentation.
