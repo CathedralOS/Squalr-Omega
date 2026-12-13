@@ -1769,8 +1769,9 @@ machine run_live_child_suite(
     let empty: [@[u8]; 0] = [];
     let sub_out: |cproc|::SpawnOutcome = blocks? |cproc|::ConsoleProcessService::spawn(subject_bin, @empty[..], "", @empty[..], |cproc|::stdio_piped());
     transition sub_out {
-        |cproc|::SpawnOutcome::Ok { child } -> blocks? with_subject(label, bin_path, ipc_port, move child, bufs, tally),
+        |cproc|::SpawnOutcome::Ok { child } -> blocks? with_subject(label, bin_path, subject_bin, ipc_port, move child, bufs, tally),
         |cproc|::SpawnOutcome::Error { kind as _ } -> {
+            record_check(tally, label, "live_child_process_name", false);
             record_check(tally, label, "live_child_repl_scan", false);
             record_check(tally, label, "live_child_http_ipc_scan", false);
             record_check(tally, label, "live_child_http_ipc_write_and_rescan", false);
@@ -1780,6 +1781,7 @@ machine run_live_child_suite(
     machine with_subject(
         label: @[u8],
         bin_path: @[u8],
+        subject_bin: @[u8],
         ipc_port: u16,
         subject: |cproc|::SpawnedChild,
         bufs: @mutable IoBuffers,
@@ -1798,6 +1800,8 @@ machine run_live_child_suite(
         let ready: ReadyInfo = parse_ready_line(@ready_buf[0..rclamped]);
         match ready.valid && ready.pid_len <= 32 && ready.page_hex_len <= 32 && ready.page_dec_len <= 32 {
             true -> {
+                let named: bool = blocks? check_process_name(bin_path, subject_bin, @ready.pid_str[0..ready.pid_len], bufs);
+                record_check(tally, label, "live_child_process_name", named);
                 blocks? run_live_repl_scan(
                     label,
                     bin_path,
@@ -1819,6 +1823,7 @@ machine run_live_child_suite(
                 );
             },
             _ -> {
+                record_check(tally, label, "live_child_process_name", false);
                 record_check(tally, label, "live_child_repl_scan", false);
                 record_check(tally, label, "live_child_http_ipc_scan", false);
                 record_check(tally, label, "live_child_http_ipc_write_and_rescan", false);
@@ -1828,6 +1833,110 @@ machine run_live_child_suite(
         _ = |cproc|::ConsoleProcessService::close_reader(move subject.stdout);
         _ = |cproc|::ConsoleProcessService::close_reader(move subject.stderr);
         _ = blocks? |cproc|::ConsoleProcessService::terminate(move subject.process);
+    }
+
+    // The Linux probe keeps its executable name. Match the exact PID
+    // and comm, including embedded parentheses but no stat delimiters.
+    machine check_process_name(
+        bin_path: @[u8],
+        subject: @[u8],
+        pid: @[u8],
+        bufs: @mutable IoBuffers
+    ) -> bool
+        blocks?
+        terminates?
+    {
+        let start: u64 = basename_start(subject, subject.length);
+        transition start < subject.length {
+            true -> {
+                let end: u64 = match subject.length - start > 15 {
+                    true -> start + 15,
+                    false -> subject.length
+                };
+                transition end >= start && end <= subject.length {
+                    true -> blocks? check_name(bin_path, @subject[start..end], pid, bufs),
+                    false -> false
+                }
+            },
+            false -> false
+        }
+    }
+
+    machine basename_start(
+        path: @[u8],
+        end: u64
+    ) -> u64
+        terminates by end
+    {
+        transition end > 0 && end <= path.length && path[end - 1] != 47 {
+            true -> basename_start(path, end - 1),
+            false -> end
+        }
+    }
+
+    machine check_name(
+        bin_path: @[u8],
+        name: @[u8],
+        pid: @[u8],
+        bufs: @mutable IoBuffers
+    ) -> bool
+        blocks?
+        terminates?
+    {
+        // Both CLIs join their arguments and parse the command a second time.
+        mutable query: LineBuf;
+        query.len = 0;
+        line_push_bytes(@mutable query, "--search-name=\"");
+        quote_name(@mutable query, name, 0);
+        line_push_bytes(@mutable query, "\"");
+        let size: u64 = query.len;
+        transition size <= LINE_CAP {
+            true -> blocks? check_list(bin_path, name, pid, @query.bytes[0..size], bufs),
+            false -> false
+        }
+    }
+
+    machine quote_name(
+        query: @mutable LineBuf,
+        name: @[u8],
+        index: u64
+    )
+        terminates?
+    {
+        transition index < name.length {
+            true -> {
+                match name[index] == 34 || name[index] == 92 {
+                    true -> line_push_bytes(query, "\\"),
+                    false -> {}
+                };
+                line_push_bytes(query, @name[index..index + 1]);
+                quote_name(query, name, index + 1)
+            },
+            false -> {}
+        }
+    }
+
+    machine check_list(
+        bin_path: @[u8],
+        name: @[u8],
+        pid: @[u8],
+        query: @[u8],
+        bufs: @mutable IoBuffers
+    ) -> bool
+        blocks?
+        terminates?
+    {
+        let command: [@[u8]; 3] = ["process", "list", query];
+        let listed: ChildRunRes = blocks? run_cli_piped(bin_path, @command[..], "", bufs);
+        mutable expected: LineBuf;
+        expected.len = 0;
+        line_push_bytes(@mutable expected, "process_id: ");
+        line_push_bytes(@mutable expected, pid);
+        line_push_bytes(@mutable expected, ", name: ");
+        line_push_bytes(@mutable expected, name);
+        line_push_bytes(@mutable expected, ", is_windowed:");
+        let length: u64 = expected.len;
+        listed.ok_exit && length <= LINE_CAP && res_has_marker(bufs, listed, @expected.bytes[0..length])
     }
 
     machine run_live_repl_scan(
@@ -4680,17 +4789,47 @@ machine verify_one_binary(
     }
 }
 
+// Read the supplied arguments one at a time. Joining them into a command
+// line loses argument boundaries for executable paths containing spaces.
+machine read_arguments(
+    args: @mutable ArgList,
+    index: u64
+) -> bool
+    reaches |proc_auth|::ProcessArguments
+    terminates by (index, MAX_TOKENS) -> |nat|::Nat::BoundedDistance
+{
+    args.count = index;
+    transition index < MAX_TOKENS {
+        true -> {
+            transition |args_svc|::ProcessArgumentReader::read_argument(index, @mutable args.items[index].bytes[..]) {
+                |args_svc|::ArgumentRead::End -> true,
+                |args_svc|::ArgumentRead::Ok { length } -> {
+                    args.items[index].len = length;
+                    read_arguments(args, index + 1)
+                },
+                _ -> false
+            }
+        },
+        false -> {
+            mutable probe: [u8; 1];
+            |args_svc|::ProcessArgumentReader::read_argument(index, @mutable probe[..]) in |args_svc|::ArgumentRead::End
+        }
+    }
+}
+
 public machine main()
     blocks?
     terminates?
     reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |proc_exit|::ProcessExit + |prog_auth|::ProgramLaunch + |time_host|::TimeHost + |net_auth|::NetworkInitiateContact + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |net_auth|::NetworkResolveName + |fs_auth|::DirectoryEnumeration + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
 {
-    mutable raw: [u8; 4096];
-    let n: u64 = |args_svc|::CommandLine::read_command_line(@mutable raw);
     mutable al: ArgList;
-    tokenize(@raw[0..n], @mutable al);
     mutable cfg: E2eConfig;
-    parse_cfg(@al, @mutable cfg);
+    match read_arguments(@mutable al, 0) {
+        true -> parse_cfg(@al, @mutable cfg),
+        false -> {
+            cfg.ok = false;
+        }
+    };
     let code: i32 = match {
         !cfg.ok -> usage(),
         cfg.self_test -> run_self_test(),
