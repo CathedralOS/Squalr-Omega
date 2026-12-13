@@ -223,8 +223,10 @@ Windows check, build with
 `omega build --profile desktop_check squalr/build.omg` and run
 `squalr/build/omega-program.exe`. Exit code 0 confirms the split preview,
 tab insertion marker, maximize and restore buttons, and checkbox rendering
-and engine readback after moving Settings. The check also compares text
-widths and pixels against a UTF-16 reference and measures a long label.
+and engine readback after moving Settings. The check also sends settings
+commands outside the pane, verifies that two views refresh independently,
+compares text widths and pixels against a UTF-16 reference and measures
+a long label.
 
 For a restart check, build with
 `omega build --profile desktop_layout_check squalr/build.omg`. Run the

@@ -94,9 +94,15 @@ The layout is frontend state and travels separately from engine settings.
 
 The desktop Settings inspector opens on Memory like the pinned view.
 Both frontends decode the same typed General, Memory and Scan list
-responses. Each desktop edit sets a single request field and reloads
-the engine's values synchronously. Sliders update the engine while
-dragging and save the final value on release, loss of capture or exit.
+responses. Each desktop edit sets a single request field. The Rust views
+listen for list and set responses. In the synchronous standalone engine,
+each settings setter advances its category's revision. Before painting,
+the desktop checks those revisions and requests the latest values for
+changed categories, including changes from commands outside the pane.
+Each observer tracks its own reads. Saving settings leaves these revisions
+intact. Opening the pane or switching tabs still reads all three lists.
+Sliders update the engine while dragging and save the final value on
+release, loss of capture or exit.
 
 The pinned Memory view ties both query checkboxes to the same boolean.
 The port makes the alternatives exclusive. All memory clears
