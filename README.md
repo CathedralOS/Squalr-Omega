@@ -244,6 +244,12 @@ project root. Escape cancels the drag. A move never overwrites an existing
 name. If only some items move, the tree refreshes and shows **Move
 incomplete**.
 
+Press Delete in the tree to review up to 64 selected names. Use the wheel,
+Up, Down, Home or End to see the full list. **Enter confirms permanent
+deletion, including all contents of selected folders.** To cancel, press
+Escape or Backspace, or click Cancel. The confirmation stays separate
+from the command for deleting a whole project.
+
 To choose a folder, place `project_settings.json` beside the executable.
 For example, use `{"projects_root":"D:/Projects","project_update_interval_ms":200}`.
 By default the desktop looks in the Squalr folder under Documents.
@@ -364,8 +370,11 @@ It verifies Unicode paste and rejects an oversized paste using private
 text blocks. It opens the empty project, creates a folder and two children,
 then reopens it to verify the names and order. It tests sibling reordering,
 nested and root drops, insertion across folders, moving a selection and
-refusing a name collision. It checks Cancel before confirming deletion of
-the renamed project.
+refusing a name collision. It cancels an item deletion, checks a small
+pane, then deletes two sibling folders including selected descendants.
+It reopens the project to verify the remaining folder and its saved order,
+then checks partial deletion when one name disappears during confirmation.
+It checks Cancel before confirming deletion of the renamed project.
 The first project must remain.
 
 For a Windows DPI check, build with
