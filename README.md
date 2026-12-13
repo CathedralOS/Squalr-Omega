@@ -181,12 +181,18 @@ outside the port.
 ### Graphical desktop
 
 On Windows x86-64, run `omega build squalr/build.omg` and open
-`squalr/build/omega-program.exe`. The desktop starts with four groups.
+`squalr/build/omega-program.exe`. The default layout has four groups.
 Drag a divider to resize adjacent panes. Drag a tab at least 24 pixels
 to show the drop buttons. The center button joins a group and the four
 outer buttons split it. Drop on the left or right half of another tab
 to insert before or after it. Press Esc or release outside a target to
-cancel. The layout lasts for the current session.
+cancel.
+
+Open **Windows** to hide or show a tab. A hidden group gives its space
+to its visible neighbors and keeps its position for when you reopen it.
+The desktop saves tab order, active tabs, visibility and split sizes in
+`docking_settings.json` beside the executable. **Reset Layout** also saves
+the restored layout.
 
 Select **Plugins** in the toolbar or its tab in the lower group. Scroll
 with the mouse wheel, drag the scrollbar or click its track. Click a row
@@ -210,7 +216,15 @@ scrolling and control hit areas. For an offscreen Windows check, build
 with `omega build --profile desktop_check squalr/build.omg`, then run
 `squalr/build/omega-program.exe`. Exit code 0 confirms the split preview,
 tab insertion marker, and checkbox rendering and engine readback after
-moving Settings. Rebuild without the profile to open the GUI.
+moving Settings.
+
+For a restart check, build with
+`omega build --profile desktop_layout_check squalr/build.omg`. Run the
+result twice in the same writable directory. The first run moves Settings,
+resizes the split to 72/28, hides Project Explorer, activates Plugins and
+reloads the file. The next run restores the same layout and reads both
+panes from the engine. Both runs should exit with code 0. The check uses
+`docking_settings.test.json`. Rebuild without the profile to open the GUI.
 
 The window presents a 32-bit software bitmap with Win32 GDI. Long scanner
 tabs wrap to keep the symbol editors visible. Labels use the Windows ANSI
