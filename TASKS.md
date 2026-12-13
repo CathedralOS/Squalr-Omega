@@ -49,7 +49,7 @@ and upstream.json.
   Verify interactive terminal modes and resize events on macOS and
   ARM64 hosts.
 - **GUI.** Finish Output dispatch beyond Settings and Plugins. Match the
-  pinned prompt diagnostics, input context menu and pointer selection.
+  pinned prompt diagnostics and Unicode word boundaries.
   Implement the remaining panes beyond Output, Plugins and Settings.
   Connect plugin changes to project persistence, process activation and
   engine events. Support keyboard navigation in the remaining panes,
