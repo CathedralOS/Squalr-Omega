@@ -48,10 +48,23 @@ It uses the session's `Prompt` invocation source, middleware and response
 publisher for Settings and Plugins. The Windows host saves Settings with
 the rest of the message's edits. The general standalone dispatcher still
 links POSIX filesystem operations, so other commands produce a visible
-error. Help and parse errors use compact descriptions from the parser's
-command and option tables. The 512-byte log record limit also applies to
-the command echo. As in `output_command_dispatcher.rs`, the prompt leaves
-response display to the engine's listeners.
+error. As in `output_command_dispatcher.rs`, the prompt leaves response
+display to the engine's listeners.
+
+The desktop and CLI share the engine API's help and error formatter.
+The desktop logs compact help and version messages at Info and parser
+errors at Error. Only the CLI prints its error preamble and clap's
+version banner. The parser uses the line-sized word buffer for command
+names so an unknown name retains its entire source span. Rendering
+counts the required bytes as it writes and retries with page storage
+if the inline buffer is too small.
+
+The Rust log stores a string per message. Here a long command echo or
+diagnostic occupies multiple 512-byte records, each ending at a UTF-8
+boundary. Each piece starts a new display row and counts toward the
+4096-record limit. Copy rejoins continuations without inserting a line
+break. If the oldest piece has been evicted, only the retained suffix
+is available.
 
 The input uses the rendered font and horizontal scroll offset to locate
 the nearest caret position at a UTF-8 scalar boundary. A double click
