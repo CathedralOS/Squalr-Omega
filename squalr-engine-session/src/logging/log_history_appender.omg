@@ -1,27 +1,48 @@
-use {omega}/language/core/math/nat.omg;
 use {squalr_engine_api}/src/events/logging/log_level.omg;
-use {squalr_engine_api}/src/events/logging/log_recorded_event.omg;
-use src/logging/log_record_filter.omg;
+use {squalr_engine_api}/src/events/logging/log_recorded_event.omg as record;
+use src/logging/log_record_filter.omg as filter;
 
-// Port of logging/log_history_appender.rs — retains a bounded ring buffer of
-// recorded log events, dropping the oldest entry when full (upstream
-// `max_retain_size: 4096`; bounded at 128 here to match `LogDispatcher` until
-// log history moves to heap Vec storage).
+public const MAX_RETAIN_SIZE: u64 = 4096;
+
+// The pinned appender retains the last 4096 events. Its storage lives
+// inside the session's page allocation. Appending changes one record,
+// even when the oldest record must be evicted.
 public data LogHistoryAppender {
-    max_retain_size: u64;
-    entries: [|log_recorded_event|::LogRecordedEvent; 128];
-    entry_count: u64;
+    entries: [|record|::LogRecordedEvent; 4096];
+    written: u64;
 }
 
-public machine log_history_appender_new() -> LogHistoryAppender {
-    LogHistoryAppender {
-        max_retain_size: 128,
-        entry_count: 0, ..
+public machine log_history_appender_new(
+) -> LogHistoryAppender {
+    LogHistoryAppender { .. }
+}
+
+public machine log_history_appender_len(
+    this: @LogHistoryAppender
+) -> u64 {
+    retained(this.written)
+}
+
+public machine retained(
+    written: u64
+) -> u64 {
+    transition written < MAX_RETAIN_SIZE {
+        true -> written,
+        false -> MAX_RETAIN_SIZE
     }
 }
 
-public machine log_history_appender_len(this: @LogHistoryAppender) -> u64 {
-    this.entry_count
+// Callers address the retained events from oldest to newest. An invalid
+// position returns the end of the backing array.
+public machine slot(
+    written: u64,
+    position: u64
+) -> u64 {
+    transition {
+        position >= MAX_RETAIN_SIZE || position >= written -> MAX_RETAIN_SIZE,
+        written < MAX_RETAIN_SIZE -> position,
+        _ -> ((written % MAX_RETAIN_SIZE + position) % MAX_RETAIN_SIZE)
+    }
 }
 
 public machine log_history_appender_append(
@@ -30,60 +51,53 @@ public machine log_history_appender_append(
     target: @[u8],
     message: @[u8]
 ) -> bool {
-    transition |log_record_filter|::should_suppress_record(target, message) {
-        true -> (false),
-        false -> record(this, level, target, message)
-    }
+    mutable event: |record|::LogRecordedEvent;
+    append_local(this, level, target, message, @mutable event)
+}
 
-    machine record(
-        this: @mutable LogHistoryAppender,
-        level: |log_level|::LogLevel,
-        target: @[u8],
-        message: @[u8]
-    ) -> bool {
-        let event: |log_recorded_event|::LogRecordedEvent = |log_recorded_event|::log_recorded_event_new(level, target, message);
-        transition this.entry_count >= 128 {
-            true -> shift_and_push(this, @event),
-            false -> push_back(this, @event)
-        }
+// Filter the complete message before applying the event carrier's byte limits.
+public machine append_local(
+    this: @mutable LogHistoryAppender,
+    level: |log_level|::LogLevel,
+    target: @[u8],
+    message: @[u8],
+    event: @mutable |record|::LogRecordedEvent
+) -> bool {
+    event.level = level;
+    |record|::log_recorded_event_set_target(event, target);
+    |record|::log_recorded_event_set_message(event, message);
+    transition |filter|::should_suppress_record(target, message) {
+        true -> false,
+        false -> retain(this, event)
     }
+}
 
-    machine shift_and_push(
-        this: @mutable LogHistoryAppender,
-        event: @|log_recorded_event|::LogRecordedEvent
-    ) -> bool {
-        shift_left(this, 0);
-        |log_recorded_event|::log_recorded_event_clone_from(@mutable this.entries[127], event);
-        this.entry_count = 128;
-        (true)
+public machine append_record(
+    this: @mutable LogHistoryAppender,
+    event: @|record|::LogRecordedEvent
+) -> bool {
+    transition |filter|::should_suppress_record(|record|::log_recorded_event_get_target(event), |record|::log_recorded_event_get_message(event)) {
+        true -> false,
+        false -> retain(this, event)
     }
+}
 
-    machine shift_left(this: @mutable LogHistoryAppender, index: u64)
-        terminates by (index, 127u64) -> |nat|::Nat::BoundedDistance
-    {
-        transition index < 127 {
-            true -> copy_one(this, index),
-            false -> {}
-        }
-    }
-
-    machine copy_one(this: @mutable LogHistoryAppender, index: u64)
-        requires index < 127
-        terminates by (index, 127u64) -> |nat|::Nat::BoundedDistance
-    {
-        let next_entry: |log_recorded_event|::LogRecordedEvent = |log_recorded_event|::log_recorded_event_clone(@this.entries[index + 1]);
-        |log_recorded_event|::log_recorded_event_clone_from(@mutable this.entries[index], @next_entry);
-        transition { _ -> shift_left(this, index + 1) }
-    }
-
-    machine push_back(
-        this: @mutable LogHistoryAppender,
-        event: @|log_recorded_event|::LogRecordedEvent
-    ) -> bool
-        requires this.entry_count < 128
-    {
-        |log_recorded_event|::log_recorded_event_clone_from(@mutable this.entries[this.entry_count], event);
-        this.entry_count = this.entry_count + 1;
-        (true)
+machine retain(
+    this: @mutable LogHistoryAppender,
+    event: @|record|::LogRecordedEvent
+) -> bool {
+    let next: u64 = this.written % MAX_RETAIN_SIZE;
+    transition next < MAX_RETAIN_SIZE {
+        true -> {
+            |record|::log_recorded_event_clone_from(@mutable this.entries[next], event);
+            // The counter also identifies new arrivals for observers. At
+            // wrap, preserve a full ring and the next write at slot zero.
+            this.written = match this.written < 18446744073709551615 {
+                true -> this.written + 1,
+                false -> MAX_RETAIN_SIZE
+            };
+            true
+        },
+        false -> false
     }
 }

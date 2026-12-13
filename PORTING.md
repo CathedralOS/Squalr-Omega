@@ -20,10 +20,19 @@ the shared engine. Route third-party functionality through ordinary Omega
 packages and implement each replacement alongside a real consumer. Use
 software rendering for graphical views.
 
-The desktop and TUI each own a page-backed standalone engine. They share
-the plugin list service, which applies typed command responses and keeps
-selection by plugin ID. The desktop sends a complete ordered list of IDs
-when moving a plugin. It leaves the other entries in their prior order.
+The desktop and TUI each own a page-backed standalone engine. Its log
+dispatcher keeps the latest 4096 events, matching the pinned
+`LogHistoryAppender` retention limit. Local and forwarded records use
+the same ring. Inserting an event replaces at most one older record.
+The Rust dispatchers share a process-wide history. Here each standalone
+session owns its history and clears it at initialization. Space for all
+4096 event slots is part of the engine allocation. Messages and targets
+still use the event format's 512-byte and 256-byte limits.
+
+The desktop and TUI share the plugin list service, which applies typed
+command responses and keeps selection by plugin ID. When moving a plugin,
+the desktop sends a complete ordered list of IDs. It leaves the other
+entries in their prior order.
 The Windows software renderer uses the pinned 28-pixel toolbar, 88-pixel
 rows and 132-pixel details area. When the pane is short, the list gets
 the first row of space and the details are clipped to the remaining area.
