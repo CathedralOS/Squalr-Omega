@@ -207,8 +207,10 @@ and rendered checkbox colors. Rebuild without the profile to open the GUI.
 The window presents a 32-bit software bitmap with Win32 GDI. Long scanner
 tabs wrap to keep the symbol editors visible. Labels use the Windows ANSI
 text API for the current ASCII titles and built-in metadata. Other panes
-show their unported status. Desktop settings and plugin changes last for
-the current run. Plugin activation and project persistence remain open.
+show their unported status. General, Memory and Scan settings are saved
+beside the executable. Slider changes reach disk when you release the
+mouse. Plugin changes last for the current run. Plugin activation and
+project persistence remain open.
 
 ### Terminal navigation
 
@@ -275,8 +277,9 @@ toggles a switch, `+` and `-` step a number, and `<` and `>` cycle choices.
 You can also type a decimal or `0x` number and press Enter. Backspace edits
 the number, Ctrl+U clears it and Escape cancels. Press `r` to refresh all
 categories from the engine or Ctrl+R to reset just the selected category.
-Linux shares the CLI's settings files when the executables are in the same
-directory. Windows and macOS retain edits for the session.
+On Linux and Windows the TUI saves settings beside its executable. Programs
+in the same directory share [the settings files](PORTING.md#settings-files).
+On macOS edits last for the current session.
 
 Press F5 to list the engine's plugins. Use Up, Down, Home and End to select
 a plugin, Space or Enter to change enablement and `r` to refresh. The list

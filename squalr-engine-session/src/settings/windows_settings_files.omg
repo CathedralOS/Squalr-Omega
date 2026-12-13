@@ -1,0 +1,219 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+use {omega}/language/core/numeric/numeric_conversion.omg as numbers;
+use {system}/filesystem_host.omg as paths;
+use {system}/families/windows/filesystem_host.omg as win;
+use src/settings/settings_files.omg as files;
+
+public data Document {
+    case Unavailable;
+    case Open(handle: u64, length: u64);
+}
+
+// Keep the measured handle until read completion. Allow a competing
+// publisher to rename its own file without changing the document we read.
+public machine open_document(
+    files: @|files|::SettingsFiles,
+    file: |files|::File
+) -> Document
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation
+    blocks?
+{
+    mutable path: [u8; 4096];
+    let length: u64 = |files|::make_path(files, file, @mutable path);
+    transition length > 0 && length < 4096 {
+        true -> blocks? open_file(@path[0..length]),
+        false -> Document::Unavailable
+    }
+
+    machine open_file(
+        path: @[u8]
+    ) -> Document
+        blocks?
+    {
+        transition |bytes|::no_nul(path) {
+            true -> blocks? measure(path),
+            false -> Document::Unavailable
+        }
+    }
+
+    machine measure(
+        path: @[u8]
+    ) -> Document
+        requires |bytes|::no_nul(path)
+        blocks?
+    {
+        // GENERIC_READ, share read and delete, OPEN_EXISTING, OPEN_REPARSE_POINT.
+        let handle: u64 = blocks? |win|::WindowsFilesystemHost::create_file(path as + |paths|::Path, 0x80000000, 5, 3, 0x00200000);
+        transition handle != 0 {
+            true -> {
+                let size: u64 = blocks? length_of(handle);
+                transition size > 0 {
+                    true -> (Document::Open { handle: handle, length: size }),
+                    false -> {
+                        _ = blocks? |win|::WindowsFilesystemHost::close_handle(handle);
+                        (Document::Unavailable)
+                    }
+                }
+            },
+            false -> Document::Unavailable
+        }
+    }
+
+    machine length_of(
+        handle: u64
+    ) -> u64
+        blocks?
+    {
+        let result: |win|::WindowsMetadataResult = blocks? |win|::WindowsFilesystemHost::metadata(handle);
+        transition result {
+            |win|::WindowsMetadataResult::Value { metadata } -> {
+                // Exclude directories and reparse points, including symlinks.
+                transition metadata.length > 0 && (metadata.attributes & 0x410) == 0 {
+                    true -> |numbers|::narrow_i64_to_u64_wrapping(metadata.length),
+                    false -> 0
+                }
+            },
+            _ -> 0
+        }
+    }
+}
+
+public machine close_document(
+    handle: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    let status: i32 = blocks? |win|::WindowsFilesystemHost::close_handle(handle);
+    status == 0
+}
+
+// The caller owns the handle. Require exactly the measured length and EOF.
+public machine read_document(
+    handle: u64,
+    out: @mutable [u8]
+) -> bool
+    reaches |fs|::FilesystemContentRead
+    blocks?
+{
+    blocks? fill(handle, out, out.length)
+
+    machine fill(
+        handle: u64,
+        out: @mutable [u8],
+        remaining: u64
+    ) -> bool
+        blocks?
+        terminates by remaining
+    {
+        transition {
+            remaining == 0 -> {
+                mutable extra: [u8; 1];
+                let amount: i64 = blocks? |win|::WindowsFilesystemHost::read_file(handle, @mutable extra[..], 1);
+                (amount == 0)
+            },
+            remaining <= out.length -> {
+                let amount: i64 = blocks? |win|::WindowsFilesystemHost::read_file(handle, @mutable out[out.length - remaining..out.length], remaining);
+                let count: u64 = |numbers|::narrow_i64_to_u64_wrapping(amount);
+                transition amount > 0 && count <= remaining && count > 0 {
+                    true -> blocks? fill(handle, out, remaining - count),
+                    false -> false
+                }
+            },
+            _ -> false
+        }
+    }
+}
+
+public machine save(
+    files: @|files|::SettingsFiles,
+    file: |files|::File,
+    json: @[u8]
+) -> bool
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation
+    blocks?
+{
+    mutable target: [u8; 4096];
+    let length: u64 = |files|::make_path(files, file, @mutable target);
+    transition length > 0 && length <= 4091 && json.length > 0 {
+        true -> {
+            mutable temporary: [u8; 4096];
+            |files|::prepare_temporary(@target, length, @mutable temporary);
+            blocks? publish(@target [0..length], @temporary[0..length + 4], json, |files|::migrating(files, file))
+        },
+        false -> false
+    }
+
+    machine publish(
+        target: @[u8],
+        temporary: @[u8],
+        json: @[u8],
+        migrate: bool
+    ) -> bool
+        blocks?
+    {
+        transition |bytes|::no_nul(target) && |bytes|::no_nul(temporary) {
+            true -> blocks? commit(target, temporary, json, migrate),
+            false -> false
+        }
+    }
+
+    machine commit(
+        target: @[u8],
+        temporary: @[u8],
+        json: @[u8],
+        migrate: bool
+    ) -> bool
+        requires |bytes|::no_nul(target) && |bytes|::no_nul(temporary)
+        blocks?
+    {
+        // GENERIC_WRITE, no sharing, CREATE_NEW. Never reuse another writer's file.
+        let handle: u64 = blocks? |win|::WindowsFilesystemHost::create_file(temporary as + |paths|::Path, 0x40000000, 0, 1, 0x80);
+        transition handle != 0 {
+            true -> {
+                let written: bool = blocks? write_all(handle, json, json.length);
+                let closed: bool = blocks? close_document(handle);
+                // Only an explicit update may replace a previous document.
+                let flags: u32 = match migrate {
+                    true -> 0,
+                    false -> 1
+                };
+                let moved: i32 = match written && closed {
+                    true -> blocks? |win|::WindowsFilesystemHost::move_file(temporary as + |paths|::Path, target as + |paths|::Path, flags),
+                    false -> -1
+                };
+                match moved != 0 {
+                    true -> {
+                        _ = blocks? |win|::WindowsFilesystemHost::delete_file(temporary as + |paths|::Path);
+                    },
+                    false -> {}
+                };
+                (moved == 0)
+            },
+            false -> false
+        }
+    }
+
+    machine write_all(
+        handle: u64,
+        json: @[u8],
+        remaining: u64
+    ) -> bool
+        blocks?
+        terminates by remaining
+    {
+        transition {
+            remaining == 0 -> true,
+            remaining <= json.length -> {
+                let amount: i64 = blocks? |win|::WindowsFilesystemHost::write_file(handle, @json[json.length - remaining..json.length]);
+                let count: u64 = |numbers|::narrow_i64_to_u64_wrapping(amount);
+                transition amount > 0 && count <= remaining && count > 0 {
+                    true -> blocks? write_all(handle, json, remaining - count),
+                    false -> false
+                }
+            },
+            _ -> false
+        }
+    }
+}
