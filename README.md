@@ -232,8 +232,9 @@ reloads the file. The next run restores the split layout and reads both
 panes from the engine. Both runs should exit with code 0. The check uses
 `docking_settings.test.json`. Rebuild without the profile to open the GUI.
 
-The window presents a 32-bit software bitmap with Win32 GDI. Long scanner
-tabs wrap to keep the symbol editors visible. Labels use the Windows ANSI
+The window presents a 32-bit software bitmap with Win32 GDI. Tabs use
+the measured title widths and wrap into rows when needed. Very short
+panes fit the tabs in one row. Labels use the Windows ANSI
 text API for the current ASCII titles and built-in metadata. Other panes
 show their unported status. General, Memory and Scan settings are saved
 beside the executable. Slider changes reach disk when you release the
