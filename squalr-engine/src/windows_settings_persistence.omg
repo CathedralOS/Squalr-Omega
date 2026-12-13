@@ -1,0 +1,202 @@
+use {omega}/language/core/memory/run.omg;
+use {omega}/language/core/memory/unsafe.omg as trust;
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {omega}/language/core/numeric/numeric_conversion.omg as numbers;
+use {system}/virtual_memory.omg as vm;
+use {squalr_engine_scanning}/src/scanners/vector/virtual_memory_byte_buffer.omg as storage;
+use {squalr_engine_session}/src/engine_privileged_state.omg as engine;
+use {squalr_engine_session}/src/settings/settings_files.omg as files;
+use {squalr_engine_session}/src/settings/windows_settings_files.omg as win;
+use src/settings_persistence.omg as shared;
+
+// Use the loaded executable's full path even when launched from another
+// working directory. A failed or truncated conversion leaves storage off.
+public boundary trait ExecutablePath {
+    machine module_name(
+        module: u64,
+        path: @mutable [u16; 4096],
+        capacity: u32
+    ) -> u32
+        requires module == 0 && capacity == 4096
+        reaches |trust|::ForeignCodeExecution + |fs|::FilesystemMetadataQuery;
+    machine utf8(
+        code_page: u32,
+        flags: u32,
+        source: @[u16; 4096],
+        characters: i32,
+        output: @mutable [u8; 4096],
+        capacity: i32,
+        default_character: u64,
+        used_default: u64
+    ) -> i32
+        requires code_page == 65001 && flags == 128 && characters > 0 && characters < 4096 && capacity == 4096 && default_character == 0 && used_default == 0
+        reaches |trust|::ForeignCodeExecution;
+}
+
+machine locate(
+    files: @mutable |files|::SettingsFiles
+)
+    reaches |trust|::ForeignCodeExecution + |fs|::FilesystemMetadataQuery + ExecutablePath
+{
+    files.length = 0;
+    files.general_changed = false;
+    files.memory_changed = false;
+    files.scan_changed = false;
+    files.legacy_general = false;
+    mutable wide: [u16; 4096];
+    let count: u32 = ExecutablePath::module_name(0, @mutable wide, 4096);
+    transition count > 0 && count < 4096 {
+        true -> {
+            let n: i32 = count as i32;
+            match n > 0 && n < 4096 {
+                true -> {
+                    let used: i32 = ExecutablePath::utf8(65001, 128, @wide, n, @mutable files.directory, 4096, 0, 0);
+                    let length: u64 = |numbers|::narrow_i32_to_u64_saturating(used);
+                    let end: u64 = |files|::parent(@files.directory[..], length, 92);
+                    files.length = end;
+                },
+                false -> {}
+            };
+        },
+        false -> {}
+    }
+}
+
+public machine load(
+    session: @mutable |engine|::EnginePrivilegedState
+)
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |vm|::OsPageMemory + |trust|::ForeignCodeExecution + ExecutablePath
+    blocks?
+    crashes? Abort
+    crashes? Trap
+{
+    locate(@mutable session.settings_files);
+    transition session.settings_files.length > 0 {
+        true -> {
+            _ = blocks? load_file(session, |files|::File::Memory, false);
+            let general: bool = blocks? load_file(session, |files|::File::General, false);
+            _ = blocks? load_file(session, |files|::File::Scan, !general);
+        },
+        false -> {}
+    }
+
+    machine load_file(
+        session: @mutable |engine|::EnginePrivilegedState,
+        file: |files|::File,
+        legacy: bool
+    ) -> bool
+        blocks?
+        crashes? Abort
+        crashes? Trap
+    {
+        let document: |win|::Document = blocks? |win|::open_document(@session.settings_files, file);
+        transition document {
+            |win|::Document::Open { handle, length } -> blocks? transfer(session, file, length, handle, legacy),
+            |win|::Document::Unavailable -> false
+        }
+    }
+}
+
+public machine flush(
+    session: @mutable |engine|::EnginePrivilegedState
+)
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |vm|::OsPageMemory
+    blocks?
+    crashes? Abort
+    crashes? Trap
+{
+    transition session.settings_files.length > 0 && (session.settings_files.general_changed || session.settings_files.memory_changed || session.settings_files.scan_changed) {
+        true -> {
+            blocks? save_changed(session, |files|::File::General);
+            blocks? save_changed(session, |files|::File::Memory);
+            blocks? save_changed(session, |files|::File::Scan);
+        },
+        false -> {}
+    }
+
+    machine save_changed(
+        session: @mutable |engine|::EnginePrivilegedState,
+        file: |files|::File
+    )
+        blocks?
+        crashes? Abort
+        crashes? Trap
+    {
+        let saved: bool = match |shared|::pending(@session.settings_files, file) {
+            true -> {
+                let length: u64 = |shared|::measure(session, file);
+                match length > 0 {
+                    true -> blocks? transfer(session, file, length, 0, false),
+                    false -> false
+                }
+            },
+            false -> false
+        };
+        |shared|::settle(@mutable session.settings_files, file, saved);
+    }
+}
+
+// Reads own an open handle. Writes use a new sibling only after encoding
+// the entire measured document. Both release the page-backed buffer.
+machine transfer(
+    session: @mutable |engine|::EnginePrivilegedState,
+    file: |files|::File,
+    length: u64,
+    handle: u64,
+    legacy: bool
+) -> bool
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |vm|::OsPageMemory
+    blocks?
+    crashes? Abort
+    crashes? Trap
+{
+    transition |storage|::vm_byte_buffer_allocate(length) {
+        |storage|::VmByteBufferResult::Ok { buffer } -> {
+            mutable document: |storage|::VirtualMemoryByteBuffer = move buffer;
+            let ok: bool = blocks? use_buffer(session, file, length, handle, legacy, |run|::Run::as_mut_slice(@mutable document.storage));
+            |storage|::vm_byte_buffer_release(move document);
+            ok
+        },
+        |storage|::VmByteBufferResult::Failed { .. } -> blocks? fail(handle)
+    }
+
+    machine fail(
+        handle: u64
+    ) -> bool
+        blocks?
+    {
+        match handle != 0 {
+            true -> {
+                _ = blocks? |win|::close_document(handle);
+            },
+            false -> {}
+        };
+        false
+    }
+
+    machine use_buffer(
+        session: @mutable |engine|::EnginePrivilegedState,
+        file: |files|::File,
+        length: u64,
+        handle: u64,
+        legacy: bool,
+        buffer: @mutable [u8]
+    ) -> bool
+        blocks?
+    {
+        transition {
+            length > buffer.length -> blocks? fail(handle),
+            handle != 0 -> {
+                let read: bool = blocks? |win|::read_document(handle, @mutable buffer[0..length]);
+                let closed: bool = blocks? |win|::close_document(handle);
+                match read && closed {
+                    true -> |shared|::apply(session, file, legacy, @buffer[0..length]),
+                    false -> {}
+                };
+                (read && closed)
+            },
+            |shared|::write_json(session, file, length, buffer) -> blocks? |win|::save(@session.settings_files, file, @buffer[0..length]),
+            _ -> false
+        }
+    }
+}

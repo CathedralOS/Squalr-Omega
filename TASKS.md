@@ -35,11 +35,10 @@ and upstream.json.
   (the native production `CommandDriver` pipeline already runs in
   `squalr-tests`).
 - **CROSS-HOST-NATIVE-TARGETS.** Add the Windows CLI entry leg
-  and portable executable-relative settings storage. Complete the Windows
-  filesystem binding
-  (`WindowsFilesystemHost` for `windows_x86_64`/`windows_arm64`),
-  complete non-Linux live OS process/memory target providers (`macos_*`,
-  `windows_*`), and run native host verification across hosted targets.
+  and executable-relative settings storage on macOS. Port remaining
+  filesystem operations to `WindowsFilesystemHost`. Complete non-Linux
+  live OS process/memory target providers (`macos_*`, `windows_*`) and run
+  native host verification across hosted targets.
 - **TUI.** Add IPC launch and engine event refresh. Complete pane commands,
   summaries and entry lists beyond Plugins, Settings, Process Selector
   and Project Explorer. Add project item editing and memory and code viewer
@@ -50,11 +49,10 @@ and upstream.json.
   Support Unicode input and display widths. Verify interactive terminal
   modes and resize events on macOS and ARM64 hosts.
 - **GUI.** Implement the remaining panes beyond Plugins and Settings.
-  Load and save desktop settings beside the executable. Refresh settings
-  on command events. Connect plugin changes to project persistence,
-  process activation and engine events. Add movable and persistent docks, keyboard
-  navigation, Unicode text, DPI scaling and Linux, macOS and Windows ARM64
-  presentation.
+  Refresh settings on command events. Connect plugin changes to project
+  persistence, process activation and engine events. Add movable and
+  persistent docks, keyboard navigation, Unicode text, DPI scaling and
+  Linux, macOS and Windows ARM64 presentation.
 - **UPSTREAM-OMEGA-COMPILER-BLOCKERS.** Track and clear remaining upstream
   `CathedralOS/Omega` issues affecting standalone package checks and execution:
   - Stage 05 (`05_prepared-typed-trees-to-lowered-program`) `ForeignIdentity`

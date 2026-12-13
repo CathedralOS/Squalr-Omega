@@ -32,8 +32,8 @@ The priority controls use text in place of the Rust icon assets.
 The desktop Settings inspector opens on Memory like the pinned view.
 Both frontends decode the same typed General, Memory and Scan list
 responses. Each desktop edit sets a single request field and reloads
-the engine's values synchronously. Desktop edits stay in the session
-until the executable-relative store and event handling are connected.
+the engine's values synchronously. Sliders update the engine while
+dragging and save the final value on release, loss of capture or exit.
 
 The pinned Memory view ties both query checkboxes to the same boolean.
 The port makes the alternatives exclusive. All memory clears
@@ -138,9 +138,9 @@ the CLI's typed list and set executors synchronously. Edits send the full
 selected category. A pending numeric edit grows in page-backed storage.
 The Scan page size follows the pinned u32 input range before clamping to
 1–1024. The engine stores the resolved memory alignment, so the TUI starts
-at the effective value when a file omits alignment. Linux loads and flushes
-the executable-relative files. Windows and macOS update the live session
-until those targets have portable file storage.
+at the effective value when a file omits alignment. Linux and Windows
+load and save the executable-relative files. On macOS the TUI applies edits
+to the live session.
 
 Blocks use the pinned workspace split percentages and the TuiTheme palette.
 The terminal renderer rounds cumulative pane boundaries to whole cells.
@@ -352,12 +352,17 @@ known.
 
 ## Settings files
 
-The Linux CLI and IPC shell load settings from the executable directory
-resolved through `/proc/self/exe`. In-memory engine sessions opt in explicitly.
-Lists leave the directory untouched. A settings update saves each changed
-configuration once, using a private temporary file and atomic rename. As in
-Rust, an update response indicates that the in-memory values changed. A
-failed disk write can leave the previous settings in effect after restart.
+The Linux CLI, IPC shell and TUI locate the executable directory through
+`/proc/self/exe`. The Windows desktop and TUI use `GetModuleFileNameW`
+and strict UTF-8 conversion. A truncated path or invalid encoding leaves
+storage disabled. Windows reads reject reparse points. The writer creates
+a new sibling with exclusive access, then moves it into place after a
+complete write and close. A pre-existing temporary file is left alone.
+
+Engine sessions opt in to storage explicitly. Lists leave the directory
+untouched. A settings update saves each changed configuration once. As
+in Rust, an update response indicates that the in-memory values changed.
+A failed disk write can leave the previous settings in effect after restart.
 For each settings file, the loader measures the opened descriptor and
 allocates enough pages for that document. It requires an exact read and
 end of file before decoding. A change in length during the read discards
