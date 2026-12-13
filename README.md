@@ -181,8 +181,14 @@ outside the port.
 ### Graphical desktop
 
 On Windows x86-64, run `omega build squalr/build.omg` and open
-`squalr/build/omega-program.exe`. Drag the dividers to resize the four
-groups. Select **Plugins** in the toolbar or the lower tab strip. Scroll
+`squalr/build/omega-program.exe`. The desktop starts with four groups.
+Drag a divider to resize adjacent panes. Drag a tab at least 24 pixels
+to show the drop buttons. The center button joins a group and the four
+outer buttons split it. Drop on the left or right half of another tab
+to insert before or after it. Press Esc or release outside a target to
+cancel. The layout lasts for the current session.
+
+Select **Plugins** in the toolbar or its tab in the lower group. Scroll
 with the mouse wheel, drag the scrollbar or click its track. Click a row
 to inspect the plugin and its checkbox to toggle enablement. Use the
 priority buttons or right-click a row to move it one position.
@@ -196,14 +202,15 @@ page source, alignment, threading and debug validation. Click or drag a
 slider to change its value. Scroll with the wheel or the scrollbar.
 Press Esc to dismiss an open menu.
 
-**Reset Layout** restores the splits and tabs while preserving the
+**Reset Layout** restores the default splits and tabs while preserving the
 engine session.
 
 Run `omega build --compare-tests squalr/build.omg` to check the layout,
 scrolling and control hit areas. For an offscreen Windows check, build
 with `omega build --profile desktop_check squalr/build.omg`, then run
-`squalr/build/omega-program.exe`. Exit code 0 confirms engine readback
-and rendered checkbox colors. Rebuild without the profile to open the GUI.
+`squalr/build/omega-program.exe`. Exit code 0 confirms the split preview,
+tab insertion marker, and checkbox rendering and engine readback after
+moving Settings. Rebuild without the profile to open the GUI.
 
 The window presents a 32-bit software bitmap with Win32 GDI. Long scanner
 tabs wrap to keep the symbol editors visible. Labels use the Windows ANSI
