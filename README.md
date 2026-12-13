@@ -244,6 +244,11 @@ selection. Ctrl+Backspace and Ctrl+Delete remove the previous or next
 word. Ctrl+W also deletes the previous word. Ctrl+H removes one character.
 Ctrl+U clears back to the start of the line and Ctrl+K clears to the end.
 
+Press Ctrl+Z to undo an edit. Ctrl+Y and Ctrl+Shift+Z redo it. A pause
+of one second separates groups of changes. Undo restores the text, caret
+and selection. It leaves previously submitted commands in the Up and
+Down history and never runs a command.
+
 Select **Plugins** in the toolbar or its tab in the lower group. Scroll
 with the mouse wheel, drag the scrollbar or click its track. Click a row
 to inspect the plugin and its checkbox to toggle enablement. Use the
@@ -298,7 +303,9 @@ checks the text and severity of help and errors. It copies long help and
 an unknown command with an emoji across a record boundary. It also grows
 the input buffer and selects the final argument of a recalled command
 longer than 4096 bytes. A private Windows text block exercises paste
-over a selection that needs a larger allocation.
+over a selection that needs a larger allocation. The check grows the undo
+buffer too, then verifies that undo restores the selected text and redo
+restores the paste.
 
 For a Windows DPI check, build with
 `omega build --profile desktop_dpi_check squalr/build.omg` and run
