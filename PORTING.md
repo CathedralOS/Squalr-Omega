@@ -40,17 +40,28 @@ round down to whole pixels.
 
 The title bar is 28 pixels high with two 36-pixel buttons. A pane with
 multiple visible tabs reserves 24 pixels per footer row with two pixels
-between rows. The software renderer uses equal widths within a row and
-a wider target for symbol editors. The Rust footer measures glyphs.
+between rows. The software renderer measures the 14 fixed titles in
+the selected font once at startup. Each tab gets 20 pixels of padding
+and a natural width between 96 and 160 pixels. As in the Rust footer,
+a greedy pass counts the rows. The second pass balances the tab count
+and stretches all rows before the last to fill the pane.
+
+Two cases need extra handling to keep the final tab reachable. For
+example, four 96-pixel tabs followed by two 160-pixel tabs fit in three
+rows of 288 pixels. The pinned loop takes two, two and one, omitting
+the sixth tab. Here the final row takes both remaining tabs and shrinks
+them proportionally to 144 pixels each. If the pane is too short for all
+the rows, it uses a single compressed row clipped to the available height.
+
 Maximizing temporarily starts layout at the selected tab group. Other
 panes and dividers have no hit areas until the user restores the layout.
 The maximized window follows tab selection and stays out of the settings
 file. Closing the maximized tab also restores the layout.
 
-Tab headers wrap to keep longer titles accessible. The software renderer
-uses a solid outline for the split preview and a bar for insertion between
-tabs. The desktop uses the pinned 24-pixel drag threshold. The Windows
-menu toggles visibility without deleting the window or its saved ratio.
+The renderer uses a solid outline for the split preview and a bar for
+insertion between tabs. The desktop uses the pinned 24-pixel drag
+threshold. The Windows menu toggles visibility without deleting the
+window or its saved ratio.
 A hidden active tab yields to the first visible sibling. A split divides
 the available space among visible children in proportion to their weights.
 
