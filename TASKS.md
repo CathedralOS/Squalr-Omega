@@ -30,10 +30,9 @@ and upstream.json.
   `Snapshot` / `ElementScanRequestExecutor` / `ScanResultsListRequestExecutor`
   so live multi-region scans and repeated scans lift the legacy 1-region inline
   `Snapshot` bound end-to-end without fixed-capacity limits.
-- **SQUALR-TESTS-NATIVE-PSI-AGREEMENT.** Verify native/Psi agreement on
-  `squalr-tests` once the upstream Psi `VerifiedValueMissing` issue clears
-  (the native production `CommandDriver` pipeline already runs in
-  `squalr-tests`).
+- **SQUALR-TESTS-NATIVE-PSI-AGREEMENT.** Compare the full headless
+  application on native Linux and Psi after the host and synchronization
+  checks below pass.
 - **CROSS-HOST-NATIVE-TARGETS.** Add the Windows CLI entry leg
   and executable-relative settings storage on macOS. Port remaining
   filesystem operations to `WindowsFilesystemHost`. Complete non-Linux
@@ -64,4 +63,7 @@ and upstream.json.
   - Investigate the Stage 06 `memory access has no complete live backing`
     diagnostic in `upsert_in_existing_module` when routing project and item
     deletion through `Filesystem::remove_dir_all` with blocking calls.
-  - Psi interpreter `VerifiedValueMissing(ValueId(8))` on `squalr-tests`.
+  - Resolve the Psi synchronization refusal in the verifier and the Linux
+    filesystem calling policy. Verify the Psi host binding for
+    `LinuxStripThreadIo::pthread_create_strip`, then recheck the earlier
+    `VerifiedValueMissing(ValueId(8))` on `squalr-tests`.

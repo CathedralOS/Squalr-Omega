@@ -35,16 +35,29 @@ omega run --psi-work-budget 100000000 --run-allow ProgramLaunch tools/verify/bui
 omega run --psi-work-budget 100000000 \
   --run-allow ProgramLaunch \
   --run-program /tools/omega /path/to/omega \
-  --run-program-read . \
-  --run-program-timeout 600000 \
-  tools/verify/build.omg -- check --timeout 600
+  --run-program-read squalr-tests \
+  --run-program-read squalr-engine \
+  --run-program-read squalr-engine-api \
+  --run-program-read squalr-engine-projects \
+  --run-program-read squalr-engine-scanning \
+  --run-program-read squalr-engine-session \
+  --run-program-read squalr-engine-targets \
+  --run-program-read squalr-engine-targets-native \
+  --run-program-read plugins \
+  --run-program-timeout 300000 \
+  tools/verify/build.omg -- check --timeout 295 --target linux_x86_64
 ```
 
-Replace `check` with `audit`, `psi`, or `native --target linux_x86_64` to run
-those modes. On Windows pass the path to `omega.exe`. The default application is
-`squalr-tests`; `--project squalr-cli` selects the CLI source entry. Use
-`check --project squalr-engine-api` to isolate library checking without dropping
-the application's dependency edges.
+For the same target, change `check` to `audit`, `psi` or `native`. On Windows
+pass the path to `omega.exe`. For another package, grant read access to
+its directory and dependencies. For example, add `--run-program-read
+squalr-cli` before the timeout flag and use `check --project squalr-cli`.
+
+The verifier lets Omega discover package sources in all three compilation
+modes. This includes the command driver and project item activation tests
+under `squalr-tests/src/`. Native verification builds the executable in
+the launched compiler's scratch directory. Run the binary separately to
+verify its behavior.
 
 ### Compare saved projects
 
