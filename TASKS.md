@@ -47,8 +47,8 @@ and upstream.json.
   Connect live item previews to virtual snapshots. Port project
   storage to Windows and macOS.
   Connect plugin changes to project persistence and process activation.
-  Support Unicode input and display widths. Verify interactive terminal
-  modes and resize events on macOS and ARM64 hosts.
+  Verify interactive terminal modes and resize events on macOS and
+  ARM64 hosts.
 - **GUI.** Implement the remaining panes beyond Plugins and Settings.
   Refresh settings on command events. Connect plugin changes to project
   persistence, process activation and engine events. Support keyboard
