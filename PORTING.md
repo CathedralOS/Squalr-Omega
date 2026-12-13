@@ -91,7 +91,13 @@ from other parents, then commits that order only if all moves succeeded.
 Items already in the target directory participate in ordering without
 a redundant rename. A drop can move at most 64 paths between directories.
 The planner rejects an oversized request before the first rename.
-Other edits and live previews are pending.
+
+The desktop Delete prompt captures the selected paths in visible tree
+order and shows their filenames. Enter confirms, Escape and Backspace
+cancel. The port also requires the warning and actions to fit in the pane
+before accepting confirmation. Oversized selections are refused as a
+whole. The desktop checks the project root again before submitting the
+captured selection. Other edits and live previews are pending.
 
 Windows folder creation takes one valid Windows name under a loaded
 project directory. The executor checks the ancestors again before
@@ -407,13 +413,14 @@ The pane keeps a pending delete confirmation by path across refreshes
 while the item exists. Confirming it consumes the pending path. Opening
 another project clears it. The pane refuses to remove the synthetic root.
 
-The Windows TUI submits one confirmed item per request. The Windows
-executor accepts only a loaded path under the hidden root. It refuses
-missing items, reparse points and a change between file and directory.
-The pinned executor accepts multiple paths and skips missing ones. The
-port checks the canonical parent and name before removing a file or a
-directory tree. If the subsequent reload succeeds but saving the order
-fails, the TUI shows the reloaded tree and reports the partial failure.
+The Windows TUI submits one confirmed item per request. The desktop
+submits up to 64. Both check the loaded path under the hidden root,
+canonical parent, name and file or directory type again before deletion.
+Windows refuses reparse points and reports a missing item as a failure
+where the pinned executor skips it. A selected folder covers its selected
+descendants after successful removal. The executor continues after a
+failure and reloads once for the completed deletions. Both views report
+a partial failure if the order cannot be saved after a successful reload.
 
 On Windows and Linux, sibling reordering walks the full tree in preorder, including collapsed
 descendants. Only the links around the selected sibling pair change

@@ -1,5 +1,7 @@
 use src/command_executors/project_items/windows_project_item_mutation.omg as mutation;
 use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {omega}/language/core/math/nat.omg;
+use {squalr_engine_api}/src/commands/command_line/args_utils.omg as args;
 use {omega}/language/core/collections/byte_observation.omg as bytes;
 use {system}/filesystem.omg;
 use {system}/filesystem_host.omg as paths;
@@ -7,7 +9,6 @@ use {squalr_engine_api}/src/commands/project_items/delete/project_items_delete_r
 use {squalr_engine_api}/src/commands/project_items/delete/project_items_delete_response.omg as responses;
 use {squalr_engine_api}/src/structures/projects/project.omg;
 use {squalr_engine_api}/src/structures/projects/project_path_list.omg as list;
-use {squalr_engine_projects}/src/project/serialization/project_serialization.omg as serialization;
 use {squalr_engine_session}/src/engine_unprivileged_state.omg as session;
 use src/command_executors/project/list/windows_project_list.omg as listing;
 use src/command_executors/project_items/project_item_path_utils.omg as item_paths;
@@ -22,18 +23,41 @@ public machine execute(
     blocks?
     terminates?
 {
+    transition request.project_item_paths.path_count == 1 {
+        true -> blocks? execute_confirmed(state, request),
+        false -> |responses|::project_items_delete_response_default()
+    }
+}
+
+// The desktop confirms an entire, frozen selection in tree order.
+public machine execute_confirmed(
+    state: @mutable |session|::EngineUnprivilegedState,
+    request: @|requests|::ProjectItemsDeleteRequest
+) -> |responses|::ProjectItemsDeleteResponse
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+{
     mutable buffer: [u8; 512];
     let length: u64 = |item_paths|::copy_opened_project_directory(@state.project_manager.opened_project, @mutable buffer);
-    transition state.project_manager.has_opened_project && request.project_item_paths.path_count == 1 && length > 0 && length <= 499 {
+    let count: u64 = request.project_item_paths.path_count;
+    transition state.project_manager.has_opened_project && count > 0 && count <= 64 && length > 0 && length <= 499 {
         true -> {
             let directory: @[u8] = @buffer[0..length];
-            let relative: @[u8] = |list|::project_path_list_get_path(@request.project_item_paths, 0);
-            let removed: bool = blocks? remove_selected(@state.project_manager.opened_project, @mutable state.project_load, directory, relative);
-            transition removed {
+            mutable removed: |list|::ProjectPathList;
+            let ready: bool = blocks? |listing|::read_project(directory, @mutable state.project_load.document, @mutable state.project_load.project.project_info);
+            let complete: bool = match ready {
+                true -> blocks? remove_all(@state.project_manager.opened_project, directory, @request.project_item_paths, @mutable removed, 0, true),
+                false -> false
+            };
+            transition removed.path_count > 0 {
                 true -> {
                     let added: |list|::ProjectPathList = |list|::project_path_list_empty();
-                    let saved: bool = blocks? |mutation|::reload_after_changes(state, directory, @request.project_item_paths, @added);
-                    |responses|::ProjectItemsDeleteResponse { success: saved, deleted_project_item_count: 1 }
+                    let saved: bool = blocks? |mutation|::reload_after_changes(state, directory, @removed, @added);
+                    |responses|::ProjectItemsDeleteResponse {
+                        success: complete && saved,
+                        deleted_project_item_count: removed.path_count
+                    }
                 },
                 false -> |responses|::project_items_delete_response_default()
             }
@@ -42,9 +66,57 @@ public machine execute(
     }
 }
 
+machine remove_all(
+    opened: @|project|::Project,
+    directory: @[u8],
+    paths: @|list|::ProjectPathList,
+    removed: @mutable |list|::ProjectPathList,
+    index: u64,
+    complete: bool
+) -> bool
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+{
+    transition index < paths.path_count && index < 64 {
+        true -> {
+            let relative: @[u8] = |list|::project_path_list_get_path(paths, index);
+            let done: bool = match covered(removed, relative, 0) {
+                true -> true,
+                false -> {
+                    let deleted: bool = blocks? remove_selected(opened, directory, relative);
+                    deleted && |list|::project_path_list_add_path(removed, relative)
+                }
+            };
+            blocks? remove_all(opened, directory, paths, removed, index + 1, complete && done)
+        },
+        false -> complete
+    }
+
+    // Removing a selected folder already removed its selected descendants.
+    machine covered(
+        removed: @|list|::ProjectPathList,
+        relative: @[u8],
+        index: u64
+    ) -> bool
+        terminates by (index, 64u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < removed.path_count && index < 64 {
+            true -> {
+                let previous: @[u8] = |list|::project_path_list_get_path(removed, index);
+                let end: u64 = previous.length;
+                transition end < relative.length && relative[end] == 47 && |args|::arg_starts_with(relative, previous) {
+                    true -> true,
+                    false -> covered(removed, relative, index + 1)
+                }
+            },
+            false -> false
+        }
+    }
+}
+
 machine remove_selected(
     opened: @|project|::Project,
-    context: @mutable |serialization|::ProjectLoadContext,
     directory: @[u8],
     relative: @[u8]
 ) -> bool
@@ -55,11 +127,7 @@ machine remove_selected(
     mutable source: |mutation|::Source;
     let resolved: bool = blocks? |mutation|::resolve_source(opened, directory, relative, @mutable source);
     let size: u64 = source.length;
-    let verified: bool = match resolved && size > 0 && size < 4096 {
-        true -> blocks? |listing|::read_project(directory, @mutable context.document, @mutable context.project.project_info),
-        false -> false
-    };
-    transition verified && size > 0 && size < 4096 {
+    transition resolved && size > 0 && size < 4096 {
         true -> blocks? remove_child(@source.absolute[0..size], source.directory),
         false -> false
     }
