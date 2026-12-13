@@ -229,7 +229,9 @@ Press Enter to submit. The prompt echoes the command and shows help
 and errors in the log. Try `plugins set-enabled --help` for the required
 options and flags. As in the Rust desktop, the engine and its views
 show command results. Use the Settings pane to check a change.
-The Windows prompt currently runs the Settings and Plugins groups.
+The Windows prompt runs Settings, Plugins, `registry get-metadata`,
+`trackable-tasks list` and `trackable-tasks cancel --task-id <id>`.
+Like the pinned Rust command, `list` returns an empty acknowledgment.
 
 Click to place the caret, drag or Shift-click to select text, or
 double-click a word. Right-click the input for **Cut**, **Copy** and

@@ -45,11 +45,22 @@ pairs before editing the UTF-8 draft. Caret movement uses Unicode scalars.
 
 Output parses the complete submitted line with the shared shell parser.
 It uses the session's `Prompt` invocation source, middleware and response
-publisher for Settings and Plugins. The Windows host saves Settings with
-the rest of the message's edits. The general standalone dispatcher still
-links POSIX filesystem operations, so other commands produce a visible
-error. As in `output_command_dispatcher.rs`, the prompt leaves response
-display to the engine's listeners.
+publisher for Settings, Plugins, Registry and Trackable Tasks. The Windows
+host saves Settings with the rest of the message's edits. The general
+standalone dispatcher still links POSIX filesystem operations, so other
+commands produce a visible error. As in `output_command_dispatcher.rs`,
+the prompt leaves response display to the engine's listeners.
+
+The privileged session and the local cache both register plugin data
+types at startup. Each `registry get-metadata` response filters the sorted
+types and layouts by the current plugin flags, preserving the generation.
+Only metadata is registered here. Plugin execution is a separate concern.
+
+As in Rust, task list and cancel return empty responses. Cancellation
+removes an exact match and accepts missing keys. Registered task IDs
+are still limited to 256 bytes and the manager holds 64 tasks. The CLI
+and desktop treat longer cancellation keys as misses without truncating
+them to the ID of another task.
 
 The desktop and CLI share the engine API's help and error formatter.
 The desktop logs compact help and version messages at Info and parser
