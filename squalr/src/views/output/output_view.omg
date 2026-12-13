@@ -1,0 +1,252 @@
+use {squalr_engine_api}/src/events/logging/log_level.omg;
+use {squalr_engine_api}/src/events/logging/log_recorded_event.omg as record;
+use {squalr_engine_session}/src/logging/log_history_appender.omg as history;
+use src/ui/geometry.omg;
+use src/ui/keyboard.omg as keys;
+use src/ui/widgets/scroll_bar.omg as scroll;
+use src/ui/draw/software_surface.omg as draw;
+use src/ui/draw/windows_gdi.omg as gdi;
+
+// Only layout metadata lives in the view. Heights use the same physical
+// slots as the session ring so appends never shift the retained rows.
+public data OutputView {
+    written: u64;
+    width: i32;
+    scale: i32;
+    heights: [i32; 4096];
+    total: i32;
+    offset: i32;
+    maximum: i32;
+}
+
+public machine bounds(
+    area: |geometry|::Rect
+) -> |geometry|::Rect {
+    |geometry|::rect(|geometry|::add(area.left, 8), |geometry|::add(area.top, 4), |geometry|::sub(area.right, 8), |geometry|::sub(area.bottom, 4))
+}
+
+public machine scroll_bar(
+    view: @OutputView,
+    area: |geometry|::Rect
+) -> |scroll|::ScrollBar {
+    |scroll|::vertical(bounds(area), view.maximum, view.offset)
+}
+
+public machine wheel(
+    view: @mutable OutputView,
+    delta: i32
+) -> bool {
+    let old: i32 = view.offset;
+    view.offset = |scroll|::clamp(|geometry|::sub(old, |geometry|::scale(delta, 54, 120)), view.maximum);
+    old != view.offset
+}
+
+public machine key_press(
+    view: @mutable OutputView,
+    area: |geometry|::Rect,
+    key: |keys|::Key
+) {
+    let region: |geometry|::Rect = bounds(area);
+    let page: i32 = |geometry|::sub(region.bottom, region.top);
+    let target: i32 = match key {
+        |keys|::Key::Home -> 0,
+        |keys|::Key::End -> view.maximum,
+        |keys|::Key::Up -> |geometry|::sub(view.offset, 18),
+        |keys|::Key::Down -> |geometry|::add(view.offset, 18),
+        |keys|::Key::PageUp -> |geometry|::sub(view.offset, page),
+        |keys|::Key::PageDown -> |geometry|::add(view.offset, page),
+        _ -> view.offset
+    };
+    view.offset = |scroll|::clamp(target, view.maximum);
+}
+
+// GDI stores COLORREF channels in BGR order.
+public machine color(
+    level: |log_level|::LogLevel
+) -> u32 {
+    transition level {
+        |log_level|::LogLevel::Error -> 0x644CDC,
+        |log_level|::LogLevel::Warn -> 0x1BA1E4,
+        |log_level|::LogLevel::Info -> 0xFFFFFF,
+        |log_level|::LogLevel::Debug -> 0xE6C432,
+        |log_level|::LogLevel::Trace -> 0x4DA414
+    }
+}
+
+machine measure(
+    device: u64,
+    view: @mutable OutputView,
+    entries: @[|record|::LogRecordedEvent],
+    written: u64,
+    index: u64
+)
+    requires index <= 4096
+    crashes? Abort
+    crashes? Trap
+    terminates by 4096u64 - index
+{
+    let slot: u64 = |history|::slot(written, index);
+    transition index < 4096 && slot < 4096 && slot < entries.length {
+        true -> {
+            let text: @[u8] = |record|::log_recorded_event_get_message(@entries[slot]);
+            let height: i32 = |draw|::wrapped_height(device, view.width, text);
+            let advance: i32 = match height > 0 {
+                true -> |geometry|::add(height, 3),
+                false -> 18
+            };
+            view.heights[slot] = advance;
+            view.total = |geometry|::add(view.total, advance);
+            measure(device, view, entries, written, index + 1)
+        },
+        false -> {}
+    }
+}
+
+machine discard(
+    view: @mutable OutputView,
+    count: u64,
+    index: u64
+)
+    requires index <= 4096
+    terminates by 4096u64 - index
+{
+    let slot: u64 = |history|::slot(view.written, index);
+    transition index < count && index < 4096 && slot < 4096 {
+        true -> {
+            let height: i32 = view.heights[slot];
+            view.total = |geometry|::sub(view.total, height);
+            view.offset = |geometry|::sub(view.offset, height);
+            discard(view, count, index + 1)
+        },
+        false -> {}
+    }
+}
+
+machine layout(
+    device: u64,
+    view: @mutable OutputView,
+    entries: @[|record|::LogRecordedEvent],
+    written: u64,
+    width: i32,
+    height: i32,
+    scale: i32
+)
+    crashes? Abort
+    crashes? Trap
+{
+    let following: bool = view.offset >= view.maximum || written < view.written;
+    let count: u64 = |history|::retained(written);
+    let added: u64 = match written >= view.written {
+        true -> written - view.written,
+        false -> count
+    };
+    let survivors: u64 = match added < count {
+        true -> count - added,
+        false -> 0
+    };
+    let previous_count: u64 = |history|::retained(view.written);
+    match previous_count > survivors {
+        true -> discard(view, previous_count - survivors, 0),
+        false -> {}
+    };
+    match {
+        width != view.width || scale != view.scale -> {
+            view.width = width;
+            view.scale = scale;
+            view.total = 0;
+            measure(device, view, entries, written, 0);
+        },
+        added > 0 && survivors <= 4096 -> measure(device, view, entries, written, survivors),
+        _ -> {}
+    };
+    view.written = written;
+    view.maximum = match view.total > height {
+        true -> |geometry|::sub(view.total, height),
+        false -> 0
+    };
+    view.offset = match following {
+        true -> view.maximum,
+        false -> |scroll|::clamp(view.offset, view.maximum)
+    };
+}
+
+// Walk up from the newest message. Following a busy log only visits
+// the rows that intersect the viewport.
+machine rows(
+    device: u64,
+    view: @OutputView,
+    entries: @[|record|::LogRecordedEvent],
+    region: |geometry|::Rect,
+    remaining: u64,
+    bottom: i32
+)
+    crashes? Abort
+    crashes? Trap
+    terminates by remaining
+{
+    transition remaining > 0 && bottom > region.top {
+        true -> {
+            let slot: u64 = |history|::slot(view.written, remaining - 1);
+            transition slot < entries.length && slot < 4096 {
+                true -> {
+                    let top: i32 = |geometry|::sub(bottom, view.heights[slot]);
+                    match top < region.bottom {
+                        true -> {
+                            let line: |geometry|::Rect = |geometry|::rect(|geometry|::sub(region.left, 4), top, |geometry|::sub(region.right, 4), bottom);
+                            |draw|::wrapped(device, line, |record|::log_recorded_event_get_message(@entries[slot]), color(entries[slot].level));
+                        },
+                        false -> {}
+                    };
+                    rows(device, view, entries, region, remaining - 1, top)
+                },
+                false -> {}
+            }
+        },
+        false -> {}
+    }
+}
+
+public machine show(
+    device: u64,
+    view: @mutable OutputView,
+    area: |geometry|::Rect,
+    scale: i32,
+    entries: @[|record|::LogRecordedEvent],
+    written: u64
+)
+    crashes? Abort
+    crashes? Trap
+{
+    let region: |geometry|::Rect = bounds(area);
+    let width: i32 = |geometry|::sub(|geometry|::sub(region.right, region.left), 8);
+    let height: i32 = |geometry|::sub(region.bottom, region.top);
+    transition width > 0 && height > 0 {
+        true -> {
+            layout(device, view, entries, written, width, height, scale);
+            let saved: i32 = |gdi|::Gdi::save(device);
+            match saved != 0 {
+                true -> {
+                    let clip: i32 = |gdi|::Gdi::clip(device, region.left, region.top, region.right, region.bottom);
+                    match clip > 1 {
+                        true -> {
+                            let bottom: i32 = |geometry|::add(region.top, |geometry|::sub(view.total, view.offset));
+                            rows(device, view, entries, region, |history|::retained(written), bottom);
+                        },
+                        false -> {}
+                    };
+                    _ = |gdi|::Gdi::restore(device, saved);
+                },
+                false -> {}
+            };
+            match view.maximum > 0 {
+                true -> {
+                    let bar: |scroll|::ScrollBar = scroll_bar(view, area);
+                    |draw|::fill(device, bar.track, 0x272727);
+                    |draw|::fill(device, bar.thumb, 0x999999);
+                },
+                false -> {}
+            };
+        },
+        false -> {}
+    }
+}

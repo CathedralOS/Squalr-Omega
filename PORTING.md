@@ -29,6 +29,14 @@ session owns its history and clears it at initialization. Space for all
 4096 event slots is part of the engine allocation. Messages and targets
 still use the event format's 512-byte and 256-byte limits.
 
+The desktop Output view reads the session ring directly. It keeps a
+height per slot, remeasures new arrivals and recalculates wrapping on
+width and DPI changes. As in the pinned `output_view.rs`, it uses the
+severity colors and follows the end of the log until the reader scrolls
+away. Wrapped line breaks use the system font and DrawTextW. The log
+currently uses the full pane while command entry and clipboard actions
+remain unported.
+
 The desktop and TUI share the plugin list service, which applies typed
 command responses and keeps selection by plugin ID. When moving a plugin,
 the desktop sends a complete ordered list of IDs. It leaves the other

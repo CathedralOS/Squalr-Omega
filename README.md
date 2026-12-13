@@ -185,7 +185,7 @@ workspaces, package-local aliases, dependency diamonds and independent roots.
 | `plugins/*` | Existing headless plugin package boundaries; implementation unported |
 | `squalr-cli`, `squalr-tests` | CLI application and headless acceptance application |
 | `squalr-tui` | Terminal workspaces, project list and item tree, Settings and Plugins |
-| `squalr` | Windows desktop docking, software drawing, Plugins and Settings |
+| `squalr` | Windows desktop docking, software drawing, Output log, Plugins and Settings |
 
 Preserve the CLI command model, terminal workspaces and graphical workflows of
 the pinned Rust source. Use software rendering for the GUI. The installer stays
@@ -213,6 +213,11 @@ The desktop saves tab order, active tabs, visibility and split sizes in
 `docking_settings.json` beside the executable. **Reset Layout** also saves
 the restored layout.
 
+The **Output** pane shows the session's most recent 4096 log messages.
+It wraps text to fit and follows new messages while you are at the bottom.
+Scroll up with the wheel or drag the scrollbar to read older messages.
+Press End with the log focused to follow new arrivals again.
+
 Select **Plugins** in the toolbar or its tab in the lower group. Scroll
 with the mouse wheel, drag the scrollbar or click its track. Click a row
 to inspect the plugin and its checkbox to toggle enablement. Use the
@@ -238,6 +243,7 @@ Enter and Space activate the focused control. Esc dismisses a menu.
 | --- | --- |
 | Windows menu | Use the arrows to choose a window, then Enter to toggle visibility. |
 | Pane title | Left and Right switch tabs. Home and End jump to the first and last visible tabs. Enter maximizes or restores. Delete hides the current tab. |
+| Output log | Up and Down scroll by a line. Page Up and Page Down scroll by a pane. Home and End go to the oldest and newest messages. |
 | Settings | Left and Right switch categories or adjust a control. Tab skips headings and disabled options. F5 reloads values. |
 | Slider | Left and Right change by one. Page Up and Page Down change by ten. Home and End go to the limits. |
 | Dropdown | Press Enter to open the list, move with the arrows, then Enter to commit or Esc to cancel. |
@@ -255,7 +261,9 @@ compares text widths and pixels against a UTF-16 reference and measures
 a long label. It sends keyboard actions through the standalone engine,
 checks the focus outline and verifies plugin selection after reordering.
 It also checks that local and forwarded log messages share the last
-4096 entries in order and that filtered messages take no space.
+4096 entries in order and that filtered messages take no space. The
+offscreen check reads back the newest error message's color and checks
+scrolling across eviction, resuming at the bottom and clearing the log.
 
 For a Windows DPI check, build with
 `omega build --profile desktop_dpi_check squalr/build.omg` and run
@@ -279,7 +287,8 @@ bitmap at the client's physical resolution with Win32 GDI. Tabs use
 the measured title widths and wrap into rows when needed. Very short
 panes fit the tabs in one row. Windows measures and draws UTF-8 labels
 through `DrawTextW`. Glyph coverage depends on the installed fonts.
-Panes other than Plugins and Settings show their unported status.
+The Output command line and context menus are still pending. Panes
+other than Output, Plugins and Settings show their unported status.
 General, Memory and Scan settings are saved beside the executable.
 Keyboard edits to settings save after each change. Slider drags save on
 mouse release. Plugin changes last for the current run. Plugin activation
