@@ -29,6 +29,23 @@ session owns its history and clears it at initialization. Space for all
 4096 event slots is part of the engine allocation. Messages and targets
 still use the event format's 512-byte and 256-byte limits.
 
+The Windows Project Explorer follows the pinned project list executor.
+It enumerates immediate child directories in filesystem order and uses
+the shared ProjectInfo decoder on each `project.json`. The desktop reads
+`project_settings.json` beside the executable on each refresh. If the
+file is absent, unreadable, larger than 4096 bytes or invalid, it uses
+[SHGetFolderPathW](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shgetfolderpathw)
+to find Documents and appends `Squalr`, with `./Squalr` as the fallback.
+Listing does not create directories. The Windows document reader skips
+metadata files that are reparse points.
+
+The standalone desktop refresh is synchronous on first display and on
+request. The page-backed list retains up to 32 validated snapshots with
+512-byte paths and 128 KiB of metadata each. The selector holds only the
+paths and name offsets for drawing and compares full paths on refresh.
+It clears the selection when the selected path disappears. Opening a
+project, editing it and showing its item hierarchy remain unported here.
+
 The desktop Output view reads the session ring directly. It keeps a
 height per slot, remeasures new arrivals and recalculates wrapping on
 width and DPI changes. As in the pinned `output_view.rs`, it uses the
@@ -274,8 +291,7 @@ the CLI at startup and on request. The engine writes the response directly
 into the page-backed session. The pane filters indices into the 32-entry
 snapshot and preserves selection by directory across refreshes. Search
 uses ASCII case folding and a separate growable buffer so switching panes
-keeps an unfinished settings edit. Windows and macOS lack the directory
-reader needed by the project store.
+keeps an unfinished settings edit. The Windows and macOS TUI still lack a connection to project storage.
 
 The project name editor uses the pinned ASCII character set. It keeps the
 search prefix and pending name in the project input buffer. The Linux

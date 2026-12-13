@@ -1,0 +1,253 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/memory/unsafe.omg;
+use {omega}/language/core/numeric/numeric_conversion.omg as numbers;
+use {system}/filesystem.omg;
+use {system}/filesystem_host.omg as paths;
+use {squalr_engine_api}/src/commands/project/list/project_list_request.omg;
+use {squalr_engine_api}/src/commands/project/list/project_list_response.omg as listing;
+use {squalr_engine_api}/src/structures/projects/project_info.omg;
+use {squalr_engine_api}/src/structures/settings/project_settings.omg as settings;
+use {squalr_engine_projects}/src/project/serialization/project_info_serialization.omg as metadata;
+use {squalr_engine_projects}/src/project/serialization/project_serialization.omg as project;
+use {squalr_engine_projects}/src/settings/project_settings_config.omg as config;
+use {squalr_engine_session}/src/engine_unprivileged_state.omg as session;
+use {squalr_engine_session}/src/settings/settings_files.omg;
+use {squalr_engine_session}/src/settings/windows_settings_files.omg as documents;
+use src/windows_settings_persistence.omg as store;
+
+// CSIDL_PERSONAL with SHGFP_TYPE_CURRENT follows redirected Documents
+// folders. Listing never creates the folder.
+public boundary trait KnownFolders {
+    machine documents(
+        owner: u64,
+        folder: i32,
+        token: u64,
+        flags: u32,
+        output: @mutable [u16; 4096]
+    ) -> i32
+        requires owner == 0 && folder == 5 && token == 0 && flags == 0
+        reaches |unsafe|::ForeignCodeExecution + |fs|::FilesystemMetadataQuery;
+}
+
+public machine execute_into(
+    _request: @|project_list_request|::ProjectListRequest,
+    files: @|settings_files|::SettingsFiles,
+    state: @mutable |session|::EngineUnprivilegedState,
+    response: @mutable |listing|::ProjectListResponse
+) -> bool
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration + |unsafe|::ForeignCodeExecution
+    blocks?
+    terminates?
+{
+    mutable options: |settings|::ProjectSettings = |settings|::project_settings_default();
+    let configured: bool = blocks? load_config(files, @mutable options);
+    match !configured {
+        true -> default_root(@mutable options),
+        false -> {}
+    };
+    blocks? list_at(|settings|::project_settings_get_projects_root(@options), |session|::borrow_project_info_scratch(state), response)
+}
+
+machine load_config(
+    files: @|settings_files|::SettingsFiles,
+    options: @mutable |settings|::ProjectSettings
+) -> bool
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation
+    blocks?
+{
+    let document: |documents|::Document = blocks? |documents|::open_named(files, "project_settings.json");
+    transition document {
+        |documents|::Document::Open { handle, length } -> {
+            mutable input: [u8; 4096];
+            let read: bool = blocks? read_exact(handle, length, @mutable input[..]);
+            transition read && length <= 4096 {
+                true -> |config|::decode_project_settings_json(@input[0..length], options),
+                false -> false
+            }
+        },
+        |documents|::Document::Unavailable -> false
+    }
+}
+
+machine default_root(
+    options: @mutable |settings|::ProjectSettings
+)
+    reaches |unsafe|::ForeignCodeExecution + |fs|::FilesystemMetadataQuery
+{
+    |settings|::project_settings_set_projects_root(options, |config|::project_settings_config_default_projects_root());
+    mutable wide: [u16; 4096];
+    transition KnownFolders::documents(0, 5, 0, 0, @mutable wide) == 0 {
+        true -> {
+            let units: u64 = length(@wide, 0);
+            transition units > 0 && units < 260 {
+                true -> {
+                    mutable utf8: [u8; 4096];
+                    let count: i32 = |store|::ExecutablePath::utf8(65001, 128, @wide, units as i32, @mutable utf8, 4096, 0, 0);
+                    let used: u64 = |numbers|::narrow_i32_to_u64_saturating(count);
+                    match used > 0 && used <= 505 {
+                        true -> {
+                            options.projects_root_len = |project|::append_path_component(@utf8[0..used], "Squalr", @mutable options.projects_root);
+                        },
+                        false -> {}
+                    };
+                },
+                false -> {}
+            }
+        },
+        false -> {}
+    }
+
+    machine length(
+        wide: @[u16; 4096],
+        index: u64
+    ) -> u64
+        terminates by (index, 260u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < 260 && wide[index] != 0 {
+            true -> length(wide, index + 1),
+            false -> index
+        }
+    }
+}
+
+// Read each directory once and retain the original metadata bytes in
+// the response, exactly as in the Linux list executor.
+public machine list_at(
+    root: @[u8],
+    scratch: @mutable |project_info|::ProjectInfo,
+    response: @mutable |listing|::ProjectListResponse
+) -> bool
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+{
+    response.project_info_count = 0;
+    transition root.length > 0 && |bytes|::no_nul(root) {
+        true -> blocks? open(root, scratch, response),
+        false -> false
+    }
+
+    machine open(
+        root: @[u8],
+        scratch: @mutable |project_info|::ProjectInfo,
+        response: @mutable |listing|::ProjectListResponse
+    ) -> bool
+        requires |bytes|::no_nul(root)
+        blocks?
+        terminates?
+    {
+        let opened: |filesystem|::OpenDirResult = blocks? |filesystem|::Filesystem::open_dir(root as + |paths|::Path);
+        transition opened {
+            |filesystem|::OpenDirResult::Ok { directory } -> {
+                mutable stream: |filesystem|::ReadDir = move directory;
+                let finished: bool = blocks? drain(@mutable stream, root, scratch, response);
+                _ = blocks? |filesystem|::Filesystem::close_dir(move stream);
+                finished
+            },
+            |filesystem|::OpenDirResult::Error { kind } -> kind in |filesystem|::ErrorKind::NotFound
+        }
+    }
+
+    machine drain(
+        stream: @mutable |filesystem|::ReadDir,
+        root: @[u8],
+        scratch: @mutable |project_info|::ProjectInfo,
+        response: @mutable |listing|::ProjectListResponse
+    ) -> bool
+        blocks?
+        terminates?
+    {
+        let next: |filesystem|::DirEntryResult = blocks? |filesystem|::Filesystem::read_dir_next(stream);
+        transition next {
+            |filesystem|::DirEntryResult::End -> true,
+            |filesystem|::DirEntryResult::Error { .. } -> false,
+            |filesystem|::DirEntryResult::Ok { entry } -> {
+                match entry.is_dir && entry.name_len > 0 && entry.name_len <= 765 {
+                    true -> blocks? load_child(root, @entry.name[0..entry.name_len], scratch, response),
+                    false -> {}
+                };
+                transition response.project_info_count < 32 {
+                    true -> blocks? drain(stream, root, scratch, response),
+                    false -> true
+                }
+            }
+        }
+    }
+}
+
+machine load_child(
+    root: @[u8],
+    name: @[u8],
+    scratch: @mutable |project_info|::ProjectInfo,
+    response: @mutable |listing|::ProjectListResponse
+)
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation
+    blocks?
+{
+    // Reserve the slash and project.json. The join helper otherwise
+    // truncates paths beyond the 512-byte project path carrier.
+    let index: u64 = response.project_info_count;
+    transition index < 32 && root.length <= 499 && name.length <= 499 - root.length {
+        true -> {
+            mutable path: [u8; 512];
+            let size: u64 = |project|::append_path_component(root, name, @mutable path);
+            transition size > 0 && size <= 499 {
+                true -> {
+                    let valid: bool = blocks? read_project(@path[0..size], @mutable response.projects_info[index], scratch);
+                    match valid {
+                        true -> {
+                            response.project_info_count = index + 1;
+                        },
+                        false -> {}
+                    };
+                },
+                false -> {}
+            }
+        },
+        false -> {}
+    }
+}
+
+machine read_project(
+    directory: @[u8],
+    entry: @mutable |listing|::ProjectListEntry,
+    scratch: @mutable |project_info|::ProjectInfo
+) -> bool
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation
+    blocks?
+{
+    let length: u64 = |project|::resolve_project_info_file_path(directory, @mutable entry.file_path);
+    entry.file_path_len = length;
+    transition length > 0 && length <= 512 {
+        true -> {
+            let document: |documents|::Document = blocks? |documents|::open_file(@entry.file_path[0..length]);
+            transition document {
+                |documents|::Document::Open { handle, length as size } -> {
+                    let read: bool = blocks? read_exact(handle, size, @mutable entry.json[..]);
+                    entry.json_len = size;
+                    read && |metadata|::project_list_entry_decode_into(entry, scratch)
+                },
+                |documents|::Document::Unavailable -> false
+            }
+        },
+        false -> false
+    }
+}
+
+machine read_exact(
+    handle: u64,
+    length: u64,
+    output: @mutable [u8]
+) -> bool
+    reaches |fs|::FilesystemContentRead
+    blocks?
+{
+    let read: bool = match length > 0 && length <= output.length {
+        true -> blocks? |documents|::read_document(handle, @mutable output[0..length]),
+        false -> false
+    };
+    let closed: bool = blocks? |documents|::close_document(handle);
+    read && closed
+}
