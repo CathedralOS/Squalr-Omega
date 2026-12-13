@@ -209,6 +209,15 @@ and uses virtual terminal output. The shell polls for input and size changes
 every 100 ms. It lays out the workspace panes below a seven-row header and
 clips text to the available width.
 
+On Linux, press F4 to select a process. The list starts with all processes.
+Use Up, Down, Home and End to navigate. Press `/` or Up on the first row to
+search by name. Search ignores ASCII case and surrounding spaces. Enter
+or Down keeps the filter, Ctrl+U clears it, and Escape clears it and
+leaves search. Press `r` to refresh or `w` to toggle windowed processes only.
+Enter or `o` opens the selected process. The first successful open takes you
+to Project Explorer. Later opens stay in the selector. An asterisk marks
+the opened process.
+
 On Linux, press F1 to browse saved projects. Use Up, Down, Home and End to
 select a project and `r` to reload the list. Press `/` to filter by name as
 you type. Enter or Down keeps the filter. Backspace edits it, Ctrl+U clears
@@ -245,8 +254,7 @@ Press `s` to browse symbol claims. Up and Down wrap through claims, Home
 and End jump to either end, and `r` refreshes the list. **In the symbol
 list, `x` or Delete immediately removes the selected claim.** Return to
 the tree with `s`, Left or `h`. Press `p` on a tree item to request symbol
-promotion. Promotion requires an open process, which the standalone TUI
-cannot select yet.
+promotion. Open a process with F4 first.
 
 Press F3 to edit General, Memory and Scan settings. Left and Right or
 `[` and `]` change category. Up, Down, Home and End select a field. Space

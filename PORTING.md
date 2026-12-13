@@ -104,7 +104,20 @@ so equal offsets in different modules stay distinct. The Linux commands
 use the project symbol delete and item promotion executors. Promotion
 leaves overwrite disabled. Symbol deletion refuses keys of 256 bytes or
 more because a full command buffer cannot distinguish a truncated key.
-The standalone TUI still lacks process selection for promotion.
+
+The Linux Process Selector loads synchronously at startup and on request.
+The standalone engine fills a caller-provided slice through the process
+list executor. The pane holds rows and visible indices in page-backed
+storage for the provider's full 16,384 PID snapshot. It flags partial
+lists and retains selection by PID across refreshes. The CLI response
+still holds 256 rows. The Linux provider reads the name between the
+opening and final closing parentheses in `/proc/<pid>/stat`, preserving
+spaces and parentheses within the name.
+
+The first successful process open focuses Project Explorer. Subsequent
+opens refresh the active tree without moving focus. Symbol promotion
+uses the same opened process in the standalone engine. Windows and
+macOS still lack process providers.
 
 The TUI reads all three settings categories at standalone startup. F3 uses
 the CLI's typed list and set executors synchronously. Edits send the full
