@@ -432,8 +432,9 @@ closes the project with no saved rows. No dialog appears during the check.
 
 To exercise Windows project creation and rename, build with
 `omega build --profile desktop_project_edit_check squalr/build.omg`.
-Run the executable from a fresh scratch directory containing only a
-`project_settings.json` with
+Run the executable in a fresh scratch directory with a short absolute
+path so Windows can create the long fixture's project directory.
+The scratch directory should contain only `project_settings.json` with
 `{"projects_root":"./project_edit_check","project_update_interval_ms":200}`.
 The check requires that root, creates two projects there, rejects invalid
 and duplicate names, and renames the second project to `Café Ω`.
@@ -452,7 +453,10 @@ pane, then deletes two sibling folders including selected descendants.
 It reopens the project to verify the remaining folder and its saved order,
 then checks partial deletion when one name disappears during confirmation.
 It checks Cancel before confirming deletion of the renamed project.
-The first project must remain.
+The first project must remain. The check also creates a nested project
+with a 498-byte UTF-8 path. It rejects a longer create and rename, then
+loads the original path with and without a final backslash and checks
+the full 512-byte item directory path.
 
 For a Windows DPI check, build with
 `omega build --profile desktop_dpi_check squalr/build.omg` and run

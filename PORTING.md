@@ -103,8 +103,17 @@ dialog inside the request executor. Here the desktop resolves the
 selected folder and sends the usual directory request. A cancelled
 dialog leaves the list and selection alone. The open tree takes its
 title from the chosen directory, which can be outside the saved list.
-The Windows loader accepts directory paths up to 499 UTF-8 bytes to
-leave room for `/project.json`.
+Windows create, rename and open reserve space for `/project_items`,
+which is one byte longer than `/project.json`. A directory can occupy
+498 UTF-8 bytes plus an optional trailing slash or backslash. Older
+499-byte paths that only fit the metadata file can still be listed,
+renamed to a shorter path or deleted.
+Windows can reject the item directory path even when it can read the
+metadata beside that directory. The Windows executors resolve the
+existing project directory and use its extended path for the metadata
+file, its temporary file and the item root. Project keys retain their
+original spelling. The host still has to accept the project directory
+itself and any nested item paths.
 
 The desktop opens the selected project on double-click or keyboard
 activation. The engine builds the same manifest-ordered path graph for
