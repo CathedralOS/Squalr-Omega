@@ -86,7 +86,8 @@ or a trailing dot. The controls trim surrounding whitespace before
 submission.
 
 Windows opens a project by its directory or by name under the configured
-root. The engine rereads the metadata and stages the entire tree before
+root. Without either argument it tries the root itself, as in the pinned
+open executor. The engine rereads the metadata and stages the entire tree before
 installing the project. Like the pinned loader, it creates a missing
 `project_items` folder, visits directories, accepts JSON extensions
 regardless of ASCII case and fails the load on an unreadable or malformed
@@ -183,11 +184,14 @@ Output parses the complete submitted line with the shared shell parser.
 It uses the session's `Prompt` invocation source, middleware and response
 publisher for Settings, Plugins, Registry and Trackable Tasks. The Windows
 host saves Settings with the rest of the message's edits. Output queues
-a parsed project export for the message loop. It calls the shared engine
-executor directly because the full unprivileged dispatcher still links
-POSIX filesystem operations. The prompt logs the result of the export
-and reports unsupported commands. Session listeners display results for
-the privileged commands.
+project list, create, open, close and export for the message loop. These
+use Project Explorer and the shared engine executors because the full
+unprivileged dispatcher still links POSIX filesystem operations. The
+desktop logs command results, including one name per listed project.
+Creating a project from Output skips the selector's inline rename.
+Opening or closing a project updates the tree and Struct Viewer while
+focus stays in Output. Session listeners display results for privileged
+commands.
 
 The privileged session and the local cache both register plugin data
 types at startup. Each `registry get-metadata` response filters the sorted

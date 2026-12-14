@@ -47,8 +47,8 @@ and upstream.json.
   Connect plugin changes to project persistence and process activation.
   Verify interactive terminal modes and resize events on macOS and
   ARM64 hosts.
-- **GUI.** Finish Output dispatch beyond Settings, Plugins, Registry,
-  Trackable Tasks and project export.
+- **GUI.** Support project save, rename and delete in Output. Finish
+  dispatch for the remaining command groups.
   Add the remaining item edits and live previews to Project Explorer.
   Support folder browsing on Linux and macOS.
   Add Struct Viewer runtime properties, nested values and scan result
