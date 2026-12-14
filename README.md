@@ -292,6 +292,16 @@ project root. Escape cancels the drag. A move never overwrites an existing
 name. If only some items move, the tree refreshes and shows **Move
 incomplete**.
 
+With the project tree focused, press **Ctrl+C** to copy or **Ctrl+X**
+to cut, then **Ctrl+V** to paste. Choose a destination folder, select a
+file to use its parent, or clear the selection to use the project root.
+Selecting a folder includes its contents once, even if a child is also
+selected. You can paste up to 64 selected files or folders at once.
+Cut items and their children appear dimmed until moved. If a move
+partially succeeds, you can retry the remaining items. Copies can be
+pasted repeatedly. This clipboard belongs to the open project and leaves
+the Windows text clipboard alone.
+
 **Struct Viewer** shows the selected item's stored properties. When you
 select several items, it shows the fields they share, in the order and
 with the values of the first selected row in the tree. Drag the divider
@@ -528,6 +538,8 @@ if the order cannot be saved and that a failed file write adds no row.
 It duplicates a folder into itself, checks the empty child and attachment,
 and verifies that two copies of the same file survive a missing source
 in the batch. It checks the saved order after reopening.
+It exercises the item clipboard across a folder rename, repeated paste,
+root moves, a name collision, deletion and switching projects.
 It renames a hidden folder, its parent and a nested JSON file from Output
 and reopens the project to verify the paths in the saved order.
 It also moves items into new nested folders, reorders siblings, checks

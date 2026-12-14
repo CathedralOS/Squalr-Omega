@@ -139,6 +139,22 @@ Items already in the target directory participate in ordering without
 a redundant rename. A drop can move at most 64 paths between directories.
 The planner rejects an oversized request before the first rename.
 
+The Windows tree follows the pinned keyboard clipboard controller.
+Copy and cut capture the outermost selected rows in visible tree order.
+The clipboard holds indices into the current graph. Each refresh remaps
+them by path, retaining renamed branches and dropping missing items.
+Closing the project or switching to another project clears the clipboard.
+The existing 64-source request limit applies after removing descendants.
+An oversized selection fails as a whole.
+
+Keyboard paste uses the selected directory, the selected file's parent,
+or the hidden root. It selects the pasted paths and focuses the first.
+Copying into the source folder uses the same snapshot as Output.
+Cut skips items already in the target and folders containing the target.
+A failed move leaves the remaining sources available to retry.
+The pinned context menu also supports insertion after a file. That menu
+and its ordering behavior are pending.
+
 Desktop F2 follows the pinned single-item rename workflow. It narrows
 the selection to the focused row, highlights the display name and
 accepts Enter or Escape. The port also exposes Save and Cancel in the
