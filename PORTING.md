@@ -401,9 +401,12 @@ In the TUI, the seven-row Info block reads the engine mode, process and
 project state. The Plugins pane calls
 the same typed list and enablement handlers as the CLI. These return
 synchronously. F5 loads the list, and a manual refresh or toggle replaces
-the visible states while preserving the selected ID. The current plugin
-registry reports idle activation and retains enablement in memory. Project
-persistence, event-driven invalidation and plugin activation are pending.
+the visible states while preserving the selected ID. A successful toggle
+saves the open project through the same executor as the CLI. The terminal
+uses shorter status messages for a saved change, a session-only change
+and a failed save so the outcome fits beside the plugin name. A failed
+save leaves the change active in memory. Event-driven invalidation and
+plugin activation are pending.
 
 The terminal follows the pinned ratatui-core 0.1.0 buffer. It clips each
 span at an extended grapheme boundary, drops controls and zero-cell

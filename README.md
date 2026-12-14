@@ -537,8 +537,11 @@ To check persistent folder edits on Windows, build with
 `omega build --profile project_order_check squalr-tui/build.omg`.
 Run that executable in a fresh directory with a `project_settings.json`
 containing `{"projects_root":"./project_order_check","project_update_interval_ms":200}`.
-It creates a test project under that root, moves a collapsed folder with
-a child, reopens the project to verify the saved order and moves it back.
+It creates a test project under that root and toggles a plugin with Space.
+After closing the project it uses Enter to undo the change for the session.
+It reopens the project to verify the saved setting and restores the default.
+It also moves a collapsed folder with a child, reopens the project to
+verify the saved order and moves it back.
 It checks that changing selection requires a fresh delete confirmation,
 removes the test branch and reopens the project to check its sibling.
 It also tests a refused move, a successful retry with a nested folder,
@@ -635,7 +638,10 @@ On macOS edits last for the current session.
 
 Press F5 to list the engine's plugins. Use Up, Down, Home and End to select
 a plugin, Space or Enter to change enablement and `r` to refresh. The list
-follows the selected plugin across refreshes. Changes last for the session.
+follows the selected plugin across refreshes. With a project open, a
+successful toggle saves the plugin settings to that project. The status
+line shows whether the save succeeded. With no project open, the change
+lasts for the session.
 The other panes currently show their titles and focus state.
 
 Run the layout, project list and tree, settings, plugin and navigation checks with
