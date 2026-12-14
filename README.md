@@ -227,6 +227,11 @@ outside the port.
 
 On Windows x86-64, run `omega build squalr/build.omg` and open
 `squalr/build/omega-program.exe`. The default layout has four groups.
+Choose **File → Select Project** to bring Project Explorer into view.
+If a project is already open, it stays open. **File → Export Project
+as Table...** writes the open project to `export/<project name>.json`
+and opens the folder in Explorer. **File → Exit Squalr** closes the app.
+
 Double-click a title bar or a tab at the bottom of a pane to maximize
 it. Double-click again or use the square button to restore the split
 layout. You can switch tabs while maximized. The next launch always

@@ -331,6 +331,13 @@ window or its saved ratio.
 A hidden active tab yields to the first visible sibling. A split divides
 the available space among visible children in proportion to their weights.
 
+The File menu follows the pinned `main_toolbar_view.rs`. Its export
+action requires an open project and requests folder display. It uses
+the same pending request as Output and leaves the draft and command
+history intact. The Rust menu declares Select Project but has no
+matching callback. Here it reveals Project Explorer and focuses the
+selector or the open tree. Exit uses normal desktop shutdown.
+
 The pinned egui 0.33.3 focus handling uses Tab, Shift+Tab, Enter and
 Space. The software desktop uses the same keys. Its focus order follows
 the visible pane titles in screen order. Tab stops inside a pane belong
