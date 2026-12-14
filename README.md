@@ -367,6 +367,14 @@ Explorer selects the new item and displays its full name. The file is
 `Points.json`. Repeating the command creates `Points_1.json` and keeps
 the first file.
 
+Use `project-items duplicate -p project_items/Teams -t project_items/Archive`
+to copy the Teams folder into Archive. Missing target folders are created
+automatically. The copy includes empty folders and attachments. Existing
+names get a numeric suffix, so running the command again creates
+`Archive/Teams_1`. Repeat `-p` to copy several items in one command.
+If a source is missing, Output reports the incomplete batch and keeps
+the successful copies.
+
 Use `project-items rename -p 'project_items/New Folder' -n Team` to rename
 a folder or `project-items rename -p project_items/Score.json -n Points`
 to rename a file. Use the path from the project folder or the full path
@@ -517,6 +525,9 @@ It creates nested folders and two items whose names produce the same
 filename, checks the selected rows and reopens to verify the saved order.
 It reserves the temporary files in turn to check that an item stays visible
 if the order cannot be saved and that a failed file write adds no row.
+It duplicates a folder into itself, checks the empty child and attachment,
+and verifies that two copies of the same file survive a missing source
+in the batch. It checks the saved order after reopening.
 It renames a hidden folder, its parent and a nested JSON file from Output
 and reopens the project to verify the paths in the saved order.
 It also moves items into new nested folders, reorders siblings, checks

@@ -1,0 +1,510 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+use {omega}/language/core/memory/run.omg;
+use {system}/filesystem.omg;
+use {system}/filesystem_host.omg as paths;
+use {system}/virtual_memory.omg as vm;
+use {squalr_engine_scanning}/src/scanners/vector/virtual_memory_byte_buffer.omg as storage;
+use src/command_executors/project/project_path_utils.omg as path_utils;
+use src/command_executors/project_items/duplicate/project_item_duplicate_records.omg as records;
+
+// The records themselves are the queue of directories to enumerate.
+// A directory stream stays open while growing storage for its children.
+// Only start writing after capturing every file, including attachments.
+data Cursor {
+    used: u64;
+    scan: u64;
+    destination_length: u64;
+    prefix: [u8; 512];
+    prefix_length: u64;
+}
+
+public machine duplicate_project_item_from_snapshot(
+    source: @[u8],
+    destination: @[u8]
+) -> bool
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    reaches |vm|::OsPageMemory
+    blocks?
+    terminates?
+    crashes? Trap
+    crashes? Abort
+{
+    mutable cursor: Cursor = Cursor { destination_length: destination.length, .. };
+    transition |storage|::vm_byte_buffer_allocate(4096) {
+        |storage|::VmByteBufferResult::Ok { buffer } -> {
+            transition blocks? capture(source, "", @mutable cursor, move buffer) {
+                |storage|::VmByteBufferResult::Ok { buffer as first } -> blocks? collect(source, destination, @mutable cursor, move first),
+                |storage|::VmByteBufferResult::Failed { .. } -> false
+            }
+        },
+        |storage|::VmByteBufferResult::Failed { .. } -> false
+    }
+
+    machine collect(
+        source: @[u8],
+        destination: @[u8],
+        cursor: @mutable Cursor,
+        buffer: |storage|::VirtualMemoryByteBuffer
+    ) -> bool
+        blocks?
+        terminates?
+        crashes? Trap
+        crashes? Abort
+    {
+        transition next_directory(|run|::Run::as_slice(@buffer.storage), cursor) {
+            Next::Complete -> {
+                let written: bool = blocks? write_snapshot(destination, |run|::Run::as_slice(@buffer.storage), cursor.used, 0);
+                |storage|::vm_byte_buffer_release(move buffer);
+                written
+            },
+            Next::Directory -> {
+                transition blocks? read_directory(source, cursor, move buffer) {
+                    |storage|::VmByteBufferResult::Ok { buffer as updated } -> blocks? collect(source, destination, cursor, move updated),
+                    |storage|::VmByteBufferResult::Failed { .. } -> false
+                }
+            },
+            Next::Invalid -> {
+                |storage|::vm_byte_buffer_release(move buffer);
+                false
+            }
+        }
+    }
+}
+
+data Next [copy] {
+    case Directory;
+    case Complete;
+    case Invalid;
+}
+
+machine next_directory(
+    snapshot: @[u8],
+    cursor: @mutable Cursor
+) -> Next
+    terminates?
+{
+    let offset: u64 = cursor.scan;
+    transition offset == cursor.used {
+        true -> Next::Complete,
+        false -> {
+            transition |records|::entry_at(snapshot, offset) {
+                |records|::Entry::Found { directory, path, contents, end } -> {
+                    cursor.scan = end;
+                    transition {
+                        !directory -> next_directory(snapshot, cursor),
+                        path <= contents && contents <= snapshot.length && contents - path <= 512 -> {
+                            cursor.prefix_length = |path_utils|::copy_path_bytes(@snapshot[path..contents], @mutable cursor.prefix);
+                            Next::Directory
+                        },
+                        _ -> Next::Invalid
+                    }
+                },
+                |records|::Entry::Invalid -> Next::Invalid
+            }
+        }
+    }
+}
+
+machine failed(
+    buffer: |storage|::VirtualMemoryByteBuffer
+) -> |storage|::VmByteBufferResult
+    reaches |vm|::OsPageMemory
+    crashes? Trap
+    crashes? Abort
+{
+    |storage|::vm_byte_buffer_release(move buffer);
+    |storage|::VmByteBufferResult::Failed { code: -1 }
+}
+
+machine read_directory(
+    source: @[u8],
+    cursor: @mutable Cursor,
+    buffer: |storage|::VirtualMemoryByteBuffer
+) -> |storage|::VmByteBufferResult
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    reaches |vm|::OsPageMemory
+    blocks?
+    terminates?
+    crashes? Trap
+    crashes? Abort
+{
+    mutable full: [u8; 512];
+    let prefix_length: u64 = cursor.prefix_length;
+    let size: u64 = match prefix_length <= 512 {
+        true -> |records|::join(source, @cursor.prefix[0..prefix_length], @mutable full),
+        false -> 0
+    };
+    transition size > 0 && size <= 512 {
+        true -> blocks? open(source, @full[0..size], cursor, move buffer),
+        false -> failed(move buffer)
+    }
+
+    machine open(
+        source: @[u8],
+        path: @[u8],
+        cursor: @mutable Cursor,
+        buffer: |storage|::VirtualMemoryByteBuffer
+    ) -> |storage|::VmByteBufferResult
+        blocks?
+        terminates?
+        crashes? Trap
+        crashes? Abort
+    {
+        transition |bytes|::no_nul(path) {
+            true -> blocks? open_checked(source, path, cursor, move buffer),
+            false -> failed(move buffer)
+        }
+    }
+
+    machine open_checked(
+        source: @[u8],
+        path: @[u8],
+        cursor: @mutable Cursor,
+        buffer: |storage|::VirtualMemoryByteBuffer
+    ) -> |storage|::VmByteBufferResult
+        requires |bytes|::no_nul(path)
+        blocks?
+        terminates?
+        crashes? Trap
+        crashes? Abort
+    {
+        transition blocks? |filesystem|::Filesystem::open_dir(path as + |paths|::Path) {
+            |filesystem|::OpenDirResult::Ok { directory } -> {
+                mutable stream: |filesystem|::ReadDir = move directory;
+                let result: |storage|::VmByteBufferResult = blocks? drain(source, cursor, @mutable stream, move buffer);
+                let closed: |filesystem|::UnitResult = blocks? |filesystem|::Filesystem::close_dir(move stream);
+                transition result {
+                    |storage|::VmByteBufferResult::Ok { buffer as updated } -> {
+                        transition closed in |filesystem|::UnitResult::Ok {
+                            true -> |storage|::VmByteBufferResult::Ok { buffer: move updated },
+                            false -> failed(move updated)
+                        }
+                    },
+                    |storage|::VmByteBufferResult::Failed { code } -> |storage|::VmByteBufferResult::Failed { code: code }
+                }
+            },
+            |filesystem|::OpenDirResult::Error { .. } -> failed(move buffer)
+        }
+    }
+
+    machine drain(
+        source: @[u8],
+        cursor: @mutable Cursor,
+        stream: @mutable |filesystem|::ReadDir,
+        buffer: |storage|::VirtualMemoryByteBuffer
+    ) -> |storage|::VmByteBufferResult
+        blocks?
+        terminates?
+        crashes? Trap
+        crashes? Abort
+    {
+        transition blocks? |filesystem|::Filesystem::read_dir_next(stream) {
+            |filesystem|::DirEntryResult::End -> |storage|::VmByteBufferResult::Ok { buffer: move buffer },
+            |filesystem|::DirEntryResult::Error { .. } -> failed(move buffer),
+            |filesystem|::DirEntryResult::Ok { entry } -> {
+                mutable relative: [u8; 512];
+                let prefix_length: u64 = cursor.prefix_length;
+                let length: u64 = match prefix_length <= 512 && entry.name_len > 0 && entry.name_len <= 765 {
+                    true -> |records|::join(@cursor.prefix[0..prefix_length], @entry.name[0..entry.name_len], @mutable relative),
+                    false -> 0
+                };
+                transition length > 0 && length <= 512 {
+                    true -> {
+                        transition blocks? capture(source, @relative[0..length], cursor, move buffer) {
+                            |storage|::VmByteBufferResult::Ok { buffer as updated } -> blocks? drain(source, cursor, stream, move updated),
+                            |storage|::VmByteBufferResult::Failed { code } -> |storage|::VmByteBufferResult::Failed { code: code }
+                        }
+                    },
+                    false -> failed(move buffer)
+                }
+            }
+        }
+    }
+}
+
+machine capture(
+    source: @[u8],
+    relative: @[u8],
+    cursor: @mutable Cursor,
+    buffer: |storage|::VirtualMemoryByteBuffer
+) -> |storage|::VmByteBufferResult
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation
+    reaches |vm|::OsPageMemory
+    blocks?
+    terminates?
+    crashes? Trap
+    crashes? Abort
+{
+    mutable full: [u8; 512];
+    let length: u64 = |records|::join(source, relative, @mutable full);
+    transition length > 0 && length <= 512 {
+        true -> blocks? inspect(@full[0..length], relative, cursor, move buffer),
+        false -> failed(move buffer)
+    }
+
+    machine inspect(
+        path: @[u8],
+        relative: @[u8],
+        cursor: @mutable Cursor,
+        buffer: |storage|::VirtualMemoryByteBuffer
+    ) -> |storage|::VmByteBufferResult
+        blocks?
+        terminates?
+        crashes? Trap
+        crashes? Abort
+    {
+        transition |bytes|::no_nul(path) {
+            true -> blocks? inspect_checked(path, relative, cursor, move buffer),
+            false -> failed(move buffer)
+        }
+    }
+
+    machine inspect_checked(
+        path: @[u8],
+        relative: @[u8],
+        cursor: @mutable Cursor,
+        buffer: |storage|::VirtualMemoryByteBuffer
+    ) -> |storage|::VmByteBufferResult
+        requires |bytes|::no_nul(path)
+        blocks?
+        terminates?
+        crashes? Trap
+        crashes? Abort
+    {
+        transition blocks? |filesystem|::Filesystem::symlink_metadata(path as + |paths|::Path) {
+            |filesystem|::MetadataResult::Ok { meta } -> {
+                transition {
+                    |filesystem|::metadata_is_symlink(@meta) -> failed(move buffer),
+                    |filesystem|::metadata_is_dir(@meta) -> blocks? append(path, relative, cursor, move buffer, true, 0),
+                    |filesystem|::metadata_is_file(@meta) && meta.length >= 0 -> blocks? append(path, relative, cursor, move buffer, false, meta.length as u64),
+                    _ -> failed(move buffer)
+                }
+            },
+            _ -> failed(move buffer)
+        }
+    }
+
+    machine append(
+        path: @[u8],
+        relative: @[u8],
+        cursor: @mutable Cursor,
+        buffer: |storage|::VirtualMemoryByteBuffer,
+        directory: bool,
+        length: u64
+    ) -> |storage|::VmByteBufferResult
+        blocks?
+        terminates?
+        crashes? Trap
+        crashes? Abort
+    {
+        mutable active: |storage|::VirtualMemoryByteBuffer = move buffer;
+        let result: |records|::Reservation = blocks? fill_record(path, relative, cursor, |run|::Run::as_mut_slice(@mutable active.storage), directory, length);
+        transition result {
+            |records|::Reservation::Ready { .. } -> |storage|::VmByteBufferResult::Ok { buffer: move active },
+            |records|::Reservation::Need { size } -> {
+                transition |records|::grow(move active, cursor.used, size) {
+                    |storage|::VmByteBufferResult::Ok { buffer as larger } -> {
+                        mutable expanded: |storage|::VirtualMemoryByteBuffer = move larger;
+                        let retry: |records|::Reservation = blocks? fill_record(
+                            path,
+                            relative,
+                            cursor,
+                            |run|::Run::as_mut_slice(@mutable expanded.storage),
+                            directory,
+                            length
+                        );
+                        transition retry in |records|::Reservation::Ready {
+                            true -> |storage|::VmByteBufferResult::Ok { buffer: move expanded },
+                            false -> failed(move expanded)
+                        }
+                    },
+                    |storage|::VmByteBufferResult::Failed { code } -> |storage|::VmByteBufferResult::Failed { code: code }
+                }
+            },
+            |records|::Reservation::Invalid -> failed(move active)
+        }
+    }
+
+    machine fill_record(
+        path: @[u8],
+        relative: @[u8],
+        cursor: @mutable Cursor,
+        snapshot: @mutable [u8],
+        directory: bool,
+        length: u64
+    ) -> |records|::Reservation
+        blocks?
+        terminates?
+    {
+        let result: |records|::Reservation = |records|::reserve(snapshot, cursor.used, cursor.destination_length, relative, length, directory);
+        transition result {
+            |records|::Reservation::Ready { contents, end } -> {
+                transition directory || (|bytes|::no_nul(path) && (blocks? read_file(path, snapshot, contents, end))) {
+                    true -> {
+                        cursor.used = end;
+                        result
+                    },
+                    false -> |records|::Reservation::Invalid
+                }
+            },
+            _ -> result
+        }
+    }
+
+    machine read_file(
+        path: @[u8],
+        snapshot: @mutable [u8],
+        start: u64,
+        end: u64
+    ) -> bool
+        requires |bytes|::no_nul(path)
+        blocks?
+        terminates?
+    {
+        transition blocks? |filesystem|::Filesystem::open(path as + |paths|::Path) {
+            |filesystem|::OpenResult::Ok { file } -> {
+                let copied: bool = start <= end && end <= snapshot.length && (blocks? read_exact(file, @mutable snapshot[start..end], end - start));
+                let closed: |filesystem|::UnitResult = blocks? |filesystem|::Filesystem::close(file);
+                copied && closed in |filesystem|::UnitResult::Ok
+            },
+            _ -> false
+        }
+    }
+
+    // A short file or an extra byte means the length changed while copying.
+    machine read_exact(
+        file: |filesystem|::File,
+        contents: @mutable [u8],
+        remaining: u64
+    ) -> bool
+        blocks?
+        terminates by remaining
+    {
+        transition {
+            remaining == 0 -> {
+                mutable extra: [u8; 1];
+                transition blocks? |filesystem|::Filesystem::read(file, @mutable extra[..], 1) {
+                    |filesystem|::IoResult::Ok { count } -> count == 0,
+                    _ -> false
+                }
+            },
+            remaining <= contents.length -> {
+                transition blocks? |filesystem|::Filesystem::read(file, @mutable contents[contents.length - remaining..contents.length], remaining) {
+                    |filesystem|::IoResult::Ok { count } -> {
+                        transition count > 0 && count <= remaining {
+                            true -> blocks? read_exact(file, contents, remaining - count),
+                            false -> false
+                        }
+                    },
+                    _ -> false
+                }
+            },
+            _ -> false
+        }
+    }
+}
+
+machine write_snapshot(
+    destination: @[u8],
+    snapshot: @[u8],
+    used: u64,
+    offset: u64
+) -> bool
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation
+    blocks?
+    terminates?
+{
+    transition {
+        offset == used -> true,
+        offset < used && used <= snapshot.length -> {
+            transition |records|::entry_at(snapshot, offset) {
+                |records|::Entry::Found { directory, path, contents, end } -> {
+                    transition offset < end && path <= contents && contents <= end && end <= used && end <= snapshot.length {
+                        true -> {
+                            mutable full: [u8; 512];
+                            let length: u64 = |records|::join(destination, @snapshot[path..contents], @mutable full);
+                            let written: bool = match length > 0 && length <= 512 {
+                                true -> blocks? write_entry(@full[0..length], directory, @snapshot[contents..end]),
+                                false -> false
+                            };
+                            transition written {
+                                true -> blocks? write_snapshot(destination, snapshot, used, end),
+                                false -> false
+                            }
+                        },
+                        false -> false
+                    }
+                },
+                |records|::Entry::Invalid -> false
+            }
+        },
+        _ -> false
+    }
+
+    machine write_entry(
+        path: @[u8],
+        directory: bool,
+        contents: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+    {
+        transition |bytes|::no_nul(path) {
+            true -> blocks? write_checked(path, directory, contents),
+            false -> false
+        }
+    }
+
+    machine write_checked(
+        path: @[u8],
+        directory: bool,
+        contents: @[u8]
+    ) -> bool
+        requires |bytes|::no_nul(path)
+        blocks?
+        terminates?
+    {
+        transition directory {
+            true -> {
+                let created: |filesystem|::UnitResult = blocks? |filesystem|::Filesystem::create_dir(path as + |paths|::Path);
+                created in |filesystem|::UnitResult::Ok
+            },
+            false -> {
+                transition blocks? |filesystem|::Filesystem::create_new(path as + |paths|::Path) {
+                    |filesystem|::OpenResult::Ok { file } -> {
+                        let written: bool = blocks? write_all(file, contents, contents.length);
+                        let closed: |filesystem|::UnitResult = blocks? |filesystem|::Filesystem::close(file);
+                        written && closed in |filesystem|::UnitResult::Ok
+                    },
+                    _ -> false
+                }
+            }
+        }
+    }
+
+    machine write_all(
+        file: |filesystem|::File,
+        contents: @[u8],
+        remaining: u64
+    ) -> bool
+        blocks?
+        terminates by remaining
+    {
+        transition {
+            remaining == 0 -> true,
+            remaining <= contents.length -> {
+                transition blocks? |filesystem|::Filesystem::write(file, @contents[contents.length - remaining..contents.length]) {
+                    |filesystem|::IoResult::Ok { count } -> {
+                        transition count > 0 && count <= remaining {
+                            true -> blocks? write_all(file, contents, remaining - count),
+                            false -> false
+                        }
+                    },
+                    _ -> false
+                }
+            },
+            _ -> false
+        }
+    }
+}

@@ -812,16 +812,23 @@ project, rejects redirected targets and passes a UTF-16 path to the
 Windows Shell. Opening the folder is best effort and cannot turn a
 successful export into a failure.
 
-Project item duplication collects a snapshot before creating the copy.
-Its page buffer grows with the relative paths and file contents. As in
-Rust, a directory can be copied into itself. The collector gets the file
-type and length from Omega's `Filesystem::metadata` on the same open
-descriptor it reads. It still uses Linux directory records and checks
-the 512-byte destination path limit during collection. It refuses
-special files and files whose length changes during the read. A destination
-containing a parent traversal below the project items root falls back
-to that root. Destination entries are created exclusively to avoid
-overwriting a file created after the name check.
+Project item duplication snapshots each source before creating its copy.
+This allows a directory to be copied into itself, as in Rust. Both hosts
+use a growing page buffer for relative paths and file contents. Directory
+records in the buffer also serve as the queue for enumeration. The
+collectors check the 512-byte destination path limit, reject special
+files and detect short reads or extra bytes. Each destination entry is
+created exclusively to preserve files created after the name check.
+
+The Linux CLI reads Linux directory records and gets the file type and
+length from the open descriptor. On Windows, Output uses Omega's directory
+stream and checks the type and size before opening the file. It accepts
+attachments even when they have no Explorer row. Windows restricts
+sources to the open project's item tree and refuses reparse points and
+dot components. A target outside the tree falls back to the item root.
+Linux also falls back to the root for a target containing a parent
+traversal below the root. Windows rejects that target. Both hosts try
+the sources in order and keep completed copies if another source fails.
 
 ## Module root layouts
 
