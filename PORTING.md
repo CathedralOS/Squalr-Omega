@@ -202,16 +202,28 @@ The shared project command parser rejects names longer than 256 bytes
 and paths longer than 512 bytes, including inline options such as
 `--project-name=...`. Truncating either value could select another folder.
 
-The Windows prompt resolves `project-items rename` against the complete
-open hierarchy before calling the same executor as inline rename.
+The Windows prompt resolves item paths against the open project.
 It accepts a stored key or a path relative to the project directory,
 including the `project_items/` prefix. A complete key takes precedence.
 It accepts either separator and an optional leading `./`.
 The pinned Rust helper normalizes additional
 path components. Here `..` and alternate absolute paths to the same item
-do not match a stored key. Missing paths and the hidden root are refused.
+do not match a stored key. The hidden root cannot be moved or deleted.
+Rename uses the complete hierarchy and the same executor as inline rename.
 If a rename moves the item but the project update fails, Output reports
 the partial change and Explorer refreshes from the engine.
+
+Output submits `project-items move`, `reorder` and `delete` in input
+order, independently of the current selection. An explicit delete runs
+on submission. The keyboard and mouse paths still confirm the selected
+items. Windows requires existing sources in the loaded project. A typed
+delete skips already missing items as in Rust. An item that disappears
+during an Explorer confirmation still produces a warning.
+Reordering ignores the hidden root, duplicate paths and missing items.
+The parser checks the 512-byte path limit before copying inline options
+and accepts the full 64-source request capacity. Overflow rejects the
+command before execution. A partial move or deletion refreshes Explorer
+and the Struct Viewer even if persisting the final order failed.
 
 The privileged session and the local cache both register plugin data
 types at startup. Each `registry get-metadata` response filters the sorted
@@ -503,11 +515,11 @@ The pane keeps a pending delete confirmation by path across refreshes
 while the item exists. Confirming it consumes the pending path. Opening
 another project clears it. The pane refuses to remove the synthetic root.
 
-The Windows TUI submits one confirmed item per request. The desktop
+The Windows TUI submits one confirmed item per request. Project Explorer
 submits up to 64. Both check the loaded path under the hidden root,
 canonical parent, name and file or directory type again before deletion.
-Windows refuses reparse points and reports a missing item as a failure
-where the pinned executor skips it. A selected folder covers its selected
+Both refuse reparse points. The confirmation flows report a missing item
+as a failure. Output and the pinned executor skip it. A selected folder covers its selected
 descendants after successful removal. The executor continues after a
 failure and reloads once for the completed deletions. Both views report
 a partial failure if the order cannot be saved after a successful reload.
@@ -527,8 +539,10 @@ a path across navigation and refreshes while the source exists. A file
 destination resolves to its parent. The existing item move executor
 relocates the item on disk, reloads the project and updates the manifest.
 A successful move or a fresh project clears the staged path.
-The Windows executor requires a loaded destination directory. The pinned
-command can create a missing destination. Windows checks loaded descendant
+Windows drag and keyboard moves require a loaded destination directory.
+As in the pinned command, a typed move creates missing directories.
+Windows limits creation to the project item tree and checks each directory
+before continuing. Windows checks loaded descendant
 path lengths and refuses reparse points. A rename never replaces an existing
 item. As in the pinned executor, a batch keeps successful moves even when
 another source fails. The engine reports the completed count and reloads

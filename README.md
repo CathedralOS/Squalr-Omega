@@ -366,6 +366,18 @@ to rename a file. Use the path from the project folder or the full path
 as stored in the open project. Explorer expands the parents and selects
 the renamed item even if the old row was hidden.
 
+Use `project-items move -p project_items/Points.json -t project_items/Team`
+to move an item. The command creates missing target folders under
+`project_items`. To put Team before Inbox, enter
+`project-items reorder -p project_items/Team -p project_items/Inbox`.
+Repeat `-p` for up to 64 paths per command.
+
+**Submitting `project-items delete` in Output immediately removes the
+specified files and folders, including their contents.** Supply each
+path with `-p`. The command never falls back to the selected row. A batch
+can succeed for some paths and fail for others. Check Explorer and the
+Output log before retrying.
+
 With a project open, enter `project export` to write the project and its
 items to `export/<project name>.json` inside the project folder. On the
 Windows desktop, `project export --open-export-folder` also asks Explorer
@@ -496,6 +508,9 @@ fails. It tests deletion by name and path, including rejection of the
 open project and the projects folder itself.
 It renames a hidden folder, its parent and a nested JSON file from Output
 and reopens the project to verify the paths in the saved order.
+It also moves items into new nested folders, reorders siblings, checks
+partial changes and deletes files and folders through Output. It checks
+the path and batch size limits without executing oversized commands.
 It verifies that a failed open preserves the open project and
 that a submitted command runs only once. It saves plugin enablement
 and order through Output and the Plugins pane, resets the registry,
