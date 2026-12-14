@@ -134,9 +134,16 @@ The latter picks the first available numbered name among the siblings.
 The desktop selects each new item by path, expands its ancestors and
 preserves the other expanded branches.
 
-The desktop supports Ctrl and Shift selection. Dragging a selected row
-uses visible tree order. The pinned seven-pixel bands choose insertion
-before or after a sibling. The middle of a folder targets its contents.
+Project Explorer tracks the focused item and range anchor by graph node.
+Clicking a folder arrow rebuilds the visible rows without selecting the
+folder. Reopening a branch restores its selection until another selection
+is made. Shift+Up and Shift+Down replace the current selection with the
+visible range from the anchor, even when Ctrl is held. Ctrl+Shift-click
+adds a range instead. Repeated arrow presses follow the focused row.
+
+Dragging a selected row uses visible tree order. The pinned seven-pixel
+bands choose insertion before or after a sibling. The middle of a folder
+targets its contents.
 Space below the rows targets the root after its last unselected child.
 The desktop stages the new sibling order before dispatch, moves items
 from other parents, then commits that order only if all moves succeeded.
@@ -175,8 +182,8 @@ Copy uses the paths returned by the duplicate executor so the saved order
 includes any collision suffixes. The Windows port also opens the menu
 with the Menu key or Shift+F10. Runtime and symbol actions are pending.
 
-Desktop F2 follows the pinned single-item rename workflow. It narrows
-the selection to the focused row, highlights the display name and
+F2 and double-clicking the item name follow the pinned single-item rename
+workflow. The editor selects just that row, highlights the display name and
 accepts Enter or Escape. The port also exposes Save and Cancel in the
 pane header. Rejected names stay editable. Successful renames remap
 expanded paths before the refresh so nested branches stay open.
