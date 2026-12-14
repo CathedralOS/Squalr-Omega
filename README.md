@@ -345,7 +345,8 @@ For example, `project create -n 'Inbox Ω'` creates a project without
 opening it. Use `project open -n 'Inbox Ω'` to open it and `project close`
 to return to the list. Both create and open accept `-p` for a directory
 path. Use `project open -b` to choose a directory in the folder picker.
-Cancelling the dialog keeps the current project open.
+Cancelling the dialog keeps the current project open. Use `project save`
+to write pending changes, including plugin settings changed with commands.
 
 With a project open, enter `project export` to write the project and its
 items to `export/<project name>.json` inside the project folder. On the
@@ -372,7 +373,9 @@ Select **Plugins** in the toolbar or its tab in the lower group. Scroll
 with the mouse wheel, drag the scrollbar or click its track. Click a row
 to inspect the plugin and its checkbox to toggle enablement. Use the
 priority buttons or right-click a row to move it one position.
-**Refresh** reads the list from the engine.
+**Refresh** reads the list from the engine. When a project is open,
+changing enablement or priority in this pane saves the project.
+Without an open project the changes last for the session.
 
 Select **Settings** in the upper middle group. **Memory** opens first.
 Click rows to toggle protection and memory type filters or choose between
@@ -470,7 +473,10 @@ It checks Cancel before confirming deletion of the renamed project.
 The first project must remain. The check exercises Output creation,
 listing, opening by name and path, folder selection, cancellation and
 closing. It verifies that a failed load preserves the open project and
-that a submitted command runs only once. It also creates a nested project
+that a submitted command runs only once. It saves plugin enablement
+and order through Output and the Plugins pane, resets the registry,
+then reopens the project to verify the stored settings. It checks that
+restoring defaults removes the overrides. It also creates a nested project
 with a 498-byte UTF-8 path. It rejects a longer create and rename, then
 loads the original path with and without a final backslash and checks
 the full 512-byte item directory path.
@@ -503,8 +509,7 @@ The desktop currently implements the project selector and tree, Output, Plugins 
 Settings. Other panes show their unported status.
 General, Memory and Scan settings are saved beside the executable.
 Keyboard edits to settings save after each change. Slider drags save on
-mouse release. Plugin changes last for the current run. Plugin activation
-and saving plugin choices to a project remain open.
+mouse release. Plugin activation remains open.
 
 ### Terminal navigation
 

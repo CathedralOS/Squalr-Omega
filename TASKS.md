@@ -47,15 +47,15 @@ and upstream.json.
   Connect plugin changes to project persistence and process activation.
   Verify interactive terminal modes and resize events on macOS and
   ARM64 hosts.
-- **GUI.** Support project save, rename and delete in Output. Finish
+- **GUI.** Support project rename and delete in Output. Finish
   dispatch for the remaining command groups.
   Add the remaining item edits and live previews to Project Explorer.
   Support folder browsing on Linux and macOS.
   Add Struct Viewer runtime properties, nested values and scan result
   selection. Implement the remaining panes
   beyond Project Explorer, Struct Viewer, Output, Plugins and Settings.
-  Connect plugin changes to project persistence, process activation and
-  engine events. Support keyboard navigation in the remaining panes,
+  Connect plugin changes to process activation and engine events.
+  Support keyboard navigation in the remaining panes,
   IME composition and Linux, macOS and Windows ARM64 presentation.
   Verify moving a live window between monitors with different DPIs.
 - **UPSTREAM-OMEGA-COMPILER-BLOCKERS.** Track and clear remaining upstream
