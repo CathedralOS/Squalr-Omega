@@ -259,7 +259,14 @@ incomplete**.
 select several items, it shows the fields they share, in the order and
 with the values of the first selected row in the tree. Drag the divider
 to resize the name and value columns. Use the wheel or scroll bar to
-browse longer lists. The desktop viewer is read-only.
+browse longer lists.
+
+For a single project item, double-click a property or select it and press
+F2 or Enter. Type a replacement string, decimal integer, floating-point
+number or Boolean (`true` or `false`). Press Enter to save or Escape to
+cancel. Editing Name also renames the file or folder. Invalid input
+stays in the editor for correction. Multi-selection, nested properties
+and numeric arrays are read-only.
 
 Press Delete in the tree to review up to 64 selected names. Use the wheel,
 Up, Down, Home or End to see the full list. **Enter confirms permanent
@@ -332,7 +339,7 @@ Enter and Space activate the focused control. Esc dismisses a menu.
 | --- | --- |
 | Windows menu | Use the arrows to choose a window, then Enter to toggle visibility. |
 | Pane title | Left and Right switch tabs. Home and End jump to the first and last visible tabs. Enter maximizes or restores. Delete hides the current tab. |
-| Struct Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. |
+| Struct Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. F2 or Enter edits a single value. Enter saves and Escape cancels. |
 | Project Explorer | Up and Down select a project. Home and End jump to either end. Page Up and Page Down move by a pane. F5 refreshes the list. Enter opens the selection. F2 starts a rename, Enter saves and Escape cancels. In the tree, Shift+Tab moves focus to Close. |
 | Output log | Up and Down scroll by a line. Page Up and Page Down scroll by a pane. Home and End go to the oldest and newest messages. |
 | Output command line | Enter submits. Up and Down recall up to 128 commands. Left, Right, Home and End move the caret. Hold Shift to select or use Ctrl+A to select all. Backspace and Delete remove text. Ctrl+X, Ctrl+C and Ctrl+V cut, copy and paste. Menu or Shift+F10 opens the input menu. |

@@ -53,8 +53,11 @@ intersection of field names for multiple selected rows in tree order.
 It omits hidden target and address bookkeeping fields according to
 `ProjectItemDetailsProjection`. The viewer shares the TUI scalar display
 code. It preserves non-ASCII field names and capitalizes ASCII initials.
-Rust also uppercases Unicode initials. The desktop does not yet synthesize
-runtime fields, expand nested values or submit property edits.
+Rust also uppercases Unicode initials. Single-item edits use the TUI
+parser and Windows field writer. Names use the same rename command as
+Project Explorer. The editor checks the path and selection again on
+submit and retains rejected drafts. The desktop does not yet synthesize
+runtime fields, expand nested values or edit multiple items at once.
 
 The Windows desktop and TUI share the engine's create and rename
 executors. The desktop reserves a unique `New Project` directory and
