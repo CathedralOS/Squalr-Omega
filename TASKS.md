@@ -53,8 +53,8 @@ and upstream.json.
   and Trackable Tasks.
   Add the remaining item edits and live previews to Project Explorer.
   Support folder browsing on Linux and macOS.
-  Add Struct Viewer runtime properties, nested values, Unicode label
-  casing and scan result selection. Implement the remaining panes
+  Add Struct Viewer runtime properties, nested values and scan result
+  selection. Implement the remaining panes
   beyond Project Explorer, Struct Viewer, Output, Plugins and Settings.
   Connect plugin changes to project persistence, process activation and
   engine events. Support keyboard navigation in the remaining panes,
