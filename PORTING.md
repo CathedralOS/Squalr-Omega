@@ -52,8 +52,9 @@ item's fields. It checks the slot against the stored path and uses the
 intersection of field names for multiple selected rows in tree order.
 It omits hidden target and address bookkeeping fields according to
 `ProjectItemDetailsProjection`. The viewer shares the TUI scalar display
-code. It preserves non-ASCII field names and capitalizes ASCII initials.
-Rust also uppercases Unicode initials. The desktop does not yet
+code. Each word starts with the full Unicode uppercase mapping from
+the pinned Rust toolchain. The remaining bytes keep their original
+case. Only the displayed label changes. The desktop does not yet
 synthesize runtime fields or expand nested values.
 
 Like the pinned details callback, the editor parses one value from the

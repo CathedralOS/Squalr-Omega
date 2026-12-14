@@ -45,6 +45,27 @@ classes add one and two hex digits respectively. The two Rust character
 properties store alternating start and exclusive end points. The generator
 checks the number of ranges and total membership of each property.
 
+## Generate uppercase mappings
+
+The Struct Viewer capitalizes the first scalar of each field-name word
+using the same Rust core file and checksum listed above.
+
+```sh
+omega run --psi-work-budget 2000000000 --profile uppercase \
+  --run-directories-readonly "$RUST_UNICODE::/rust" \
+  tools/terminal-unicode/build.omg > uppercase_tables.omg
+```
+
+After a successful run, place the output in
+`squalr-engine-api/src/utils/unicode_case_tables.omg`. Run
+`omega source format` and its check on the generated source.
+
+The first table holds 1,554 sorted pairs of six-digit hex numbers.
+Each key is a non-ASCII scalar. Each value is an uppercase scalar or
+a Rust expansion index with the 0x400000 bit set. The second table
+contains all 102 expansions, each padded with zeroes to three scalars.
+ASCII letters use the direct mapping in `unicode_properties.omg`.
+
 ## Check the word splitter
 
 The verifier reads all 1826 cases in the crate's `TEST_WORD` array and
