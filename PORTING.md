@@ -621,7 +621,10 @@ Linux directory record parser with project listing. The loader uses
 extension must resolve to a regular file, including through a symlink.
 Other attachments are ignored. The 512-byte path and 256-item limits
 (including the root) still apply.
-Rust uses a recursive walk and a growable map.
+Creation and loading require the complete `project_items` path to fit.
+The project directory can use 498 bytes plus an optional trailing slash.
+An overlong creation request fails before any directory is created.
+Rust uses a recursive walk and a growable map without these bounds.
 
 Project saves write `project.json` first, then each existing regular item
 file. Ordinary saves skip clean entries. Forced saves rewrite them but
