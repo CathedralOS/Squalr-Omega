@@ -160,11 +160,20 @@ An oversized selection fails as a whole.
 Keyboard paste uses the selected directory, the selected file's parent,
 or the hidden root. It selects the pasted paths and focuses the first.
 Copying into the source folder uses the same snapshot as Output.
-Cut skips items already in the target and folders containing the target.
+Pasting a cut into a directory skips items already there and folders
+containing the target.
 A failed move leaves the remaining sources available to retry.
 The empty-space menu offers Paste only when at least one item can be
-copied or moved to the root. The pinned row context menu and its
-insertion after a file are pending.
+copied or moved to the root.
+
+The row menu preserves the selection. Cut, Copy and Delete take the
+selected rows in tree order if the clicked row belongs to the selection.
+Otherwise they take only that row. A file target inserts the pasted roots
+immediately after it. A cut skips the target itself, moves only items
+from other parents and orders the resulting siblings in one request.
+Copy uses the paths returned by the duplicate executor so the saved order
+includes any collision suffixes. The Windows port also opens the menu
+with the Menu key or Shift+F10. Runtime and symbol actions are pending.
 
 Desktop F2 follows the pinned single-item rename workflow. It narrows
 the selection to the focused row, highlights the display name and
