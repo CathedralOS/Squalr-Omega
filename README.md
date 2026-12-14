@@ -439,8 +439,9 @@ a child, reopens the project to verify the saved order and moves it back.
 It checks that changing selection requires a fresh delete confirmation,
 removes the test branch and reopens the project to check its sibling.
 It also tests a refused move, a successful retry with a nested folder,
-and a batch containing a name collision. The project remains there for
-inspection.
+and a batch containing a name collision. It renames a folder with a child
+and a file, saves a signed big-endian integer through Struct Viewer and
+checks the values after reopening. The project remains there for inspection.
 
 On Linux, press F4 to select a process. The list starts with all processes.
 Use Up, Down, Home and End to navigate. Press `/` or Up on the first row to
@@ -498,7 +499,7 @@ clear the staged item. A refused move leaves it staged for another try.
 If Windows moved the item but could not save the new order, reopen the
 project to check its contents.
 
-The following item and symbol editing commands are available on Linux.
+Activation and symbol editing are available on Linux.
 
 Space toggles activation for the selection and its descendants. The
 checkboxes show activation even when a freeze fails. Check the status
@@ -508,13 +509,15 @@ line for failed targets.
 claim.** Press `p` on a tree item to request symbol promotion. Open a
 process with F4 first.
 
-In the Linux Struct Viewer, type a replacement Unicode string or
+In Struct Viewer on Windows or Linux, type a replacement Unicode string or
 decimal integer and press Enter to save it. Backspace removes one Unicode
 scalar. Ctrl+U or Escape clears the draft. Changing fields or items
 also discards the draft.
 Press `r` with an empty draft to refresh. Ctrl+V quotes the next
 character so you can type a leading `r` or either bracket. A name edit
-also renames the file or folder.
+also renames the file or folder. If a name is taken, Squalr tries a
+numeric suffix such as `_1`. The filename uses letters, numbers and
+underscores. The display name keeps the entered text.
 
 Press F3 to edit General, Memory and Scan settings. Left and Right or
 `[` and `]` change category. Up, Down, Home and End select a field. Space

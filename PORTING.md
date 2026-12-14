@@ -366,8 +366,9 @@ uses ASCII case folding and a separate growable buffer so switching panes
 keeps an unfinished settings edit. Listing and project changes have
 separate host bindings. Windows supports navigating, filtering, refreshing,
 creating, renaming, deleting, opening and closing projects. The Windows
-tree, symbol list and Struct Viewer allow inspection only. macOS still
-lacks project storage.
+tree supports folder creation, movement, ordering and deletion. Struct
+Viewer edits names and typed fields. The Windows symbol list remains
+read-only. macOS still lacks project storage.
 
 In the pinned TUI, the search field can take the only remaining entry
 row. The port omits the blank separator in panes with six or fewer
@@ -452,7 +453,7 @@ use the project symbol delete and item promotion executors. Promotion
 leaves overwrite disabled. Before deleting a symbol the TUI checks that
 the selected row still has the same locator.
 
-Struct Viewer borrows one selected item's property list on Linux. It
+Struct Viewer borrows one selected item's property list on Linux and Windows. It
 checks the tree path and project slot before reading or changing a field.
 It uses a selection-relative viewport and compresses the pinned summary
 to leave space for fields in small terminals. The editor supports UTF-8
@@ -461,10 +462,25 @@ types. Backspace removes one scalar like Rust's `String::pop`. The
 pending line scrolls by grapheme. An edit that exceeds the byte limit
 leaves the whole previous value intact. Decimal input uses the engine
 numeric parser. The display can also show binary or hex.
-Read-only, nested and unsupported fields reject input. Edits go through
-the typed details command, except for directory names, which use the
-rename command. The viewer follows the returned path and refuses to
-rename the synthetic root.
+Read-only, nested and unsupported fields reject input. Linux submits the
+typed details command except for directory names. Windows uses the
+typed value for individual fields and the rename command for both files
+and folders. The viewer follows the returned path and refuses to rename
+the synthetic root.
+
+Windows checks the selected file, parent chain, property type and
+read-only flag before publishing a field edit. It replaces the selected
+JSON value in the original document and validates the result with the
+project decoder. It preserves unrelated fields and plugin metadata.
+A rename reserves no placeholder. It moves the original without replacement
+and publishes an edited file through an exclusive `item.tmp` under the
+project directory. If publishing fails, it tries to return the original
+to its old path. A failed Windows file move leaves the old display name
+intact. The pinned details command keeps the name edit after a failed
+move. A successful rename reloads
+the tree and updates all descendant paths in the manifest. The response
+retains the new path even if saving the order fails so both views can
+report the failure and follow the completed move.
 
 Two input differences protect in-progress text. Changing item or field
 clears a draft so it cannot be submitted against a different value.
