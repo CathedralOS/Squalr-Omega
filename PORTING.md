@@ -615,9 +615,16 @@ session workspace. The directory walk borrows it and closes outstanding
 directories on failure. Only the live item prefix is copied into the open
 project. The depth-first walk resumes each parent's directory batch after
 visiting a child, holding one descriptor per active level. It shares the
-Linux directory record parser with project listing and deletion. The
+Linux directory record parser with project listing. The
 512-byte path and 256-item limits (including the root) still apply.
 Rust uses a recursive walk and a growable map.
+
+The Linux project and project item delete commands pass directories to
+Omega's `Filesystem::remove_dir_all`. The walk is independent of the loaded
+item count and the old 32-level stack. The current POSIX implementation
+allows up to 4,096 open levels, subject to the host's file descriptor
+limit. It unlinks descendant symlinks and refuses a symlink as the root
+of the walk. Rust can remove a root symlink without descending into it.
 
 The project manifest can store one relative path for each of the 256
 project item slots. Requests still carry up to 64 paths at a time.

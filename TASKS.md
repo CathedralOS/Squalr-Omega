@@ -20,8 +20,7 @@ and upstream.json.
 - **PROJECT-STORAGE.** Move the remaining large project and command
   temporaries off the native stack. Lift the project list, path, metadata
   file, request path count and project item limits. Support opening the export
-  folder on request and verify export paths on non-Linux hosts. Remove the
-  32-level deletion limit and switch to the portable filesystem walker.
+  folder on request and verify export paths on non-Linux hosts.
   Replace the Linux file metadata layout used for project item snapshots.
   Lift address item link and serialized property limits. Support indirect
   item targets and the remaining type-specific details edits.
@@ -67,9 +66,6 @@ and upstream.json.
     `squalr-engine-api/build.omg` check needs a general binder or region
     proof for `SymbolicStructResolverLocalCallbacks` in
     `symbolic_struct_resolver.omg`.
-  - Investigate the Stage 06 `memory access has no complete live backing`
-    diagnostic in `upsert_in_existing_module` when routing project and item
-    deletion through `Filesystem::remove_dir_all` with blocking calls.
   - Recheck Linux filesystem calling policy during package review.
   - Resolve the native synchronization refusal for callback applications
     (machine 0, tag 152) when building `squalr-tests` for `linux_x86_64`.
