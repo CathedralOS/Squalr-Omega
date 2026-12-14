@@ -623,6 +623,18 @@ Other attachments are ignored. The 512-byte path and 256-item limits
 (including the root) still apply.
 Rust uses a recursive walk and a growable map.
 
+Project saves write `project.json` first, then each existing regular item
+file. Ordinary saves skip clean entries. Forced saves rewrite them but
+still skip missing items. A direct save of a missing item creates a
+directory, even for a name ending in `.json`. Both writers use
+`Filesystem::write_all` and preserve existing file permissions on Linux.
+A failed item write leaves the dirty flag unchanged and later items
+still get a chance to save. Rust also logs the individual error.
+The port checks the stored item path against the project's item root
+and refuses to write a truncated metadata path. The current path limit
+is 512 bytes. Metadata and item JSON buffers hold 131072 and 65536 bytes
+respectively.
+
 The Linux project and project item delete commands pass directories to
 Omega's `Filesystem::remove_dir_all`. The walk is independent of the loaded
 item count and the old 32-level stack. The current POSIX implementation
