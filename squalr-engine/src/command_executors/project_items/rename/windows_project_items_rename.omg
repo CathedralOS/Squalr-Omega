@@ -1,0 +1,266 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+use {system}/filesystem.omg;
+use {system}/filesystem_host.omg;
+use {squalr_engine_api}/src/commands/command_line/args_utils.omg as args;
+use {squalr_engine_api}/src/commands/project_items/rename/project_items_rename_request.omg as requests;
+use {squalr_engine_api}/src/commands/project_items/rename/project_items_rename_response.omg as responses;
+use {squalr_engine_api}/src/structures/data_types/data_type_ref.omg as types;
+use {squalr_engine_api}/src/structures/data_values/data_value.omg as values;
+use {squalr_engine_api}/src/structures/projects/project.omg;
+use {squalr_engine_api}/src/structures/projects/project_items/project_item_ref.omg as reference;
+use {squalr_engine_api}/src/utils/whitespace.omg;
+use {squalr_engine_projects}/src/project/serialization/project_serialization.omg as serialization;
+use {squalr_engine_session}/src/engine_unprivileged_state.omg as session;
+use {squalr_engine_session}/src/projects/project_manager.omg as manager;
+use src/command_executors/project/open/windows_project_open.omg as loader;
+use src/command_executors/project/windows_project_folder.omg as folder;
+use src/command_executors/project_items/project_item_path_utils.omg as paths;
+use src/command_executors/project_items/project_item_sort_order.omg as sort;
+use src/command_executors/project_items/windows_project_item_mutation.omg as mutation;
+use src/command_executors/project_items/windows_project_item_order.omg as order;
+use src/command_executors/project_items/windows_project_item_value.omg as fields;
+use src/services/projects/project_item_file_mutation.omg as items;
+
+data Availability [copy] {
+    case Free;
+    case Taken;
+    case Unavailable;
+}
+
+public machine execute(
+    state: @mutable |session|::EngineUnprivilegedState,
+    request: @|requests|::ProjectItemsRenameRequest
+) -> |responses|::ProjectItemsRenameResponse
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+{
+    let raw: @[u8] = |requests|::project_items_rename_request_get_project_item_name(request);
+    let start: u64 = |whitespace|::trim_start(raw);
+    let end: u64 = |whitespace|::trim_end(raw, start);
+    let relative: @[u8] = |requests|::project_items_rename_request_get_project_item_path(request);
+    mutable buffer: [u8; 512];
+    let length: u64 = |paths|::copy_opened_project_directory(@state.project_manager.opened_project, @mutable buffer);
+    transition state.project_manager.has_opened_project && length > 0 && length <= 499 && relative.length < 512 - length && start < end && end <= raw.length {
+        true -> blocks? resolve(state, @buffer[0..length], relative, @raw[start..end]),
+        false -> |responses|::project_items_rename_response_default()
+    }
+}
+
+machine resolve(
+    state: @mutable |session|::EngineUnprivilegedState,
+    directory: @[u8],
+    relative: @[u8],
+    name: @[u8]
+) -> |responses|::ProjectItemsRenameResponse
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+{
+    mutable source: |mutation|::Source;
+    let valid: bool = blocks? |mutation|::resolve_source(@state.project_manager.opened_project, directory, relative, @mutable source);
+    let size: u64 = source.length;
+    mutable buffer: [u8; 512];
+    let length: u64 = |serialization|::append_path_component(directory, relative, @mutable buffer);
+    transition valid && size > 0 && size < 4096 && length > 0 && length <= 512 && blocks? |loader|::load(@mutable state.project_load, directory) {
+        true -> {
+            let original: @[u8] = @buffer[0..length];
+            mutable path: [u8; 512];
+            let count: u64 = blocks? destination(@state.project_load.project, original, name, source.directory, @mutable path);
+            transition count > 0 && count <= 512 {
+                true -> {
+                    let target: @[u8] = @path[0..count];
+                    let changed: bool = !|args|::arg_bytes_equal(original, target);
+                    transition {
+                        source.directory && !|items|::descendant_paths_fit(@mutable state.project_load.project, original, target) ->
+                            |responses|::project_items_rename_response_default(),
+                        _ -> blocks? commit(state, directory, original, @source.absolute[0..size], target, name, source.directory, changed)
+                    }
+                },
+                false -> |responses|::project_items_rename_response_default()
+            }
+        },
+        false -> |responses|::project_items_rename_response_default()
+    }
+}
+
+machine destination(
+    opened: @|project|::Project,
+    original: @[u8],
+    name: @[u8],
+    directory: bool,
+    out: @mutable [u8; 512]
+) -> u64
+    reaches |fs|::FilesystemMetadataQuery
+    blocks?
+    terminates?
+{
+    let start: u64 = |paths|::path_basename_start(original);
+    transition start > 1 && start < original.length {
+        true -> {
+            let parent: @[u8] = @original[0..start - 1];
+            transition directory {
+                true -> {
+                    let leaf: @[u8] = |items|::directory_name(name, name.length);
+                    transition |folder|::valid_name(leaf) {
+                        true -> blocks? probe(opened, original, parent, leaf, "", out, 0),
+                        false -> 0
+                    }
+                },
+                false -> {
+                    mutable stem: [u8; 256];
+                    let length: u64 = |paths|::sanitize_file_name_component(name, @mutable stem);
+                    transition length > 0 && length <= 256 {
+                        true -> blocks? probe(opened, original, parent, @stem[0..length], ".json", out, 0),
+                        false -> 0
+                    }
+                }
+            }
+        },
+        false -> 0
+    }
+
+    machine probe(
+        opened: @|project|::Project,
+        original: @[u8],
+        parent: @[u8],
+        stem: @[u8],
+        extension: @[u8],
+        out: @mutable [u8; 512],
+        sequence: u64
+    ) -> u64
+        blocks?
+        terminates?
+    {
+        let length: u64 = |paths|::format_candidate(parent, stem, extension, out, sequence);
+        transition length > 0 && length <= 512 && length > parent.length && length - parent.length <= 257 {
+            true -> {
+                let candidate: @[u8] = @out[0..length];
+                transition {
+                    |args|::arg_bytes_equal(original, candidate) -> length,
+                    _ -> {
+                        let status: Availability = blocks? availability(opened, candidate);
+                        transition {
+                            status in Availability::Free -> length,
+                            status in Availability::Taken && sequence < 18446744073709551615 ->
+                                blocks? probe(opened, original, parent, stem, extension, out, sequence + 1),
+                            _ -> 0
+                        }
+                    }
+                }
+            },
+            false -> 0
+        }
+    }
+
+    machine availability(
+        opened: @|project|::Project,
+        path: @[u8]
+    ) -> Availability
+        blocks?
+    {
+        let key: |reference|::ProjectItemRef = |reference|::project_item_ref_new(path);
+        transition |project|::project_lookup_project_item_index(opened, @key) in |project|::ProjectItemLookup::Found {
+            true -> Availability::Taken,
+            false -> {
+                transition |bytes|::no_nul(path) {
+                    true -> blocks? inspect(path),
+                    false -> Availability::Unavailable
+                }
+            }
+        }
+    }
+
+    machine inspect(
+        path: @[u8]
+    ) -> Availability
+        requires |bytes|::no_nul(path)
+        blocks?
+    {
+        let result: |filesystem|::MetadataResult = blocks? |filesystem|::Filesystem::symlink_metadata(path as + |filesystem_host|::Path);
+        transition result {
+            |filesystem|::MetadataResult::Ok { meta as _ } -> Availability::Taken,
+            |filesystem|::MetadataResult::Error { kind } -> {
+                transition kind in |filesystem|::ErrorKind::NotFound {
+                    true -> Availability::Free,
+                    false -> Availability::Unavailable
+                }
+            }
+        }
+    }
+}
+
+machine commit(
+    state: @mutable |session|::EngineUnprivilegedState,
+    directory: @[u8],
+    original: @[u8],
+    absolute: @[u8],
+    target: @[u8],
+    name: @[u8],
+    is_folder: bool,
+    changed: bool
+) -> |responses|::ProjectItemsRenameResponse
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+{
+    mutable output: [u8; 65536];
+    let size: u64 = match is_folder {
+        true -> 0,
+        false -> {
+            let kind: |types|::DataTypeRef = |types|::data_type_ref_new("string_utf8");
+            let value: |values|::DataValue = |values|::data_value_new(@kind, name);
+            blocks? |fields|::prepare(absolute, "name", @value, @mutable state.project_load.pending_item, @mutable output[..])
+        }
+    };
+    transition {
+        !is_folder && (size == 0 || size > 65536) -> |responses|::project_items_rename_response_default(),
+        changed && !(blocks? |mutation|::move_without_replace(absolute, target)) -> |responses|::project_items_rename_response_default(),
+        _ -> {
+            let written: bool = match !is_folder && size > 0 && size <= 65536 {
+                true -> blocks? |fields|::publish(directory, target, @output[0..size]),
+                false -> is_folder
+            };
+            // The original item is still intact if publishing the new name
+            // failed. Roll it back without overwriting an intervening file.
+            transition {
+                !written && (!changed || blocks? |mutation|::move_without_replace(target, original)) -> |responses|::project_items_rename_response_default(),
+                _ -> blocks? finish(state, directory, original, target, written, changed)
+            }
+        }
+    }
+}
+
+machine finish(
+    state: @mutable |session|::EngineUnprivilegedState,
+    directory: @[u8],
+    original: @[u8],
+    target: @[u8],
+    written: bool,
+    changed: bool
+) -> |responses|::ProjectItemsRenameResponse
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+{
+    mutable result: |responses|::ProjectItemsRenameResponse;
+    // Retain the actual path if the move completed but saving the order
+    // failed. Both views can follow the entry and report the partial edit.
+    |responses|::project_items_rename_response_set_renamed_project_item_path(@mutable result, target);
+    let loaded: bool = blocks? |loader|::load(@mutable state.project_load, directory);
+    match loaded {
+        true -> {
+            match changed {
+                true -> |sort|::rename_project_item_in_sort_order(@mutable state.project_load.project, directory, original, target),
+                false -> {}
+            };
+            let saved: bool = blocks? |order|::save(@mutable state.project_load, directory);
+            |manager|::project_manager_set_opened_project(@mutable state.project_manager, @state.project_load.project);
+            |session|::engine_unprivileged_state_notify_project_items_changed(state);
+            result.success = saved && written;
+        },
+        false -> {}
+    };
+    result
+}
