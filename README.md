@@ -35,7 +35,9 @@ omega run --psi-work-budget 100000000 --run-allow ProgramLaunch tools/verify/bui
 omega run --psi-work-budget 100000000 \
   --run-allow ProgramLaunch \
   --run-program /tools/omega /path/to/omega \
-  --run-program-read squalr-tests \
+  --run-program-read squalr-tests/build.omg \
+  --run-program-read squalr-tests/main.omg \
+  --run-program-read squalr-tests/src \
   --run-program-read squalr-engine \
   --run-program-read squalr-engine-api \
   --run-program-read squalr-engine-projects \
@@ -48,10 +50,23 @@ omega run --psi-work-budget 100000000 \
   tools/verify/build.omg -- check --timeout 295 --target linux_x86_64
 ```
 
-For the same target, change `check` to `audit`, `psi` or `native`. On Windows
-pass the path to `omega.exe`. For another package, grant read access to
-its directory and dependencies. For example, add `--run-program-read
-squalr-cli` before the timeout flag and use `check --project squalr-cli`.
+On Windows pass the path to `omega.exe`. Keep the entry package's build
+directory out of the read-only inputs. A previous build can leave
+`build/package-manager/transaction.lock` there. Copying that file into
+the child workspace read-only prevents the package manager from opening
+its lock. Listing the entry files and source tree lets the child create
+a fresh lock without changing the checkout.
+
+For the same target, change `check` to `audit`, `psi` or `native`. To
+check the CLI, insert `--project squalr-cli` immediately after `check`
+and add these inputs before `--run-program-timeout`.
+
+```bash
+  --run-program-read squalr-cli/build.omg \
+  --run-program-read squalr-cli/main.omg \
+  --run-program-read squalr-cli/src \
+  --run-program-read squalr-cli/tests \
+```
 
 The verifier lets Omega discover package sources in all three compilation
 modes. This includes the command driver and project item activation tests
