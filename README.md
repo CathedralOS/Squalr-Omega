@@ -74,6 +74,13 @@ under `squalr-tests/src/`. Native verification builds the executable in
 the launched compiler's scratch directory. Run the binary separately to
 verify its behavior.
 
+To check how the engine protects project roots without opening a project
+or starting scan workers, run the path tests on native code and Psi.
+
+```bash
+omega build --profile project_paths --compare-tests squalr-tests/build.omg
+```
+
 ### Compare saved projects
 
 Run the same commands in two fresh projects using the pinned Rust and Omega
