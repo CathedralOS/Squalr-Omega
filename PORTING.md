@@ -92,6 +92,12 @@ Items already in the target directory participate in ordering without
 a redundant rename. A drop can move at most 64 paths between directories.
 The planner rejects an oversized request before the first rename.
 
+Desktop F2 follows the pinned single-item rename workflow. It narrows
+the selection to the focused row, highlights the display name and
+accepts Enter or Escape. The port also exposes Save and Cancel in the
+pane header. Rejected names stay editable. Successful renames remap
+expanded paths before the refresh so nested branches stay open.
+
 The desktop Delete prompt captures the selected paths in visible tree
 order and shows their filenames. Enter confirms, Escape and Backspace
 cancel. The port also requires the warning and actions to fit in the pane

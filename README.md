@@ -236,6 +236,12 @@ selection it goes at the project root. Click empty space or press Left on
 a collapsed top-level row to clear the selection. The new folder is selected
 and its parents expand. Use **Close** to return to the project list.
 
+Press F2 to rename the focused item. If several rows are selected, F2
+keeps just the focused row. Enter or **Save** commits the change and
+Escape or **Cancel** discards it. Renaming an expanded folder keeps
+its branches open. A file keeps the display name you entered and uses
+a sanitized filename. A name collision adds a numeric suffix.
+
 Ctrl-click toggles individual items. Shift-click selects a range of visible
 rows and Ctrl+Shift-click adds a range. Drag a selected row to move the
 group. A line marks an insertion before or after a row. A box marks a
@@ -356,7 +362,7 @@ To check the Windows project reader, run
 skipping missing and invalid metadata, selection across changes to the
 list and refreshing against a missing directory. It rejects a broken
 item, opens a nested project, checks expand, collapse and close, and
-reads back the folder, file, selection and Close button pixels from
+reads back the folder, file, selection, inline rename and Close button pixels from
 the software renderer.
 
 To exercise Windows project creation and rename, build with
@@ -368,7 +374,9 @@ The check requires that root, creates two projects there, rejects invalid
 and duplicate names, and renames the second project to `Café Ω`.
 It verifies Unicode paste and rejects an oversized paste using private
 text blocks. It opens the empty project, creates a folder and two children,
-then reopens it to verify the names and order. It tests sibling reordering,
+then reopens it to verify the names and order. It tests inline rename,
+including invalid names, selection, cancellation, expanded folders and
+a file missing its name property. It also checks sibling reordering,
 nested and root drops, insertion across folders, moving a selection and
 refusing a name collision. It cancels an item deletion, checks a small
 pane, then deletes two sibling folders including selected descendants.
