@@ -53,11 +53,22 @@ intersection of field names for multiple selected rows in tree order.
 It omits hidden target and address bookkeeping fields according to
 `ProjectItemDetailsProjection`. The viewer shares the TUI scalar display
 code. It preserves non-ASCII field names and capitalizes ASCII initials.
-Rust also uppercases Unicode initials. Single-item edits use the TUI
-parser and Windows field writer. Names use the same rename command as
-Project Explorer. The editor checks the path and selection again on
-submit and retains rejected drafts. The desktop does not yet synthesize
-runtime fields, expand nested values or edit multiple items at once.
+Rust also uppercases Unicode initials. The desktop does not yet
+synthesize runtime fields or expand nested values.
+
+Like the pinned details callback, the editor parses one value from the
+first field and applies it to the selected paths in tree order. It
+checks every path, slot and selected row again before the first write.
+Windows uses the TUI parser and publishes each file separately. A file
+error leaves earlier writes in place and the editor tries the remaining
+files. The Rust command modifies the project in memory and saves once.
+For ordinary properties its applier can replace the stored type. Windows
+requires all selected fields to be writable scalars of the same type.
+
+Names use the Project Explorer rename command. A batch retains the
+returned paths across project reloads and restores the selection after
+the last rename. Batch edits require files. Rust skips directory names
+during a details edit. Windows allows a single folder rename.
 
 The Windows desktop and TUI share the engine's create and rename
 executors. The desktop reserves a unique `New Project` directory and

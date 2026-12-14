@@ -261,12 +261,17 @@ with the values of the first selected row in the tree. Drag the divider
 to resize the name and value columns. Use the wheel or scroll bar to
 browse longer lists.
 
-For a single project item, double-click a property or select it and press
-F2 or Enter. Type a replacement string, decimal integer, floating-point
-number or Boolean (`true` or `false`). Press Enter to save or Escape to
-cancel. Editing Name also renames the file or folder. Invalid input
-stays in the editor for correction. Multi-selection, nested properties
-and numeric arrays are read-only.
+Double-click a property or select it and press F2 or Enter. Type a
+replacement string, decimal integer, floating-point number or Boolean
+(`true` or `false`). Press Enter to save or Escape to cancel. Invalid
+input stays in the editor for correction.
+
+A shared edit applies to all selected files. The property must be
+writable and have the same type on each file. Editing Name changes
+each display name and renames the files, adding a suffix to avoid
+filename collisions. Rename folders one at a time. Nested properties
+and numeric arrays are read-only. If saving fails partway through,
+files already saved keep their changes.
 
 Press Delete in the tree to review up to 64 selected names. Use the wheel,
 Up, Down, Home or End to see the full list. **Enter confirms permanent
@@ -339,7 +344,7 @@ Enter and Space activate the focused control. Esc dismisses a menu.
 | --- | --- |
 | Windows menu | Use the arrows to choose a window, then Enter to toggle visibility. |
 | Pane title | Left and Right switch tabs. Home and End jump to the first and last visible tabs. Enter maximizes or restores. Delete hides the current tab. |
-| Struct Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. F2 or Enter edits a single value. Enter saves and Escape cancels. |
+| Struct Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. F2 or Enter edits the selected property across the selected files. Enter saves and Escape cancels. |
 | Project Explorer | Up and Down select a project. Home and End jump to either end. Page Up and Page Down move by a pane. F5 refreshes the list. Enter opens the selection. F2 starts a rename, Enter saves and Escape cancels. In the tree, Shift+Tab moves focus to Close. |
 | Output log | Up and Down scroll by a line. Page Up and Page Down scroll by a pane. Home and End go to the oldest and newest messages. |
 | Output command line | Enter submits. Up and Down recall up to 128 commands. Left, Right, Home and End move the caret. Hold Shift to select or use Ctrl+A to select all. Backspace and Delete remove text. Ctrl+X, Ctrl+C and Ctrl+V cut, copy and paste. Menu or Shift+F10 opens the input menu. |
@@ -399,7 +404,9 @@ It verifies Unicode paste and rejects an oversized paste using private
 text blocks. It opens the empty project, creates a folder and two children,
 then reopens it to verify the names and order. It tests inline rename,
 including invalid names, selection, cancellation, expanded folders and
-a file missing its name property. It also checks sibling reordering,
+a file missing its name property. It rejects a stale selection and
+checks shared Boolean edits and colliding file names after reopening.
+It also checks sibling reordering,
 nested and root drops, insertion across folders, moving a selection and
 refusing a name collision. It cancels an item deletion, checks a small
 pane, then deletes two sibling folders including selected descendants.
