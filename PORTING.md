@@ -472,8 +472,9 @@ Struct Viewer borrows one selected item's property list on Linux and Windows. It
 checks the tree path and project slot before reading or changing a field.
 It uses a selection-relative viewport and compresses the pinned summary
 to leave space for fields in small terminals. The editor supports UTF-8
-string input and single integer values, including signed and big-endian
-types. Backspace removes one scalar like Rust's `String::pop`. The
+strings, single integers and floats in either byte order, and `bool8`
+and `bool32` values. It keeps the original field type and rejects numeric
+arrays. Backspace removes one scalar like Rust's `String::pop`. The
 pending line scrolls by grapheme. An edit that exceeds the byte limit
 leaves the whole previous value intact. Decimal input uses the engine
 numeric parser. The display can also show binary or hex.
