@@ -20,7 +20,7 @@ and upstream.json.
 - **PROJECT-STORAGE.** Move the remaining large project and command
   temporaries off the native stack. Lift the project list, path, metadata
   file, request path count and project item limits. Support opening the export
-  folder on request and verify export paths on non-Linux hosts.
+  folder on request in the CLI and verify export paths on macOS.
   Lift address item link and serialized property limits. Support indirect
   item targets and the remaining type-specific details edits.
 - **UNBOUNDED-SNAPSHOT-MULTI-REGION-STORAGE.** Wire
@@ -47,8 +47,8 @@ and upstream.json.
   Connect plugin changes to project persistence and process activation.
   Verify interactive terminal modes and resize events on macOS and
   ARM64 hosts.
-- **GUI.** Finish Output dispatch beyond Settings, Plugins, Registry
-  and Trackable Tasks.
+- **GUI.** Finish Output dispatch beyond Settings, Plugins, Registry,
+  Trackable Tasks and project export.
   Add the remaining item edits and live previews to Project Explorer.
   Support folder browsing on Linux and macOS.
   Add Struct Viewer runtime properties, nested values and scan result
