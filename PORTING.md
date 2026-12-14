@@ -173,10 +173,12 @@ pairs before editing the UTF-8 draft. Caret movement uses Unicode scalars.
 Output parses the complete submitted line with the shared shell parser.
 It uses the session's `Prompt` invocation source, middleware and response
 publisher for Settings, Plugins, Registry and Trackable Tasks. The Windows
-host saves Settings with the rest of the message's edits. The general
-standalone dispatcher still links POSIX filesystem operations, so other
-commands produce a visible error. As in `output_command_dispatcher.rs`,
-the prompt leaves response display to the engine's listeners.
+host saves Settings with the rest of the message's edits. Output queues
+a parsed project export for the message loop. It calls the shared engine
+executor directly because the full unprivileged dispatcher still links
+POSIX filesystem operations. The prompt logs the result of the export
+and reports unsupported commands. Session listeners display results for
+the privileged commands.
 
 The privileged session and the local cache both register plugin data
 types at startup. Each `registry get-metadata` response filters the sorted
@@ -717,8 +719,16 @@ Omega uses the reference's single path field as the JSON key and finishes
 serialization in a measured page buffer before opening the file. The
 exported paths are the keys of the open project, including the root.
 This is an intentional format difference. Ordinary `project.json` and
-per-item files retain their existing schemas. Opening the export folder
-on request is still pending.
+per-item files retain their existing schemas. Linux and Windows use
+`Filesystem::write_all` for the export. The destination buffer holds
+the full directory, separator, project name and extension. Existing
+file permissions are preserved on Linux.
+
+The Windows desktop handles `--open-export-folder` after the write
+succeeds. It resolves the export directory as a direct child of the
+project, rejects redirected targets and passes a UTF-16 path to the
+Windows Shell. Opening the folder is best effort and cannot turn a
+successful export into a failure.
 
 Project item duplication collects a snapshot before creating the copy.
 Its page buffer grows with the relative paths and file contents. As in

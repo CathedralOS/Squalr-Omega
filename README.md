@@ -335,6 +335,11 @@ The Windows prompt runs Settings, Plugins, `registry get-metadata`,
 `trackable-tasks list` and `trackable-tasks cancel --task-id <id>`.
 Like the pinned Rust command, `list` returns an empty acknowledgment.
 
+With a project open, enter `project export` to write the project and its
+items to `export/<project name>.json` inside the project folder. On the
+Windows desktop, `project export --open-export-folder` also asks Explorer
+to show the folder after a successful write.
+
 Click to place the caret, drag or Shift-click to select text, or
 double-click a word. Right-click the input for **Cut**, **Copy** and
 **Paste**. Cut and Copy require a selection. Paste replaces selected
@@ -434,7 +439,9 @@ The check requires that root, creates two projects there, rejects invalid
 and duplicate names, and renames the second project to `Café Ω`.
 It verifies Unicode paste and rejects an oversized paste using private
 text blocks. It opens the empty project, creates a folder and two children,
-then reopens it to verify the names and order. It tests inline rename,
+then reopens it to verify the names and order. It submits `project export`
+through Output, reads the JSON back and checks the Explorer path for
+the optional folder request without opening a window. It tests inline rename,
 including invalid names, selection, cancellation, expanded folders and
 a file missing its name property. It rejects a stale selection and
 checks shared Boolean edits and colliding file names after reopening.
