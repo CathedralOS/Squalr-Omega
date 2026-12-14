@@ -1,3 +1,7 @@
+use {squalr_engine_session}/src/engine_privileged_state.omg as privileged;
+use {squalr_engine_api}/src/commands/project/close/project_close_request.omg as close_request;
+use src/command_executors/project/close/project_close_request_executor.omg as close;
+use src/command_executors/project/open/windows_project_open.omg as loader;
 use {omega}/language/core/authority/filesystem_authority.omg as fs;
 use {omega}/language/core/collections/byte_observation.omg as bytes;
 use {system}/filesystem_host.omg as paths;
@@ -14,22 +18,26 @@ use src/command_executors/project/windows_project_folder.omg as folder;
 
 public machine execute(
     request: @|requests|::ProjectRenameRequest,
-    state: @mutable |session|::EngineUnprivilegedState
+    state: @mutable |session|::EngineUnprivilegedState,
+    engine: @mutable |privileged|::EnginePrivilegedState
 ) -> |responses|::ProjectRenameResponse
-    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
     blocks?
+    terminates?
 {
-    let directory: @[u8] = |requests|::project_rename_request_get_project_directory_path(request);
+    let directory: @[u8] = |folder|::trim_directory(|requests|::project_rename_request_get_project_directory_path(request));
     let name: @[u8] = |requests|::project_rename_request_get_new_project_name(request);
     let parent: u64 = |path|::path_parent_len(directory);
-    // The Windows selector works on closed projects. A live tree needs
-    // a full reload and watcher update before its paths can change.
-    transition parent > 0 && parent < directory.length && directory.length <= 499 && !|manager|::project_manager_get_has_opened_project(@state.project_manager) {
+    transition directory.length > 0 && parent < directory.length && directory.length <= 499 && directory[directory.length - 1] != 46 && directory[directory.length - 1] != 32 {
         true -> {
             mutable target: [u8; 512];
-            let length: u64 = |folder|::child(@directory[0..parent], name, @mutable target);
+            let length: u64 = match {
+                parent > 0 -> |folder|::child(@directory[0..parent], name, @mutable target),
+                |folder|::valid_name(directory) -> |folder|::child(".", name, @mutable target),
+                _ -> 0
+            };
             transition length > 0 && length <= 512 && |project|::windows_project_root_path_fits(@target [0..length]) {
-                true -> blocks? rename(state, directory, @target [0..length], name),
+                true -> blocks? rename(state, engine, directory, @target [0..length], name),
                 false -> failed()
             }
         },
@@ -44,19 +52,25 @@ machine failed(
 
 machine rename(
     state: @mutable |session|::EngineUnprivilegedState,
+    engine: @mutable |privileged|::EnginePrivilegedState,
     directory: @[u8],
     target: @[u8],
     name: @[u8]
 ) -> |responses|::ProjectRenameResponse
-    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
     blocks?
+    terminates?
 {
     let regular: bool = blocks? |folder|::is_directory(directory);
     let loaded: bool = match regular {
         true -> blocks? |listing|::read_project(directory, @mutable state.project_load.document, @mutable state.project_load.project.project_info),
         false -> false
     };
-    transition loaded && |bytes|::no_nul(directory) && |bytes|::no_nul(target) {
+    let relation: |folder|::Relation = match loaded {
+        true -> blocks? |folder|::relation(@state.project_manager, directory),
+        false -> |folder|::Relation::Blocked
+    };
+    transition !(relation in |folder|::Relation::Blocked) && |bytes|::no_nul(directory) && |bytes|::no_nul(target) {
         true -> {
             // Never replace an existing destination or fall back to a copy.
             let unchanged: bool = |path|::paths_equal(directory, target);
@@ -67,7 +81,13 @@ machine rename(
             transition moved == 0 {
                 true -> {
                     match !unchanged {
-                        true -> notify(state, target, name),
+                        true -> {
+                            notify(state, target, name);
+                            match relation in |folder|::Relation::Same {
+                                true -> blocks? reload(state, engine, target),
+                                false -> {}
+                            };
+                        },
                         false -> {}
                     };
                     mutable response: |responses|::ProjectRenameResponse = |responses|::project_rename_response_new();
@@ -88,6 +108,31 @@ machine rename(
         blocks?
     {
         blocks? |windows|::WindowsFilesystemHost::move_file(directory as + |paths|::Path, target as + |paths|::Path, 0)
+    }
+}
+
+// The folder has already moved. As in the Rust executor, the rename
+// succeeds even if the new tree cannot be loaded. Close it in that case
+// so neither the watcher nor the symbol catalog points at stale data.
+machine reload(
+    state: @mutable |session|::EngineUnprivilegedState,
+    engine: @mutable |privileged|::EnginePrivilegedState,
+    target: @[u8]
+)
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+{
+    transition blocks? |loader|::load(@mutable state.project_load, target) {
+        true -> {
+            |manager|::project_manager_set_opened_project(@mutable state.project_manager, @state.project_load.project);
+            |session|::engine_unprivileged_state_watch_opened_project(state, target, true);
+            |session|::engine_unprivileged_state_notify_project_items_changed(state);
+        },
+        false -> {
+            let request: |close_request|::ProjectCloseRequest = |close_request|::project_close_request_new();
+            _ = |close|::project_close_request_executor_execute(state, engine, @request);
+        }
     }
 }
 

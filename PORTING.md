@@ -82,8 +82,12 @@ The pinned serializer materializes the item directory on open.
 Rename validates the selected folder and metadata again, then moves
 the whole directory without replacing a destination. Windows rejects
 names with path separators, control characters, reserved punctuation
-or a trailing dot. The controls trim surrounding whitespace before
-submission.
+or a trailing dot or space. The selector trims surrounding whitespace.
+If the resolved directory is the open project, the engine reloads it
+at its new path, updates the watch and publishes the changed tree.
+As in the pinned rename executor, a failed reload leaves the rename
+in place and closes the project. Windows also refuses moves involving
+an ancestor or descendant of the open project.
 
 Windows opens a project by its directory or by name under the configured
 root. Without either argument it tries the root itself, as in the pinned
@@ -156,10 +160,11 @@ only `manifest.sort_order` in the original metadata through an exclusive
 tries to remove only the newly created empty directory. The Rust command
 allows recursive parent creation and leaves new directories on failure.
 
-The Windows desktop asks for confirmation before deleting a project.
-The terminal follows the pinned immediate keyboard action. Both pass
-the selected directory through the engine. The Windows executor requires
-a closed project with readable metadata and checks that its resolved
+Project Explorer asks for confirmation before deleting a project.
+The Windows Output prompt and terminal act on submission immediately.
+Output requires an explicit name or path and never uses the selected row.
+A supplied path takes precedence even if it fails. The Windows executor
+requires a closed project with readable metadata and checks that its resolved
 path is a direct child of the current project root. This restricts deletion
 more than the Rust executor, which also accepts unrelated paths and
 synthesizes missing metadata. The Windows filesystem walker refuses a
@@ -184,14 +189,18 @@ Output parses the complete submitted line with the shared shell parser.
 It uses the session's `Prompt` invocation source, middleware and response
 publisher for Settings, Plugins, Registry and Trackable Tasks. The Windows
 host saves Settings with the rest of the message's edits. Output queues
-project list, create, open, save, close and export for the message loop. These
+all eight project commands for the message loop. These
 use Project Explorer and the shared engine executors because the full
 unprivileged dispatcher still links POSIX filesystem operations. The
 desktop logs command results, including one name per listed project.
 Creating a project from Output skips the selector's inline rename.
-Opening or closing a project updates the tree and Struct Viewer while
-focus stays in Output. Session listeners display results for privileged
-commands.
+Opening, closing or renaming the active project updates the tree and
+Struct Viewer while focus stays in Output. Session listeners display
+results for privileged commands.
+
+The shared project command parser rejects names longer than 256 bytes
+and paths longer than 512 bytes, including inline options such as
+`--project-name=...`. Truncating either value could select another folder.
 
 The privileged session and the local cache both register plugin data
 types at startup. Each `registry get-metadata` response filters the sorted
@@ -456,9 +465,10 @@ rename can retain both identities and both directory notifications.
 
 On Linux and Windows, project selection invokes open, close and delete synchronously. The active
 marker comes from the engine's opened project. The Rust pane clears its
-local selection of the active project when that project is deleted. This
-port closes the corresponding engine session too, so the privileged
-catalog and watcher cannot retain deleted state. Opening and closing
+local selection of the active project when that project is deleted. On
+Linux the port closes the corresponding engine session too, so the
+privileged catalog and watcher cannot retain deleted state. On Windows
+the project must be closed before deletion. Opening and closing
 borrow the project catalog directly for the same registry update that
 handles a set-project-symbols request.
 
