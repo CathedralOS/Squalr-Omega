@@ -81,6 +81,16 @@ or starting scan workers, run the path tests on native code and Psi.
 omega build --profile project_paths --compare-tests squalr-tests/build.omg
 ```
 
+To exercise on-disk loading, saving, directory traversal and project export
+on Linux without starting the scan workers, run the storage profile. It
+requires a fresh `/tmp/squalr_portable_project_info_dir` and refuses to
+reuse an existing path.
+
+```bash
+omega build --profile project_storage --build-dir build/project-storage squalr-tests/build.omg
+./build/project-storage/omega-program
+```
+
 ### Compare saved projects
 
 Run the same commands in two fresh projects using the pinned Rust and Omega

@@ -615,8 +615,12 @@ session workspace. The directory walk borrows it and closes outstanding
 directories on failure. Only the live item prefix is copied into the open
 project. The depth-first walk resumes each parent's directory batch after
 visiting a child, holding one descriptor per active level. It shares the
-Linux directory record parser with project listing. The
-512-byte path and 256-item limits (including the root) still apply.
+Linux directory record parser with project listing. The loader uses
+`Filesystem::metadata` on the open child descriptor. A directory named
+`folder.json` is still a directory. A non-directory with the JSON
+extension must resolve to a regular file, including through a symlink.
+Other attachments are ignored. The 512-byte path and 256-item limits
+(including the root) still apply.
 Rust uses a recursive walk and a growable map.
 
 The Linux project and project item delete commands pass directories to
