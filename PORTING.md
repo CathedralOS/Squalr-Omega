@@ -184,7 +184,7 @@ Output parses the complete submitted line with the shared shell parser.
 It uses the session's `Prompt` invocation source, middleware and response
 publisher for Settings, Plugins, Registry and Trackable Tasks. The Windows
 host saves Settings with the rest of the message's edits. Output queues
-project list, create, open, close and export for the message loop. These
+project list, create, open, save, close and export for the message loop. These
 use Project Explorer and the shared engine executors because the full
 unprivileged dispatcher still links POSIX filesystem operations. The
 desktop logs command results, including one name per listed project.
@@ -262,7 +262,11 @@ and records a local error. Only explicit activation builds the text.
 The desktop and TUI share the plugin list service, which applies typed
 command responses and keeps selection by plugin ID. When moving a plugin,
 the desktop sends a complete ordered list of IDs. It leaves the other
-entries in their prior order.
+entries in their prior order. Like the pinned `plugin_list_view_data.rs`,
+the desktop saves the open project only after an enablement or priority
+request reports a change. The message loop finishes the save before
+processing the next input. Opening a project refreshes the visible list.
+
 The Windows software renderer uses the pinned 28-pixel toolbar, 88-pixel
 rows and 132-pixel details area. When the pane is short, the list gets
 the first row of space and the details are clipped to the remaining area.
@@ -647,6 +651,14 @@ Creation and loading require the complete `project_items` path to fit.
 The project directory can use 498 bytes plus an optional trailing slash.
 An overlong creation request fails before any directory is created.
 Rust uses a recursive walk and a growable map without these bounds.
+
+The CLI and desktop project save command compares the current plugin
+list with its defaults before saving. It records only enablement changes
+and stores priority only when the order differs. Returning to defaults
+removes the configuration. The standalone engine reads the list directly
+through its typed executor where Rust waits for a response. If the
+configuration cannot fit the stored lists, the command fails without
+writing partial settings.
 
 Project saves write `project.json` first, then each existing regular item
 file. Ordinary saves skip clean entries. Forced saves rewrite them but
