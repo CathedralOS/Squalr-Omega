@@ -152,7 +152,7 @@ before accepting confirmation. Oversized selections are refused as a
 whole. The desktop checks the project root again before submitting the
 captured selection. Other edits and live previews are pending.
 
-Windows folder creation takes one valid Windows name under a loaded
+The Windows New Folder action takes one valid Windows name under a loaded
 project directory. The executor checks the ancestors again before
 creating a child, reloads the tree and normalizes its order. It updates
 only `manifest.sort_order` in the original metadata through an exclusive
@@ -206,9 +206,21 @@ The Windows prompt resolves item paths against the open project.
 It accepts a stored key or a path relative to the project directory,
 including the `project_items/` prefix. A complete key takes precedence.
 It accepts either separator and an optional leading `./`.
-The pinned Rust helper normalizes additional
-path components. Here `..` and alternate absolute paths to the same item
-do not match a stored key. The hidden root cannot be moved or deleted.
+The pinned Rust helper normalizes additional path components. Here
+`..` and alternate absolute paths to the same item do not match a stored
+key. The hidden root cannot be moved or deleted.
+
+The `project-items create` command creates missing parent directories.
+Windows confines folder creation to the open project's `project_items`
+tree. It validates the path components before creating any directories.
+For files, a parent outside the tree falls back to the item root as in
+the pinned Rust helper. The desktop and CLI share item construction.
+Windows writes the full JSON to an exclusive `item.tmp` in the project
+directory and moves it into place without replacing another file.
+If saving the order fails, Explorer shows the new item, keeps the order
+dirty and reports the partial change. New parents can remain after an
+error.
+
 Rename uses the complete hierarchy and the same executor as inline rename.
 If a rename moves the item but the project update fails, Output reports
 the partial change and Explorer refreshes from the engine.
