@@ -126,9 +126,14 @@ the desktop and terminal. Both views walk visible rows in preorder and
 retain the properties in the session. The desktop caches the item labels
 and hides the synthetic root even for an empty project, matching the
 pinned desktop tree. Opening and closing run synchronously in the message
-pump. The desktop exposes New Folder directly while the other choices
-in the pinned Add menu are pending. It selects the new folder by path,
-expands its ancestors and preserves the other expanded branches.
+pump. The Add menu resolves the selected directory, the selected file's
+parent or the hidden root. The empty-space menu always targets the root.
+Both offer New Address and New Folder. The former uses address zero and
+an empty module name, with the engine defaults for the other properties.
+The latter picks the first available numbered name among the siblings.
+The desktop selects each new item by path, expands its ancestors and
+preserves the other expanded branches.
+
 The desktop supports Ctrl and Shift selection. Dragging a selected row
 uses visible tree order. The pinned seven-pixel bands choose insertion
 before or after a sibling. The middle of a folder targets its contents.
@@ -157,8 +162,9 @@ or the hidden root. It selects the pasted paths and focuses the first.
 Copying into the source folder uses the same snapshot as Output.
 Cut skips items already in the target and folders containing the target.
 A failed move leaves the remaining sources available to retry.
-The pinned context menu also supports insertion after a file. That menu
-and its ordering behavior are pending.
+The empty-space menu offers Paste only when at least one item can be
+copied or moved to the root. The pinned row context menu and its
+insertion after a file are pending.
 
 Desktop F2 follows the pinned single-item rename workflow. It narrows
 the selection to the focused row, highlights the display name and

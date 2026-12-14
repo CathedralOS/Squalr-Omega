@@ -272,11 +272,20 @@ Close returns to the saved list.
 
 Click a folder's plus or minus sign or double-click its row to expand or
 collapse it. Right expands a folder or moves to its first child. Left
-collapses a folder or selects its parent. Click **New Folder** to create
-a folder inside the selected folder or beside the selected file. With no
-selection it goes at the project root. Click empty space or press Left on
-a collapsed top-level row to clear the selection. The new folder is selected
-and its parents expand. Use **Close** to return to the project list.
+collapses a folder or selects its parent. Click empty space or press Left
+on a collapsed top-level row to clear the selection. Use **Close** to
+return to the project list.
+
+Choose **+ Add** and then **New Address** or **New Folder**. The new
+item goes inside the selected folder, beside the selected file, or at
+the project root when nothing is selected. The tree expands its parents
+and selects it. New addresses start at zero with an empty module name.
+Use the arrow keys and Enter to choose a menu item or Escape to cancel.
+
+Right-click empty space below the rows to create an item at the project
+root, even when a nested item is selected. This menu also offers **Paste**
+when the root can receive at least one copied or cut item. Dismissing the
+menu leaves the selection unchanged.
 
 Press F2 to rename the focused item. If several rows are selected, F2
 keeps just the focused row. Enter or **Save** commits the change and
@@ -494,9 +503,10 @@ To check the Windows project reader, run
 skipping missing and invalid metadata, selection across changes to the
 list and refreshing against a missing directory. It rejects a broken
 item, opens a nested project, checks expand, collapse and close, and
-reads back the folder, file, selection, inline rename and Close button
-pixels from the software renderer. It checks the Struct Viewer divider,
-label and value and rejects a stale project path. It also resolves a
+reads back the folder, file, selection, inline rename, Add menu,
+empty-space menu and Close button pixels from the software renderer.
+It checks the Struct Viewer divider, label and value and rejects a stale
+project path. It also resolves a
 Unicode project folder through the
 Windows Shell, checks cancellation and malformed paths, then opens and
 closes the project with no saved rows. No dialog appears during the check.
@@ -541,6 +551,8 @@ and verifies that two copies of the same file survive a missing source
 in the batch. It checks the saved order after reopening.
 It exercises the item clipboard across a folder rename, repeated paste,
 root moves, a name collision, deletion and switching projects.
+It creates folders and addresses through the menus, pastes at the root
+with a nested file selected and reopens the project to verify the order.
 It renames a hidden folder, its parent and a nested JSON file from Output
 and reopens the project to verify the paths in the saved order.
 It also moves items into new nested folders, reorders siblings, checks
