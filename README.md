@@ -359,6 +359,13 @@ with `-n` or the folder path with `-p`. A path takes precedence. Only a
 closed project directly under the configured projects folder can be
 deleted. The Delete button in Project Explorer still asks for confirmation.
 
+With a project open, use
+`project-items rename -p 'project_items/New Folder' -n Team` to rename
+a folder or `project-items rename -p project_items/Score.json -n Points`
+to rename a file. Use the path from the project folder or the full path
+as stored in the open project. Explorer expands the parents and selects
+the renamed item even if the old row was hidden.
+
 With a project open, enter `project export` to write the project and its
 items to `export/<project name>.json` inside the project folder. On the
 Windows desktop, `project export --open-export-folder` also asks Explorer
@@ -487,6 +494,8 @@ closing. It renames a closed project and an open project through Output,
 checks the new tree and watch path, and verifies cleanup if reopening
 fails. It tests deletion by name and path, including rejection of the
 open project and the projects folder itself.
+It renames a hidden folder, its parent and a nested JSON file from Output
+and reopens the project to verify the paths in the saved order.
 It verifies that a failed open preserves the open project and
 that a submitted command runs only once. It saves plugin enablement
 and order through Output and the Plugins pane, resets the registry,

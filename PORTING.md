@@ -202,6 +202,17 @@ The shared project command parser rejects names longer than 256 bytes
 and paths longer than 512 bytes, including inline options such as
 `--project-name=...`. Truncating either value could select another folder.
 
+The Windows prompt resolves `project-items rename` against the complete
+open hierarchy before calling the same executor as inline rename.
+It accepts a stored key or a path relative to the project directory,
+including the `project_items/` prefix. A complete key takes precedence.
+It accepts either separator and an optional leading `./`.
+The pinned Rust helper normalizes additional
+path components. Here `..` and alternate absolute paths to the same item
+do not match a stored key. Missing paths and the hidden root are refused.
+If a rename moves the item but the project update fails, Output reports
+the partial change and Explorer refreshes from the engine.
+
 The privileged session and the local cache both register plugin data
 types at startup. Each `registry get-metadata` response filters the sorted
 types and layouts by the current plugin flags, preserving the generation.
