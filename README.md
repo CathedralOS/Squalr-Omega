@@ -282,6 +282,16 @@ the project root when nothing is selected. The tree expands its parents
 and selects it. New addresses start at zero with an empty module name.
 Use the arrow keys and Enter to choose a menu item or Escape to cancel.
 
+Right-click a row or press **Shift+F10** on the focused row to open its
+menu. **Cut**, **Copy**, and **Delete** use the whole selection if you
+right-click a selected row. Otherwise they apply only to the clicked
+item. Delete asks you to confirm the paths first.
+
+Choose **Paste** on a folder to put items inside it. Choose **Paste** on
+a file to insert them immediately after that file. To reorder siblings,
+cut them and use this menu on the file they should follow. **New Address**
+and **New Folder** use the clicked folder or the clicked file's parent.
+
 Right-click empty space below the rows to create an item at the project
 root, even when a nested item is selected. This menu also offers **Paste**
 when the root can receive at least one copied or cut item. Dismissing the
@@ -553,6 +563,9 @@ It exercises the item clipboard across a folder rename, repeated paste,
 root moves, a name collision, deletion and switching projects.
 It creates folders and addresses through the menus, pastes at the root
 with a nested file selected and reopens the project to verify the order.
+The row menu check copies a file under a new name, reorders siblings,
+combines a move with a reorder, confirms a single deletion outside the
+selection and checks the saved order after reopening.
 It renames a hidden folder, its parent and a nested JSON file from Output
 and reopens the project to verify the paths in the saved order.
 It also moves items into new nested folders, reorders siblings, checks
