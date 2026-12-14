@@ -140,6 +140,11 @@ a redundant rename. A drop can move at most 64 paths between directories.
 The planner rejects an oversized request before the first rename.
 
 The Windows tree follows the pinned keyboard clipboard controller.
+Project Explorer and the text editors share the Windows clipboard
+shortcuts from egui-winit 0.33.3. Shift+Delete cuts and plain Delete
+still requests confirmation in the tree. The tree accepts Shift+Insert
+even when the system text clipboard is empty, since project items use
+the open project's own clipboard.
 Copy and cut capture the outermost selected rows in visible tree order.
 The clipboard holds indices into the current graph. Each refresh remaps
 them by path, retaining renamed branches and dropping missing items.
