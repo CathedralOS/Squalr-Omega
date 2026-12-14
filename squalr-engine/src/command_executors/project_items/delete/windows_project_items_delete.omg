@@ -1,3 +1,7 @@
+use {squalr_engine_projects}/src/project/serialization/project_serialization.omg as serialization;
+use src/command_executors/project/windows_project_folder.omg as folder;
+use src/command_executors/project_items/windows_project_item_paths.omg as requested;
+use {squalr_engine_api}/src/structures/projects/project_info.omg;
 use src/command_executors/project_items/windows_project_item_mutation.omg as mutation;
 use {omega}/language/core/authority/filesystem_authority.omg as fs;
 use {omega}/language/core/math/nat.omg;
@@ -29,10 +33,51 @@ public machine execute(
     }
 }
 
+// Typed requests carry their own paths. Never borrow the current selection.
+public machine execute_requested(
+    state: @mutable |session|::EngineUnprivilegedState,
+    request: @|requests|::ProjectItemsDeleteRequest
+) -> |responses|::ProjectItemsDeleteResponse
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+{
+    let count: u64 = request.project_item_paths.path_count;
+    transition {
+        count == 0 -> |responses|::ProjectItemsDeleteResponse { success: true, deleted_project_item_count: 0 },
+        state.project_manager.has_opened_project && count <= 64 -> {
+            mutable resolved: |requests|::ProjectItemsDeleteRequest;
+            |requested|::collect(
+                |project_info|::project_info_get_project_directory(@state.project_manager.opened_project.project_info),
+                @request.project_item_paths,
+                @mutable resolved.project_item_paths
+            );
+            let result: |responses|::ProjectItemsDeleteResponse = blocks? execute_batch(state, @resolved, true);
+            |responses|::ProjectItemsDeleteResponse {
+                success: result.success && resolved.project_item_paths.path_count == count,
+                deleted_project_item_count: result.deleted_project_item_count
+            }
+        },
+        _ -> |responses|::project_items_delete_response_default()
+    }
+}
+
 // The desktop confirms an entire, frozen selection in tree order.
 public machine execute_confirmed(
     state: @mutable |session|::EngineUnprivilegedState,
     request: @|requests|::ProjectItemsDeleteRequest
+) -> |responses|::ProjectItemsDeleteResponse
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+{
+    blocks? execute_batch(state, request, false)
+}
+
+machine execute_batch(
+    state: @mutable |session|::EngineUnprivilegedState,
+    request: @|requests|::ProjectItemsDeleteRequest,
+    skip_missing: bool
 ) -> |responses|::ProjectItemsDeleteResponse
     reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
     blocks?
@@ -47,7 +92,8 @@ public machine execute_confirmed(
             mutable removed: |list|::ProjectPathList;
             let ready: bool = blocks? |listing|::read_project(directory, @mutable state.project_load.document, @mutable state.project_load.project.project_info);
             let complete: bool = match ready {
-                true -> blocks? remove_all(@state.project_manager.opened_project, directory, @request.project_item_paths, @mutable removed, 0, true),
+                true ->
+                    blocks? remove_all(@state.project_manager.opened_project, directory, @request.project_item_paths, @mutable removed, 0, true, skip_missing),
                 false -> false
             };
             transition removed.path_count > 0 {
@@ -59,7 +105,7 @@ public machine execute_confirmed(
                         deleted_project_item_count: removed.path_count
                     }
                 },
-                false -> |responses|::project_items_delete_response_default()
+                false -> |responses|::ProjectItemsDeleteResponse { success: complete, deleted_project_item_count: 0 }
             }
         },
         false -> |responses|::project_items_delete_response_default()
@@ -72,7 +118,8 @@ machine remove_all(
     paths: @|list|::ProjectPathList,
     removed: @mutable |list|::ProjectPathList,
     index: u64,
-    complete: bool
+    complete: bool,
+    skip_missing: bool
 ) -> bool
     reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
     blocks?
@@ -85,10 +132,13 @@ machine remove_all(
                 true -> true,
                 false -> {
                     let deleted: bool = blocks? remove_selected(opened, directory, relative);
-                    deleted && |list|::project_path_list_add_path(removed, relative)
+                    match deleted {
+                        true -> |list|::project_path_list_add_path(removed, relative),
+                        false -> skip_missing && (blocks? absent(directory, relative))
+                    }
                 }
             };
-            blocks? remove_all(opened, directory, paths, removed, index + 1, complete && done)
+            blocks? remove_all(opened, directory, paths, removed, index + 1, complete && done, skip_missing)
         },
         false -> complete
     }
@@ -111,6 +161,69 @@ machine remove_all(
                 }
             },
             false -> false
+        }
+    }
+}
+
+// Rust skips items which were already absent when the command ran.
+// Explorer's confirmation still reports a disappeared selection. For a
+// typed request, distinguish NotFound from an inaccessible or linked path.
+machine absent(
+    directory: @[u8],
+    relative: @[u8]
+) -> bool
+    reaches |fs|::FilesystemMetadataQuery
+    blocks?
+{
+    let root: @[u8] = |project|::project_get_project_directory_name();
+    transition relative.length > root.length && directory.length < 512 && relative.length < 512 - directory.length && |requested|::valid_components(relative) {
+        true -> {
+            mutable buffer: [u8; 512];
+            let length: u64 = |serialization|::append_path_component(directory, relative, @mutable buffer);
+            transition length <= 512 && length >= relative.length && (blocks? |folder|::is_directory(directory)) {
+                true -> blocks? inspect(@buffer[0..length], length - relative.length),
+                false -> false
+            }
+        },
+        false -> false
+    }
+
+    machine inspect(
+        path: @[u8],
+        cursor: u64
+    ) -> bool
+        blocks?
+        terminates by (cursor, 512u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition {
+            cursor == path.length -> blocks? missing(path),
+            cursor >= path.length || cursor >= 512 -> false,
+            path[cursor] == 47 && !(blocks? |folder|::is_directory(@path[0..cursor])) -> blocks? missing(@path[0..cursor]),
+            _ -> blocks? inspect(path, cursor + 1)
+        }
+    }
+
+    machine missing(
+        path: @[u8]
+    ) -> bool
+        blocks?
+    {
+        transition |bytes|::no_nul(path) {
+            true -> blocks? query(path),
+            false -> false
+        }
+    }
+
+    machine query(
+        path: @[u8]
+    ) -> bool
+        requires |bytes|::no_nul(path)
+        blocks?
+    {
+        let result: |filesystem|::MetadataResult = blocks? |filesystem|::Filesystem::symlink_metadata(path as + |paths|::Path);
+        transition result {
+            |filesystem|::MetadataResult::Error { kind } -> kind in |filesystem|::ErrorKind::NotFound,
+            _ -> false
         }
     }
 }

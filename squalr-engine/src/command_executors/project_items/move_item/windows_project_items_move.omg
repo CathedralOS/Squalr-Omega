@@ -1,3 +1,5 @@
+use src/command_executors/project_items/windows_project_item_paths.omg as requested;
+use {omega}/language/core/math/nat.omg;
 use {omega}/language/core/authority/filesystem_authority.omg as fs;
 use {squalr_engine_api}/src/commands/command_line/args_utils.omg as args;
 use {squalr_engine_api}/src/commands/project_items/move_item/project_items_move_request.omg as requests;
@@ -17,6 +19,55 @@ data Moves {
     destinations: |list|::ProjectPathList;
 }
 
+// A typed move can name a new target directory. A drag must still
+// refer to an existing destination in the tree the user saw.
+public machine execute_requested(
+    state: @mutable |session|::EngineUnprivilegedState,
+    request: @|requests|::ProjectItemsMoveItemRequest
+) -> |responses|::ProjectItemsMoveItemResponse
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+{
+    let count: u64 = request.project_item_paths.path_count;
+    transition {
+        count == 0 -> |responses|::ProjectItemsMoveItemResponse { success: true, moved_project_item_count: 0 },
+        state.project_manager.has_opened_project && count <= 64 -> {
+            mutable project_directory: [u8; 512];
+            let length: u64 = |item_paths|::copy_opened_project_directory(@state.project_manager.opened_project, @mutable project_directory);
+            transition length > 0 && length <= 499 {
+                true -> blocks? submitted(state, @project_directory[0..length], request),
+                false -> |responses|::project_items_move_item_response_default()
+            }
+        },
+        _ -> |responses|::project_items_move_item_response_default()
+    }
+
+    machine submitted(
+        state: @mutable |session|::EngineUnprivilegedState,
+        directory: @[u8],
+        request: @|requests|::ProjectItemsMoveItemRequest
+    ) -> |responses|::ProjectItemsMoveItemResponse
+        blocks?
+        terminates?
+    {
+        mutable target: [u8; 512];
+        let length: u64 = |requested|::relative(directory, |requests|::project_items_move_item_request_get_target_directory_path(request), @mutable target);
+        mutable sources: |list|::ProjectPathList;
+        |requested|::collect(directory, @request.project_item_paths, @mutable sources);
+        transition sources.path_count > 0 && length > 0 && length <= 512 {
+            true -> {
+                let result: |responses|::ProjectItemsMoveItemResponse = blocks? run(state, directory, @sources, @target [0..length], true);
+                |responses|::ProjectItemsMoveItemResponse {
+                    success: result.success && sources.path_count == request.project_item_paths.path_count,
+                    moved_project_item_count: result.moved_project_item_count
+                }
+            },
+            false -> |responses|::project_items_move_item_response_default()
+        }
+    }
+}
+
 // Like the pinned executor, attempt each source independently, reload once
 // and report the number of completed renames even if another one failed.
 public machine execute(
@@ -33,7 +84,13 @@ public machine execute(
     transition {
         count == 0 -> |responses|::ProjectItemsMoveItemResponse { success: true, moved_project_item_count: 0 },
         state.project_manager.has_opened_project && length > 0 && length <= 499 && count <= 64 ->
-            blocks? run(state, @buffer[0..length], @request.project_item_paths, |requests|::project_items_move_item_request_get_target_directory_path(request)),
+            blocks? run(
+                state,
+                @buffer[0..length],
+                @request.project_item_paths,
+                |requests|::project_items_move_item_request_get_target_directory_path(request),
+                false
+            ),
         _ -> |responses|::project_items_move_item_response_default()
     }
 }
@@ -42,7 +99,8 @@ machine run(
     state: @mutable |session|::EngineUnprivilegedState,
     directory: @[u8],
     sources: @|list|::ProjectPathList,
-    relative: @[u8]
+    relative: @[u8],
+    create_target: bool
 ) -> |responses|::ProjectItemsMoveItemResponse
     reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
     blocks?
@@ -57,13 +115,15 @@ machine run(
     match length > 0 && length < 512 {
         true -> {
             let parent: @[u8] = @target [0..length];
-            let valid: bool = |mutation|::known_directory(@state.project_manager.opened_project, parent) && blocks? |folder|::ancestors(
-                parent,
-                directory.length
-            );
-            let ready: bool = match valid {
-                true -> blocks? |listing|::read_project(directory, @mutable state.project_load.document, @mutable state.project_load.project.project_info),
-                false -> false
+            let loaded: bool = (blocks? |folder|::is_directory(directory)) && (blocks? |listing|::read_project(
+                directory,
+                @mutable state.project_load.document,
+                @mutable state.project_load.project.project_info
+            ));
+            let ready: bool = match {
+                !loaded -> false,
+                create_target && relative.length <= parent.length -> blocks? ensure_target(parent, parent.length - relative.length),
+                _ -> |mutation|::known_directory(@state.project_manager.opened_project, parent) && (blocks? |folder|::ancestors(parent, directory.length))
             };
             match ready {
                 true -> blocks? move_all(@mutable state.project_manager.opened_project, directory, sources, parent, @mutable moved, 0),
@@ -80,6 +140,50 @@ machine run(
     |responses|::ProjectItemsMoveItemResponse {
         success: saved && count == sources.path_count,
         moved_project_item_count: count
+    }
+}
+
+// Validate the entire relative suffix before creating any missing
+// components. Inspect each directory without following reparse points.
+machine ensure_target(
+    path: @[u8],
+    start: u64
+) -> bool
+    reaches |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation
+    blocks?
+{
+    transition start < path.length && path.length <= 512 && |requested|::valid_components(@path[start..path.length]) {
+        true -> blocks? create(path, start),
+        false -> false
+    }
+
+    machine create(
+        path: @[u8],
+        cursor: u64
+    ) -> bool
+        blocks?
+        terminates by (cursor, 512u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition {
+            cursor == path.length -> blocks? ensure(path),
+            cursor >= path.length || cursor >= 512 -> false,
+            path[cursor] == 47 && !(blocks? ensure(@path[0..cursor])) -> false,
+            _ -> blocks? create(path, cursor + 1)
+        }
+    }
+
+    machine ensure(
+        directory: @[u8]
+    ) -> bool
+        blocks?
+    {
+        transition blocks? |folder|::is_directory(directory) {
+            true -> true,
+            false -> {
+                _ = blocks? |folder|::reserve(directory);
+                blocks? |folder|::is_directory(directory)
+            }
+        }
     }
 }
 
