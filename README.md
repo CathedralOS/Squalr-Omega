@@ -292,8 +292,9 @@ project root. Escape cancels the drag. A move never overwrites an existing
 name. If only some items move, the tree refreshes and shows **Move
 incomplete**.
 
-With the project tree focused, press **Ctrl+C** to copy or **Ctrl+X**
-to cut, then **Ctrl+V** to paste. Choose a destination folder, select a
+With the project tree focused, press **Ctrl+C** or **Ctrl+Insert** to
+copy, **Ctrl+X** or **Shift+Delete** to cut, and **Ctrl+V** or
+**Shift+Insert** to paste. Choose a destination folder, select a
 file to use its parent, or clear the selection to use the project root.
 Selecting a folder includes its contents once, even if a child is also
 selected. You can paste up to 64 selected files or folders at once.
