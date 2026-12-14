@@ -338,7 +338,14 @@ options and flags. As in the Rust desktop, the engine and its views
 show command results. Use the Settings pane to check a change.
 The Windows prompt runs Settings, Plugins, `registry get-metadata`,
 `trackable-tasks list` and `trackable-tasks cancel --task-id <id>`.
-Like the pinned Rust command, `list` returns an empty acknowledgment.
+Like the pinned Rust command, `trackable-tasks list` returns an empty acknowledgment.
+
+Enter `project list` to print the saved names in Project Explorer order.
+For example, `project create -n 'Inbox Ω'` creates a project without
+opening it. Use `project open -n 'Inbox Ω'` to open it and `project close`
+to return to the list. Both create and open accept `-p` for a directory
+path. Use `project open -b` to choose a directory in the folder picker.
+Cancelling the dialog keeps the current project open.
 
 With a project open, enter `project export` to write the project and its
 items to `export/<project name>.json` inside the project folder. On the
@@ -441,8 +448,10 @@ Run the executable in a fresh scratch directory with a short absolute
 path so Windows can create the long fixture's project directory.
 The scratch directory should contain only `project_settings.json` with
 `{"projects_root":"./project_edit_check","project_update_interval_ms":200}`.
-The check requires that root, creates two projects there, rejects invalid
-and duplicate names, and renames the second project to `Café Ω`.
+The check requires that root. It lists the empty directory, creates
+a project at the root and opens it with no arguments. It then creates
+two child projects, rejects invalid and duplicate names and renames
+the second project to `Café Ω`.
 It verifies Unicode paste and rejects an oversized paste using private
 text blocks. It opens the empty project, creates a folder and two children,
 then reopens it to verify the names and order. It submits `project export`
@@ -458,7 +467,10 @@ pane, then deletes two sibling folders including selected descendants.
 It reopens the project to verify the remaining folder and its saved order,
 then checks partial deletion when one name disappears during confirmation.
 It checks Cancel before confirming deletion of the renamed project.
-The first project must remain. The check also creates a nested project
+The first project must remain. The check exercises Output creation,
+listing, opening by name and path, folder selection, cancellation and
+closing. It verifies that a failed load preserves the open project and
+that a submitted command runs only once. It also creates a nested project
 with a 498-byte UTF-8 path. It rejects a longer create and rename, then
 loads the original path with and without a final backslash and checks
 the full 512-byte item directory path.
