@@ -348,6 +348,17 @@ path. Use `project open -b` to choose a directory in the folder picker.
 Cancelling the dialog keeps the current project open. Use `project save`
 to write pending changes, including plugin settings changed with commands.
 
+Use `project rename -p 'Projects/Inbox Ω' -n 'Archive Ω'` with the
+current folder path and a new name. This moves the project within its
+parent directory. If the project was open, Explorer reloads its tree.
+If the reload fails, the folder keeps the new name and the project closes.
+
+**Submitting `project delete` in Output immediately deletes the project
+folder and its contents without confirmation.** Supply the project name
+with `-n` or the folder path with `-p`. A path takes precedence. Only a
+closed project directly under the configured projects folder can be
+deleted. The Delete button in Project Explorer still asks for confirmation.
+
 With a project open, enter `project export` to write the project and its
 items to `export/<project name>.json` inside the project folder. On the
 Windows desktop, `project export --open-export-folder` also asks Explorer
@@ -445,7 +456,7 @@ Unicode project folder through the
 Windows Shell, checks cancellation and malformed paths, then opens and
 closes the project with no saved rows. No dialog appears during the check.
 
-To exercise Windows project creation and rename, build with
+To exercise Windows project edits, build with
 `omega build --profile desktop_project_edit_check squalr/build.omg`.
 Run the executable in a fresh scratch directory with a short absolute
 path so Windows can create the long fixture's project directory.
@@ -472,7 +483,11 @@ then checks partial deletion when one name disappears during confirmation.
 It checks Cancel before confirming deletion of the renamed project.
 The first project must remain. The check exercises Output creation,
 listing, opening by name and path, folder selection, cancellation and
-closing. It verifies that a failed load preserves the open project and
+closing. It renames a closed project and an open project through Output,
+checks the new tree and watch path, and verifies cleanup if reopening
+fails. It tests deletion by name and path, including rejection of the
+open project and the projects folder itself.
+It verifies that a failed open preserves the open project and
 that a submitted command runs only once. It saves plugin enablement
 and order through Output and the Plugins pane, resets the registry,
 then reopens the project to verify the stored settings. It checks that
