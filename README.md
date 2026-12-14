@@ -455,8 +455,9 @@ It checks that changing selection requires a fresh delete confirmation,
 removes the test branch and reopens the project to check its sibling.
 It also tests a refused move, a successful retry with a nested folder,
 and a batch containing a name collision. It renames a folder with a child
-and a file, saves a signed big-endian integer through Struct Viewer and
-checks the values after reopening. The project remains there for inspection.
+and a file, saves a signed big-endian integer, two floats and two Booleans
+through Struct Viewer and checks the bytes after reopening. The project
+remains there for inspection.
 
 On Linux, press F4 to select a process. The list starts with all processes.
 Use Up, Down, Home and End to navigate. Press `/` or Up on the first row to
@@ -491,7 +492,7 @@ Press `s` to browse symbol claims. Up and Down wrap through claims, Home
 and End jump to either end, and `r` refreshes the list. Return to the tree
 with `s`, Left or `h`. With an item selected, press Tab to inspect its fields
 in Struct Viewer. Up and Down wrap through fields. Use `[` and `]` to cycle
-integer display formats. Shift+Tab returns to the tree.
+integer and floating-point display formats. Shift+Tab returns to the tree.
 
 On Linux and Windows, press `n` in the tree to create a folder in the
 selected directory or beside the selected file. Enter accepts the suggested
@@ -524,10 +525,10 @@ line for failed targets.
 claim.** Press `p` on a tree item to request symbol promotion. Open a
 process with F4 first.
 
-In Struct Viewer on Windows or Linux, type a replacement Unicode string or
-decimal integer and press Enter to save it. Backspace removes one Unicode
-scalar. Ctrl+U or Escape clears the draft. Changing fields or items
-also discards the draft.
+In Struct Viewer on Windows or Linux, type a replacement Unicode string,
+decimal integer, floating-point number or Boolean (`true` or `false`).
+Press Enter to save. Backspace removes one Unicode scalar. Ctrl+U or
+Escape clears the draft. Changing fields or items also discards the draft.
 Press `r` with an empty draft to refresh. Ctrl+V quotes the next
 character so you can type a leading `r` or either bracket. A name edit
 also renames the file or folder. If a name is taken, Squalr tries a
