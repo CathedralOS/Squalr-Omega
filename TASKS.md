@@ -21,7 +21,7 @@ and upstream.json.
   temporaries off the native stack. Lift the project list, path, metadata
   file, request path count and project item limits. Support opening the export
   folder on request and verify export paths on non-Linux hosts.
-  Replace the Linux file metadata layout used for project item snapshots.
+  Replace Linux file metadata offsets in project loading and item saves.
   Lift address item link and serialized property limits. Support indirect
   item targets and the remaining type-specific details edits.
 - **UNBOUNDED-SNAPSHOT-MULTI-REGION-STORAGE.** Wire
