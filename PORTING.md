@@ -627,6 +627,15 @@ at its earliest old position. As in the pinned Rust version, renaming a
 configured item can leave a trailing slash in its saved path, including
 for a file.
 
+The Linux project item commands compare paths lexically before deleting
+or duplicating an item. As in the pinned delete executor, repeated slashes,
+`.` and cancellable `..` components cannot disguise the project directory
+or its `project_items` root. The comparison preserves leading parent
+components and distinguishes absolute paths from relative ones. It does
+not resolve symlinks or change the path passed to the filesystem. Rust's
+duplicate command only rejects the item root by path equality. The port
+shares the stricter delete check so it cannot copy either root into itself.
+
 The item file service follows the pinned `project_item_file_mutation.rs`.
 It joins runs of ASCII letters and digits with underscores, falls back to
 `project_item` for a name containing no such characters, and tries decimal
