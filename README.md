@@ -255,6 +255,12 @@ project root. Escape cancels the drag. A move never overwrites an existing
 name. If only some items move, the tree refreshes and shows **Move
 incomplete**.
 
+**Struct Viewer** shows the selected item's stored properties. When you
+select several items, it shows the fields they share, in the order and
+with the values of the first selected row in the tree. Drag the divider
+to resize the name and value columns. Use the wheel or scroll bar to
+browse longer lists. The desktop viewer is read-only.
+
 Press Delete in the tree to review up to 64 selected names. Use the wheel,
 Up, Down, Home or End to see the full list. **Enter confirms permanent
 deletion, including all contents of selected folders.** To cancel, press
@@ -326,6 +332,7 @@ Enter and Space activate the focused control. Esc dismisses a menu.
 | --- | --- |
 | Windows menu | Use the arrows to choose a window, then Enter to toggle visibility. |
 | Pane title | Left and Right switch tabs. Home and End jump to the first and last visible tabs. Enter maximizes or restores. Delete hides the current tab. |
+| Struct Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. |
 | Project Explorer | Up and Down select a project. Home and End jump to either end. Page Up and Page Down move by a pane. F5 refreshes the list. Enter opens the selection. F2 starts a rename, Enter saves and Escape cancels. In the tree, Shift+Tab moves focus to Close. |
 | Output log | Up and Down scroll by a line. Page Up and Page Down scroll by a pane. Home and End go to the oldest and newest messages. |
 | Output command line | Enter submits. Up and Down recall up to 128 commands. Left, Right, Home and End move the caret. Hold Shift to select or use Ctrl+A to select all. Backspace and Delete remove text. Ctrl+X, Ctrl+C and Ctrl+V cut, copy and paste. Menu or Shift+F10 opens the input menu. |
@@ -367,8 +374,10 @@ To check the Windows project reader, run
 skipping missing and invalid metadata, selection across changes to the
 list and refreshing against a missing directory. It rejects a broken
 item, opens a nested project, checks expand, collapse and close, and
-reads back the folder, file, selection, inline rename and Close button pixels from
-the software renderer. It also resolves a Unicode project folder through the
+reads back the folder, file, selection, inline rename and Close button
+pixels from the software renderer. It checks the Struct Viewer divider,
+label and value and rejects a stale project path. It also resolves a
+Unicode project folder through the
 Windows Shell, checks cancellation and malformed paths, then opens and
 closes the project with no saved rows. No dialog appears during the check.
 

@@ -47,6 +47,15 @@ paths and name offsets for drawing and compares full paths on refresh.
 It clears the selection when the selected path disappears. If a saved
 project falls outside the 32 visible entries, the desktop reports it.
 
+The Windows desktop Struct Viewer borrows the first selected project
+item's fields. It checks the slot against the stored path and uses the
+intersection of field names for multiple selected rows in tree order.
+It omits hidden target and address bookkeeping fields according to
+`ProjectItemDetailsProjection`. The viewer shares the TUI scalar display
+code. It preserves non-ASCII field names and capitalizes ASCII initials.
+Rust also uppercases Unicode initials. The desktop does not yet synthesize
+runtime fields, expand nested values or submit property edits.
+
 The Windows desktop and TUI share the engine's create and rename
 executors. The desktop reserves a unique `New Project` directory and
 starts inline rename, following the pinned selector. The TUI asks for
