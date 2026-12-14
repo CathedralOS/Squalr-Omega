@@ -2,10 +2,11 @@ use {omega}/language/core/authority/filesystem_authority.omg;
 use {omega}/language/core/collections/byte_observation.omg as bytes;
 use {omega}/language/core/math/nat.omg;
 use {omega}/language/core/memory/run.omg;
-use {system}/families/posix/filesystem_host.omg as posix;
+use {system}/filesystem.omg;
+use {system}/families/posix/filesystem_host.omg;
 use {system}/virtual_memory.omg as vm;
 use {squalr_engine_projects}/src/project/serialization/directory_entry.omg;
-use {squalr_engine_projects}/src/project/serialization/project_info_serialization.omg as files;
+use {squalr_engine_projects}/src/project/serialization/project_info_serialization.omg;
 use {squalr_engine_projects}/src/project/serialization/project_json_codec.omg;
 use {squalr_engine_projects}/src/project/serialization/project_serialization.omg;
 use {squalr_engine_scanning}/src/scanners/vector/virtual_memory_byte_buffer.omg as storage;
@@ -132,11 +133,11 @@ machine read_contents(
             offset == contents.length -> {
                 // Reject a file that grew after the metadata read.
                 mutable extra: [u8; 1];
-                (|posix|::PosixFilesystemHost::read(fd, @mutable extra[..], 1) == 0)
+                (|filesystem_host|::PosixFilesystemHost::read(fd, @mutable extra[..], 1) == 0)
             },
             offset < contents.length -> {
                 let left: u64 = contents.length - offset;
-                let count: i64 = |posix|::PosixFilesystemHost::read(fd, @mutable contents[offset..contents.length], left);
+                let count: i64 = |filesystem_host|::PosixFilesystemHost::read(fd, @mutable contents[offset..contents.length], left);
                 transition count > 0 && (count as u64) <= contents.length - offset {
                     true -> read_next(fd, contents, offset + (count as u64)),
                     false -> (false)
@@ -155,17 +156,13 @@ machine capture(
     cursor: @mutable SnapshotCursor
 ) -> Progress
     reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    blocks?
 {
     transition fd >= 0 {
         true -> {
-            mutable stat: [u8; 144];
-            let status: i32 = |posix|::PosixFilesystemHost::read_file_metadata(fd, @mutable stat);
-            // Linux x86-64 st_mode and st_size. Nested links to directories
-            // are not traversed by the Rust snapshot collector.
-            let kind: u8 = stat[25] & 240;
-            let size: u64 = |bytes|::load_u64_le(@stat[..], 48);
-            let result: Progress = inspect(fd, status, link, kind, size, relative, snapshot, cursor);
-            let closed: i32 = |posix|::PosixFilesystemHost::close(fd);
+            let metadata: |filesystem|::MetadataResult = blocks? |project_info_serialization|::posix_file_metadata(fd);
+            let result: Progress = inspect(fd, link, metadata, relative, snapshot, cursor);
+            let closed: i32 = |filesystem_host|::PosixFilesystemHost::close(fd);
             transition closed == 0 {
                 true -> (result),
                 false -> Progress::Failed
@@ -176,19 +173,25 @@ machine capture(
 
     machine inspect(
         fd: i32,
-        status: i32,
         link: bool,
-        kind: u8,
-        size: u64,
+        metadata: |filesystem|::MetadataResult,
         relative: @[u8],
         snapshot: @mutable [u8],
         cursor: @mutable SnapshotCursor
     ) -> Progress {
-        transition {
-            status != 0 -> Progress::Failed,
-            kind == 64 && !link -> append(fd, relative, snapshot, cursor, 0, 0),
-            kind == 128 && size < 9223372036854775808 -> append(fd, relative, snapshot, cursor, size, size + 1),
-            _ -> Progress::Failed
+        transition metadata {
+            |filesystem|::MetadataResult::Ok { meta } -> {
+                transition {
+                    // Never descend through a directory link in a snapshot.
+                    !link && |filesystem|::metadata_is_dir(@meta) -> append(fd, relative, snapshot, cursor, 0, 0),
+                    |filesystem|::metadata_is_file(@meta) && meta.length >= 0 -> {
+                        let size: u64 = meta.length as u64;
+                        append(fd, relative, snapshot, cursor, size, size + 1)
+                    },
+                    _ -> Progress::Failed
+                }
+            },
+            |filesystem|::MetadataResult::Error { .. } -> Progress::Failed
         }
     }
 
@@ -256,7 +259,7 @@ machine next_directory(
                             cursor.prefix_len = |project_path_utils|::copy_path_bytes(prefix, @mutable cursor.prefix);
                             transition len > 0 && len <= 512 {
                                 true -> {
-                                    cursor.directory = |files|::posix_open_plain(@full[0..len], 65536);
+                                    cursor.directory = |project_info_serialization|::posix_open_plain(@full[0..len], 65536);
                                     cursor.position = 0;
                                     cursor.offset = 0;
                                     cursor.length = 0;
@@ -284,7 +287,7 @@ machine fill(
 {
     let fd: i32 = cursor.directory;
     mutable position: i64 = cursor.position;
-    let count: i64 = |posix|::PosixFilesystemHost::read_dir(fd, @mutable cursor.batch[..], 4096, @mutable position);
+    let count: i64 = |filesystem_host|::PosixFilesystemHost::read_dir(fd, @mutable cursor.batch[..], 4096, @mutable position);
     transition {
         count > 0 && count <= 4096 -> {
             cursor.position = position;
@@ -294,7 +297,7 @@ machine fill(
         },
         count == 0 -> {
             cursor.directory = -1;
-            transition |posix|::PosixFilesystemHost::close(fd) == 0 {
+            transition |filesystem_host|::PosixFilesystemHost::close(fd) == 0 {
                 true -> Progress::Advanced,
                 false -> Progress::Failed
             }
@@ -308,6 +311,7 @@ machine child(
     cursor: @mutable SnapshotCursor
 ) -> Progress
     reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    blocks?
 {
     let total: u64 = cursor.length;
     let prefix_len: u64 = cursor.prefix_len;
@@ -327,8 +331,8 @@ machine child(
                             let len: u64 = join(@cursor.prefix[0..prefix_len], name, @mutable relative);
                             transition len > 0 && len <= 512 {
                                 true -> {
-                                    let fd: i32 = |posix|::PosixFilesystemHost::open_at(cursor.directory, name, 2048);
-                                    transition capture(fd, entry.kind == 10, @relative[0..len], snapshot, cursor) {
+                                    let fd: i32 = |filesystem_host|::PosixFilesystemHost::open_at(cursor.directory, name, 2048);
+                                    transition blocks? capture(fd, entry.kind == 10, @relative[0..len], snapshot, cursor) {
                                         Progress::Advanced -> {
                                             cursor.offset = entry.next_off;
                                             Progress::Advanced
@@ -355,10 +359,11 @@ machine collect(
     cursor: @mutable SnapshotCursor
 ) -> Progress
     reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    blocks?
     terminates?
 {
-    transition advance(source, snapshot, cursor) {
-        Progress::Advanced -> collect(source, snapshot, cursor),
+    transition blocks? advance(source, snapshot, cursor) {
+        Progress::Advanced -> blocks? collect(source, snapshot, cursor),
         Progress::Need { size } -> Progress::Need { size: size },
         Progress::Complete -> Progress::Complete,
         Progress::Failed -> Progress::Failed
@@ -368,12 +373,14 @@ machine collect(
         source: @[u8],
         snapshot: @mutable [u8],
         cursor: @mutable SnapshotCursor
-    ) -> Progress {
+    ) -> Progress
+        blocks?
+    {
         transition {
-            cursor.used == 0 -> capture(|files|::posix_open_plain(source, 2048), false, "", snapshot, cursor),
+            cursor.used == 0 -> blocks? capture(|project_info_serialization|::posix_open_plain(source, 2048), false, "", snapshot, cursor),
             cursor.directory < 0 -> next_directory(source, snapshot, cursor),
             cursor.offset == cursor.length -> fill(cursor),
-            _ -> child(snapshot, cursor)
+            _ -> blocks? child(snapshot, cursor)
         }
     }
 }
@@ -386,16 +393,16 @@ machine write_entry(
     reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
 {
     transition directory {
-        true -> (|posix|::PosixFilesystemHost::create_dir_name(path, 493) == 0),
+        true -> (|filesystem_host|::PosixFilesystemHost::create_dir_name(path, 493) == 0),
         false -> {
             // O_WRONLY | O_CREAT | O_EXCL. A concurrent creator must
             // never turn a duplicate into an overwrite.
-            let fd: i32 = |files|::posix_open_plain(path, 193);
+            let fd: i32 = |project_info_serialization|::posix_open_plain(path, 193);
             transition fd >= 0 {
                 true -> {
-                    let mode: i32 = |posix|::PosixFilesystemHost::set_file_permissions(fd, 420);
+                    let mode: i32 = |filesystem_host|::PosixFilesystemHost::set_file_permissions(fd, 420);
                     let ok: bool = |project_json_codec|::project_fd_write_all(fd, contents);
-                    let closed: i32 = |posix|::PosixFilesystemHost::close(fd);
+                    let closed: i32 = |filesystem_host|::PosixFilesystemHost::close(fd);
                     (mode == 0 && ok && closed == 0)
                 },
                 false -> (false)
@@ -443,13 +450,14 @@ public machine duplicate_project_item_from_snapshot(
 ) -> bool
     reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
     reaches |vm|::OsPageMemory
+    blocks?
     terminates?
     crashes? Trap
     crashes? Abort
 {
     mutable cursor: SnapshotCursor = SnapshotCursor { directory: -1, destination_len: destination.length, .. };
     transition |storage|::vm_byte_buffer_allocate(4096) {
-        |storage|::VmByteBufferResult::Ok { buffer } -> resume(source, destination, @mutable cursor, move buffer),
+        |storage|::VmByteBufferResult::Ok { buffer } -> blocks? resume(source, destination, @mutable cursor, move buffer),
         |storage|::VmByteBufferResult::Failed { .. } -> (false)
     }
 
@@ -459,19 +467,20 @@ public machine duplicate_project_item_from_snapshot(
         cursor: @mutable SnapshotCursor,
         buffer: |storage|::VirtualMemoryByteBuffer
     ) -> bool
+        blocks?
         terminates?
         crashes? Trap
         crashes? Abort
     {
         mutable active: |storage|::VirtualMemoryByteBuffer = move buffer;
-        let progress: Progress = collect(source, |run|::Run::as_mut_slice(@mutable active.storage), cursor);
+        let progress: Progress = blocks? collect(source, |run|::Run::as_mut_slice(@mutable active.storage), cursor);
         transition progress {
             Progress::Complete -> {
                 let written: bool = write_snapshot(destination, |run|::Run::as_slice(@active.storage), cursor.used, 0);
                 |storage|::vm_byte_buffer_release(move active);
                 (written)
             },
-            Progress::Need { size } -> grow(source, destination, cursor, move active, size),
+            Progress::Need { size } -> blocks? grow(source, destination, cursor, move active, size),
             _ -> {
                 |storage|::vm_byte_buffer_release(move active);
                 failed(cursor)
@@ -486,6 +495,7 @@ public machine duplicate_project_item_from_snapshot(
         buffer: |storage|::VirtualMemoryByteBuffer,
         size: u64
     ) -> bool
+        blocks?
         terminates?
         crashes? Trap
         crashes? Abort
@@ -498,7 +508,7 @@ public machine duplicate_project_item_from_snapshot(
                 let copied: bool = transfer(|run|::Run::as_mut_slice(@mutable larger.storage), @buffer, cursor.used);
                 |storage|::vm_byte_buffer_release(move buffer);
                 transition copied {
-                    true -> resume(source, destination, cursor, move larger),
+                    true -> blocks? resume(source, destination, cursor, move larger),
                     false -> {
                         |storage|::vm_byte_buffer_release(move larger);
                         failed(cursor)
@@ -539,7 +549,7 @@ public machine duplicate_project_item_from_snapshot(
     ) -> bool {
         transition cursor.directory >= 0 {
             true -> {
-                _ = |posix|::PosixFilesystemHost::close(cursor.directory);
+                _ = |filesystem_host|::PosixFilesystemHost::close(cursor.directory);
                 (false)
             },
             false -> (false)

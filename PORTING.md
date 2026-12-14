@@ -703,10 +703,11 @@ on request is still pending.
 
 Project item duplication collects a snapshot before creating the copy.
 Its page buffer grows with the relative paths and file contents. As in
-Rust, a directory can be copied into itself. The current implementation
-uses Linux x86-64 directory records and file metadata, and checks the
-512-byte destination path limit during collection. It refuses special
-files and files whose length changes during the read. A destination
+Rust, a directory can be copied into itself. The collector gets the file
+type and length from Omega's `Filesystem::metadata` on the same open
+descriptor it reads. It still uses Linux directory records and checks
+the 512-byte destination path limit during collection. It refuses
+special files and files whose length changes during the read. A destination
 containing a parent traversal below the project items root falls back
 to that root. Destination entries are created exclusively to avoid
 overwriting a file created after the name check.
