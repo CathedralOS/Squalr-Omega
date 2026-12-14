@@ -71,7 +71,16 @@ workspace and closes each directory before reading the next. It refuses
 reparse roots and skips nested reparse points where Rust follows links.
 The current bounds are 256 items including the root, 512 bytes per path
 and 64 KiB per item file. A failed read leaves the active project intact.
-The native folder picker and file change monitoring are still pending.
+File change monitoring is still pending.
+
+The Windows desktop owns the modal folder picker so the system dialog
+can use the main window as its owner. The pinned Rust engine opens the
+dialog inside the request executor. Here the desktop resolves the
+selected folder and sends the usual directory request. A cancelled
+dialog leaves the list and selection alone. The open tree takes its
+title from the chosen directory, which can be outside the saved list.
+The Windows loader accepts directory paths up to 499 UTF-8 bytes to
+leave room for `/project.json`.
 
 The desktop opens the selected project on double-click or keyboard
 activation. The engine builds the same manifest-ordered path graph for

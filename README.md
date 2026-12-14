@@ -228,6 +228,11 @@ to dismiss the prompt. **Confirming Delete permanently removes the
 project directory and all its files.**
 
 Double-click a project or select it and press Enter to open its item tree.
+On Windows, **Browse** opens the system folder picker. Choose the folder
+containing `project.json`. You can open a project outside the saved list
+without changing the configured root. Cancel keeps the current selection.
+Close returns to the saved list.
+
 Click a folder's plus or minus sign or double-click its row to expand or
 collapse it. Right expands a folder or moves to its first child. Left
 collapses a folder or selects its parent. Click **New Folder** to create
@@ -256,7 +261,7 @@ deletion, including all contents of selected folders.** To cancel, press
 Escape or Backspace, or click Cancel. The confirmation stays separate
 from the command for deleting a whole project.
 
-To choose a folder, place `project_settings.json` beside the executable.
+To change the saved-project root, place `project_settings.json` beside the executable.
 For example, use `{"projects_root":"D:/Projects","project_update_interval_ms":200}`.
 By default the desktop looks in the Squalr folder under Documents.
 
@@ -363,7 +368,9 @@ skipping missing and invalid metadata, selection across changes to the
 list and refreshing against a missing directory. It rejects a broken
 item, opens a nested project, checks expand, collapse and close, and
 reads back the folder, file, selection, inline rename and Close button pixels from
-the software renderer.
+the software renderer. It also resolves a Unicode project folder through the
+Windows Shell, checks cancellation and malformed paths, then opens and
+closes the project with no saved rows. No dialog appears during the check.
 
 To exercise Windows project creation and rename, build with
 `omega build --profile desktop_project_edit_check squalr/build.omg`.
