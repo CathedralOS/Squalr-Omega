@@ -1,0 +1,190 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {squalr_engine_api}/src/commands/project_items/create/project_items_create_request.omg as requests;
+use {squalr_engine_api}/src/commands/project_items/create/project_items_create_response.omg as responses;
+use {squalr_engine_api}/src/structures/projects/project.omg;
+use {squalr_engine_api}/src/structures/projects/project_items/project_item.omg;
+use {squalr_engine_api}/src/structures/projects/project_items/project_item_ref.omg as reference;
+use {squalr_engine_projects}/src/project/serialization/project_serialization.omg as serialization;
+use {squalr_engine_projects}/src/project/serialization/project_tree_loader.omg as tree;
+use {squalr_engine_projects}/src/project/serialization/project_json_codec.omg as codec;
+use {squalr_engine_session}/src/engine_unprivileged_state.omg as session;
+use {squalr_engine_session}/src/projects/project_manager.omg as manager;
+use {squalr_engine_session}/src/settings/windows_settings_files.omg as documents;
+use src/command_executors/project/list/windows_project_list.omg as listing;
+use src/command_executors/project/windows_project_folder.omg as folder;
+use src/command_executors/project_items/create/project_item_factory.omg;
+use src/command_executors/project_items/project_item_path_utils.omg as paths;
+use src/command_executors/project_items/project_item_sort_order.omg as sort;
+use src/command_executors/project_items/windows_project_item_mutation.omg as mutation;
+use src/command_executors/project_items/windows_project_item_order.omg as order;
+use src/command_executors/project_items/windows_project_item_paths.omg as requested;
+
+// Explicit command paths can name missing directories. Buttons and
+// keyboard shortcuts still require the parent the user selected.
+public machine execute(
+    state: @mutable |session|::EngineUnprivilegedState,
+    request: @|requests|::ProjectItemsCreateRequest
+) -> |responses|::ProjectItemsCreateResponse
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+{
+    mutable result: |responses|::ProjectItemsCreateResponse = |responses|::project_items_create_response_new();
+    mutable buffer: [u8; 512];
+    let size: u64 = |paths|::copy_opened_project_directory(@state.project_manager.opened_project, @mutable buffer);
+    match state.project_manager.has_opened_project && size > 0 && size <= 499 {
+        true -> {
+            let directory: @[u8] = @buffer[0..size];
+            let ready: bool = blocks? stage(@mutable state.project_load, directory, request, @mutable result);
+            match ready {
+                true -> {
+                    // The new entry exists on disk. Keep it visible even if
+                    // saving the manifest fails and retain its dirty order.
+                    |sort|::normalize_project_item_sort_order(@mutable state.project_load.project, directory);
+                    result.success = blocks? |order|::save(@mutable state.project_load, directory);
+                    |manager|::project_manager_set_opened_project(@mutable state.project_manager, @state.project_load.project);
+                    |session|::engine_unprivileged_state_notify_project_items_changed(state);
+                },
+                false -> {}
+            };
+        },
+        false -> {}
+    };
+    result
+}
+
+machine stage(
+    context: @mutable |serialization|::ProjectLoadContext,
+    directory: @[u8],
+    request: @|requests|::ProjectItemsCreateRequest,
+    result: @mutable |responses|::ProjectItemsCreateResponse
+) -> bool
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+{
+    mutable parent: [u8; 512];
+    let path: @[u8] = |requests|::project_items_create_request_get_parent_directory_path(request);
+    let length: u64 = |requested|::relative(directory, path, @mutable parent);
+    transition {
+        length > 0 && length <= 512 && request.is_directory -> {
+            let name: @[u8] = |requests|::project_items_create_request_get_project_item_name(request);
+            mutable joined: [u8; 512];
+            let size: u64 = match name.length > 0 && name[0] != 47 && name[0] != 92 && length < 512 && name.length < 512 - length {
+                true -> |serialization|::append_path_component(@parent[0..length], name, @mutable joined),
+                false -> 0
+            };
+            let count: u64 = match size > 0 && size <= 512 {
+                true -> |requested|::relative("", @joined[0..size], @mutable parent),
+                false -> 0
+            };
+            transition count > 0 && count <= 512 {
+                true -> blocks? prepare(context, directory, request, @parent[0..count], result),
+                false -> false
+            }
+        },
+        request.is_directory -> false,
+        length > 0 && length <= 512 -> blocks? prepare(context, directory, request, @parent[0..length], result),
+        // The pinned file creator falls back to the item root if the
+        // supplied parent is outside the tree.
+        _ -> blocks? prepare(context, directory, request, |project|::project_get_project_directory_name(), result)
+    }
+}
+
+// Read the metadata before creating any directories. Load the tree after
+// making the parents so they count towards capacity before publication.
+machine prepare(
+    context: @mutable |serialization|::ProjectLoadContext,
+    directory: @[u8],
+    request: @|requests|::ProjectItemsCreateRequest,
+    parent: @[u8],
+    result: @mutable |responses|::ProjectItemsCreateResponse
+) -> bool
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+{
+    let length: u64 = parent.length;
+    transition directory.length < 512 && length < 512 - directory.length {
+        true -> {
+            mutable buffer: [u8; 512];
+            let end: u64 = |serialization|::append_path_component(directory, parent, @mutable buffer);
+            transition end >= length && end <= 512 && (blocks? |folder|::is_directory(directory)) && (blocks? |listing|::read_project(
+                    directory,
+                    @mutable context.document,
+                    @mutable context.project.project_info
+                )) {
+                true -> blocks? create(context, directory, @buffer[0..end], end - length, request, result),
+                false -> false
+            }
+        },
+        false -> false
+    }
+}
+
+machine create(
+    context: @mutable |serialization|::ProjectLoadContext,
+    directory: @[u8],
+    parent: @[u8],
+    start: u64,
+    request: @|requests|::ProjectItemsCreateRequest,
+    result: @mutable |responses|::ProjectItemsCreateResponse
+) -> bool
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+{
+    let loaded: bool = (blocks? |requested|::ensure_directory(parent, start)) && (blocks? |tree|::load(context, directory));
+    transition {
+        !loaded || !|mutation|::known_directory(@context.project, parent) -> false,
+        request.is_directory -> {
+            |responses|::project_items_create_response_set_created_project_item_path(result, parent);
+            true
+        },
+        _ -> {
+            mutable stem: [u8; 256];
+            let size: u64 = |paths|::sanitize_file_name_component(|requests|::project_items_create_request_get_project_item_name(request), @mutable stem);
+            mutable file: [u8; 512];
+            let length: u64 = match size > 0 && size <= 256 {
+                true -> blocks? |requested|::unique_child(@context.project, "", parent, @stem[0..size], ".json", @mutable file),
+                false -> 0
+            };
+            transition length > 0 && length <= 512 && (blocks? publish(context, directory, @file[0..length], request)) {
+                true -> {
+                    |responses|::project_items_create_response_set_created_project_item_path(result, @file[0..length]);
+                    true
+                },
+                false -> false
+            }
+        }
+    }
+}
+
+// Write a complete JSON file without replacing a concurrent creator.
+// The session only takes ownership of the staged item after publication.
+machine publish(
+    context: @mutable |serialization|::ProjectLoadContext,
+    directory: @[u8],
+    file: @[u8],
+    request: @|requests|::ProjectItemsCreateRequest
+) -> bool
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation
+    blocks?
+{
+    transition |project_item_factory|::build(request, @mutable context.pending_item) {
+        true -> {
+            mutable json: [u8; 65536];
+            let size: u64 = |codec|::encode_project_item_json(@context.pending_item, @mutable json[..]);
+            let key: |reference|::ProjectItemRef = |reference|::project_item_ref_new(file);
+            |project_item|::project_item_set_has_unsaved_changes(@mutable context.pending_item, false);
+            let inserted: bool = |project|::project_insert_project_item_parts(@mutable context.project, @key, @context.pending_item);
+            mutable temporary: [u8; 512];
+            let length: u64 = |serialization|::append_path_component(directory, "item.tmp", @mutable temporary);
+            transition inserted && length > 0 && length <= 512 && size > 0 && size <= 65536 {
+                true -> blocks? |documents|::publish_document(file, @temporary[0..length], @json[0..size], true),
+                false -> false
+            }
+        },
+        false -> false
+    }
+}
