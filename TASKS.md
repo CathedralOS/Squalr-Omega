@@ -70,7 +70,9 @@ and upstream.json.
   - Investigate the Stage 06 `memory access has no complete live backing`
     diagnostic in `upsert_in_existing_module` when routing project and item
     deletion through `Filesystem::remove_dir_all` with blocking calls.
-  - Resolve the Psi synchronization refusal in the verifier, Windows
-    desktop tests and Linux filesystem calling policy. Verify the host binding for
-    `LinuxStripThreadIo::pthread_create_strip`, then recheck the earlier
-    `VerifiedValueMissing(ValueId(8))` on `squalr-tests`.
+  - Recheck Linux filesystem calling policy during package review.
+  - Resolve the native synchronization refusal for callback applications
+    (machine 0, tag 152) when building `squalr-tests` for `linux_x86_64`.
+    Recheck the earlier `VerifiedValueMissing(ValueId(8))` after admission.
+  - Provide the missing Psi host binding for
+    `LinuxStripThreadIo::pthread_create_strip` and verify headless execution.
