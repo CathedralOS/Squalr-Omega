@@ -546,9 +546,22 @@ marker comes from the engine's opened project. The Rust pane clears its
 local selection of the active project when that project is deleted. On
 Linux the port closes the corresponding engine session too, so the
 privileged catalog and watcher cannot retain deleted state. On Windows
-the project must be closed before deletion. Opening and closing
-borrow the project catalog directly for the same registry update that
-handles a set-project-symbols request.
+the project must be closed before deletion.
+
+Opening and closing a project now run the set-project-symbols request
+executor. The pinned Rust `project_symbol_sync.rs` sends an owned catalog
+and waits for a reply. Standalone Omega dispatch is synchronous, so
+`RegistrySetProjectSymbolsRequest` borrows the live modules, layouts,
+resolvers and claims until the executor returns. The registry keeps its
+own copies of accepted layouts. An invalid count leaves the registry
+unchanged. The default request installs an empty catalog.
+
+On `linux_x86_64`, Omega's `size_of` measured `PrivilegedCommand` at
+29,813,296 bytes on `af9a788` and 92,232 bytes on `0a2a285`. The
+29,813,280-byte catalog remains in project storage. The `project_storage`
+profile overwrites the source after dispatch, tries an invalid count,
+checks the installed layout, then clears it and verifies the generation
+and notification count.
 
 The item tree borrows the standalone engine's opened project on
 refresh. It keeps paths and indices into the engine's 256 item slots so
@@ -872,9 +885,11 @@ child, so a file manager that stays in the foreground can delay the
 next prompt.
 
 The macOS provider uses `/usr/bin/open`. Native verification is blocked
-by the CLI's stack use. Omega `8339bcbde45d` reported the same
-1,431,207,520-byte call path on `macos_arm64` for Squalr `c9611dd` and
-with the folder opener enabled. The macOS loader supplies 8 MiB.
+by the CLI's stack use. With the same compiler from Omega PR #16930,
+`omega build --target macos_arm64 squalr-cli/build.omg` reported a
+1,431,207,520-byte call path for Squalr `af9a788` and 992,184,880 bytes
+for `0a2a285` with borrowed project symbols. The loader supplies 8 MiB,
+including 64 KiB reserved for loader and host calls.
 
 Project item duplication snapshots each source before creating its copy.
 This allows a directory to be copied into itself, as in Rust. Both hosts
