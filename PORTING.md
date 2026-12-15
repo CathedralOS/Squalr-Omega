@@ -41,9 +41,9 @@ Listing does not create directories. The Windows document reader skips
 metadata files that are reparse points.
 
 The standalone desktop refresh is synchronous on first display and on
-request. The page-backed list retains up to 32 validated snapshots with
-512-byte paths and 128 KiB of metadata each. The selector holds only the
-paths and name offsets for drawing and compares full paths on refresh.
+request. The page-backed list reuses one 128 KiB metadata buffer and
+retains up to 32 validated paths of up to 512 bytes each. The selector
+draws names by offset and compares full paths on refresh.
 It clears the selection when the selected path disappears. If a saved
 project falls outside the 32 visible entries, the desktop reports it.
 
@@ -512,10 +512,10 @@ exit. Invalid input is discarded without swallowing a following command.
 As in the Rust panes, process and project search accept printable ASCII
 and the project name editor uses its narrower character set.
 
-The TUI refreshes Project Explorer at startup and on request. Linux uses
-the CLI's project list executor. Windows uses the desktop reader. The
-engine writes the response directly into the page-backed session. The
-pane filters indices into the 32-entry snapshot and preserves selection
+The TUI refreshes Project Explorer at startup and on request. Linux shares
+the CLI's directory reader. Windows uses the desktop reader. The
+engine writes validated paths directly into the page-backed session. The
+pane filters indices into the 32-entry page and preserves selection
 by directory across refreshes. Search
 uses ASCII case folding and a separate growable buffer so switching panes
 keeps an unfinished settings edit. Listing and project changes have
@@ -575,9 +575,9 @@ Unprivileged dispatch transfers the response to its caller. A typed
 consumer that requested a different response returns the original pages
 to the next consumer. Replacing an unread mailbox releases its contents.
 The CLI releases the response after printing and checking export status.
-With the item and symbol lists on pages, the ordinary project directory
-listing determines the inline size of `UnprivilegedCommandResponse` at
-4,211,224 bytes, down from 48,466,704.
+With all three lists on pages, the largest project item response
+determines the inline size of `UnprivilegedCommandResponse`. Native Linux
+x86-64 measurement put it at 69,440 bytes, down from 4,211,224.
 
 The item tree borrows the standalone engine's opened project on
 refresh. It keeps paths and indices into the engine's 256 item slots so
@@ -749,21 +749,28 @@ display formats and unassigned spans. The request retains the current
 Field errors use the existing 512-byte error buffer. The inline parser
 for HTTP requests retains its 512-byte command workspace.
 
-The current project list owns each validated `project.json` and its resolved
-file path. Use `project_list_response_get_entry` and
-`project_list_entry_decode_into` to materialize a selected `ProjectInfo`
-in caller-owned storage. Listing reuses a single session decode workspace
-and keeps the open project separate. This replaces the inline array of
-expanded catalogs that made every unprivileged command reserve nearly a
-gigabyte per response. The existing limits of 32 entries, 512 path bytes
-and 131072 JSON bytes per file still apply. Rust uses a growable vector.
+The Linux project list command reads one directory stream to the end.
+It keeps the filesystem's order and skips missing or invalid metadata.
+Rust returns a vector of decoded records. Omega stores validated paths
+and original JSON bytes in a growing buffer with two end offsets per
+project in a separate index. `decode_listed_project` loads any row into
+caller storage without reopening the file. The 72-byte response owns both
+buffers until the last consumer releases them. Allocation failure discards
+the partial list and returns `Failed`. As in Rust, the CLI prints no rows
+for this command. The 512-byte path and 131072-byte metadata limits still
+apply per project. Both interactive selectors still show at most 32 paths.
+
+The Linux `project_storage` profile links a saved symbol catalog into 257
+project directories, which grows both the index and the document buffer.
+It includes a missing file and a malformed file, removes the source tree,
+then checks all 257 names, file paths and catalogs after a typed response
+mismatch. It also checks an out-of-range lookup and a missing root.
 
 Project open, rename and item reload stage the directory tree in a shared
 session workspace. The directory walk borrows it and closes outstanding
 directories on failure. Only the live item prefix is copied into the open
 project. The depth-first walk resumes each parent's directory batch after
-visiting a child, holding one descriptor per active level. It shares the
-Linux directory record parser with project listing. The loader uses
+visiting a child, holding one descriptor per active level. The loader uses
 `Filesystem::metadata` on the open child descriptor. A directory named
 `folder.json` is still a directory. A non-directory with the JSON
 extension must resolve to a regular file, including through a symlink.
@@ -917,6 +924,7 @@ by the CLI's stack use. With the same compiler from Omega PR #16930,
 for `0a2a285` with borrowed project symbols. With one catalog per list
 response, Omega `4495bdb15173` reported 789,389,120 bytes. With both list
 snapshots on pages, Omega `1dacdb745b2d` reported 654,831,888 bytes.
+Moving the directory listing to pages left this maximum unchanged.
 The loader supplies 8 MiB, including 64 KiB reserved for loader and host
 calls.
 

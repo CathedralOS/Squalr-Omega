@@ -1,176 +1,225 @@
-use {squalr_engine_projects}/src/project/serialization/directory_entry.omg;
 use {omega}/language/core/authority/filesystem_authority.omg;
-use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/collections/byte_observation.omg as bytes;
 use {squalr_engine_api}/src/commands/project/list/project_list_request.omg;
 use {squalr_engine_api}/src/structures/projects/project_info.omg;
-use {squalr_engine_api}/src/commands/project/list/project_list_response.omg;
-use {squalr_engine_projects}/src/project/serialization/project_info_serialization.omg;
-use {squalr_engine_projects}/src/project/serialization/project_serialization.omg;
+use {squalr_engine_api}/src/commands/project/list/project_list_response.omg as listing;
+use {squalr_engine_projects}/src/project/serialization/project_info_serialization.omg as metadata;
+use {squalr_engine_projects}/src/project/serialization/project_serialization.omg as project;
 use {squalr_engine_projects}/src/settings/project_settings_config.omg;
-use {system}/families/posix/filesystem_host.omg as posix_filesystem_host;
+use {system}/filesystem.omg;
+use {system}/filesystem_host.omg as paths;
+use {system}/virtual_memory.omg as vm;
 
-// Port of command_executors/project/list/project_list_request_executor.rs —
-// enumerates subdirectories of the projects root and loads each valid
-// `project.json` into the next response entry using one decode workspace.
 public data ProjectListRequestExecutor {}
 
 public machine project_list_request_executor_execute(
-    request: @|project_list_request|::ProjectListRequest,
-    scratch: @mutable |project_info|::ProjectInfo
-) -> |project_list_response|::ProjectListResponse
+    _request: @|project_list_request|::ProjectListRequest,
+    scratch: @mutable |project|::ProjectLoadContext
+) -> |listing|::ProjectListResponse
     reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    reaches |vm|::OsPageMemory
+    blocks?
+    terminates?
+    crashes? Trap
+    crashes? Abort
 {
-    mutable response: |project_list_response|::ProjectListResponse;
-    execute_into(request, scratch, @mutable response);
-    (response)
+    blocks? list_at(|project_settings_config|::project_settings_config_default_projects_root(), scratch)
 }
 
-// Persistent clients can refresh their snapshot in place without a
-// multi-megabyte return temporary on the native stack.
+// Retain every valid document in directory order, using a single open
+// stream even when the response grows. A missing root is an empty list.
+public machine list_at(
+    root: @[u8],
+    scratch: @mutable |project|::ProjectLoadContext
+) -> |listing|::ProjectListResponse
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    reaches |vm|::OsPageMemory
+    blocks?
+    terminates?
+    crashes? Trap
+    crashes? Abort
+{
+    transition root.length > 0 && |bytes|::no_nul(root) {
+        true -> {
+            transition blocks? open(root) {
+                |filesystem|::OpenDirResult::Ok { directory } -> {
+                    mutable stream: |filesystem|::ReadDir = move directory;
+                    let response: |listing|::ProjectListResponse = blocks? collect(@mutable stream, root, scratch, |listing|::project_list_response_new());
+                    _ = blocks? |filesystem|::Filesystem::close_dir(move stream);
+                    move response
+                },
+                |filesystem|::OpenDirResult::Error { .. } -> |listing|::ProjectListResponse::Empty
+            }
+        },
+        false -> |listing|::ProjectListResponse::Empty
+    }
+
+    machine collect(
+        stream: @mutable |filesystem|::ReadDir,
+        root: @[u8],
+        scratch: @mutable |project|::ProjectLoadContext,
+        response: |listing|::ProjectListResponse
+    ) -> |listing|::ProjectListResponse
+        blocks?
+        terminates?
+        crashes? Trap
+        crashes? Abort
+    {
+        transition response in |listing|::ProjectListResponse::Failed {
+            true -> move response,
+            false -> {
+                transition blocks? next_valid(stream, root, @mutable scratch.document, @mutable scratch.project.project_info) {
+                    true -> {
+                        let next: |listing|::ProjectListResponse = |listing|::append(move response, @scratch.document);
+                        blocks? collect(stream, root, scratch, move next)
+                    },
+                    false -> move response
+                }
+            }
+        }
+    }
+}
+
+// The terminal selector borrows a page of paths from its persistent state.
 public machine execute_into(
     _request: @|project_list_request|::ProjectListRequest,
     scratch: @mutable |project_info|::ProjectInfo,
-    response: @mutable |project_list_response|::ProjectListResponse
+    page: @mutable |listing|::ProjectListPage
 )
     reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    blocks?
+    terminates?
 {
-    response.project_info_count = 0;
-    let root_slice: @[u8] = |project_settings_config|::project_settings_config_default_projects_root();
-    scan_root(root_slice, scratch, response);
+    page.project_info_count = 0;
+    blocks? read_page(|project_settings_config|::project_settings_config_default_projects_root(), scratch, page)
 
-    machine scan_root(
-        root_slice: @[u8],
+    machine read_page(
+        root: @[u8],
         scratch: @mutable |project_info|::ProjectInfo,
-        response: @mutable |project_list_response|::ProjectListResponse
-    ) {
-        let fd: i32 = |project_info_serialization|::posix_open_plain(root_slice, 65536);
-        transition fd >= 0 {
+        page: @mutable |listing|::ProjectListPage
+    )
+        blocks?
+        terminates?
+    {
+        transition root.length > 0 && |bytes|::no_nul(root) {
             true -> {
-                batches(fd, root_slice, scratch, response, 0);
-                _ = |posix_filesystem_host|::PosixFilesystemHost::close(fd);
-            },
-            false -> {}
-        }
-    }
-
-    machine batches(
-        fd: i32,
-        root_slice: @[u8],
-        scratch: @mutable |project_info|::ProjectInfo,
-        response: @mutable |project_list_response|::ProjectListResponse,
-        round: u64
-    )
-        terminates by (round, 32u64) -> |nat|::Nat::BoundedDistance
-    {
-        transition round < 32 {
-            true -> step_batch(fd, root_slice, scratch, response, round),
-            false -> {}
-        }
-    }
-
-    machine step_batch(
-        fd: i32,
-        root_slice: @[u8],
-        scratch: @mutable |project_info|::ProjectInfo,
-        response: @mutable |project_list_response|::ProjectListResponse,
-        round: u64
-    )
-        requires round < 32
-        terminates by (round, 32u64) -> |nat|::Nat::BoundedDistance
-    {
-        let more: bool = read_one_batch(fd, root_slice, scratch, response);
-        transition more {
-            true -> batches(fd, root_slice, scratch, response, round + 1),
-            false -> {}
-        }
-    }
-
-    machine read_one_batch(
-        fd: i32,
-        root_slice: @[u8],
-        scratch: @mutable |project_info|::ProjectInfo,
-        response: @mutable |project_list_response|::ProjectListResponse
-    ) -> bool {
-        mutable directory_entry_bytes: [u8; 2048];
-        mutable directory_cursor: i64 = 0;
-        let batch_read_result: i64 = |posix_filesystem_host|::PosixFilesystemHost::read_dir(
-            fd,
-            @mutable directory_entry_bytes[..],
-            2048,
-            @mutable directory_cursor
-        );
-        transition batch_read_result > 0 && batch_read_result <= 2048 {
-            true -> {
-                walk_entries(root_slice, @directory_entry_bytes, batch_read_result as u64, 0, scratch, response);
-                (true)
-            },
-            false -> (false)
-        }
-    }
-
-    machine walk_entries(
-        root_slice: @[u8],
-        directory_entry_bytes: @[u8; 2048],
-        batch_byte_count: u64,
-        entry_byte_offset: u64,
-        scratch: @mutable |project_info|::ProjectInfo,
-        response: @mutable |project_list_response|::ProjectListResponse
-    )
-        requires batch_byte_count <= 2048
-        terminates by (entry_byte_offset, batch_byte_count) -> |nat|::Nat::BoundedDistance
-    {
-        transition entry_byte_offset < batch_byte_count {
-            true -> handle_entry(root_slice, directory_entry_bytes, batch_byte_count, entry_byte_offset, scratch, response),
-            false -> {}
-        }
-    }
-
-    machine handle_entry(
-        root_slice: @[u8],
-        directory_entry_bytes: @[u8; 2048],
-        batch_byte_count: u64,
-        entry_byte_offset: u64,
-        scratch: @mutable |project_info|::ProjectInfo,
-        response: @mutable |project_list_response|::ProjectListResponse
-    )
-        requires batch_byte_count <= 2048 && entry_byte_offset < batch_byte_count
-        terminates by (entry_byte_offset, batch_byte_count) -> |nat|::Nat::BoundedDistance
-    {
-        let entry: |directory_entry|::DirentEntry = |directory_entry|::parse_linux_dirent(@directory_entry_bytes[..], batch_byte_count, entry_byte_offset);
-        transition entry.valid && entry.next_off > entry_byte_offset && entry.next_off <= batch_byte_count && entry.name_len <= 256 {
-            true -> {
-                try_load_child(root_slice, @entry.name[0..entry.name_len], scratch, response);
-                transition {
-                    _ -> walk_entries(root_slice, directory_entry_bytes, batch_byte_count, entry.next_off, scratch, response)
+                transition blocks? open(root) {
+                    |filesystem|::OpenDirResult::Ok { directory } -> {
+                        mutable stream: |filesystem|::ReadDir = move directory;
+                        blocks? fill(@mutable stream, root, scratch, page);
+                        _ = blocks? |filesystem|::Filesystem::close_dir(move stream);
+                    },
+                    |filesystem|::OpenDirResult::Error { .. } -> {}
                 }
             },
             false -> {}
         }
     }
 
-    machine try_load_child(
-        root_slice: @[u8],
-        name: @[u8],
+    machine fill(
+        stream: @mutable |filesystem|::ReadDir,
+        root: @[u8],
         scratch: @mutable |project_info|::ProjectInfo,
-        response: @mutable |project_list_response|::ProjectListResponse
-    ) {
-        transition |directory_entry|::is_dot_or_dotdot(name) {
-            true -> {},
-            false -> join_and_load(root_slice, name, scratch, response)
+        page: @mutable |listing|::ProjectListPage
+    )
+        blocks?
+        terminates?
+    {
+        transition page.project_info_count < 32 && (blocks? next_valid(stream, root, @mutable page.document, scratch)) {
+            true -> {
+                |listing|::add_row(page);
+                blocks? fill(stream, root, scratch, page)
+            },
+            false -> {}
+        }
+    }
+}
+
+machine open(
+    root: @[u8]
+) -> |filesystem|::OpenDirResult
+    requires |bytes|::no_nul(root)
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    blocks?
+{
+    blocks? |filesystem|::Filesystem::open_dir(root as + |paths|::Path)
+}
+
+machine next_valid(
+    stream: @mutable |filesystem|::ReadDir,
+    root: @[u8],
+    document: @mutable |listing|::ProjectDocument,
+    scratch: @mutable |project_info|::ProjectInfo
+) -> bool
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    blocks?
+    terminates?
+{
+    transition blocks? |filesystem|::Filesystem::read_dir_next(stream) {
+        |filesystem|::DirEntryResult::Ok { entry } -> {
+            // Directory links have neither kind flag. Follow them as
+            // Path::is_dir does before reading their metadata.
+            let valid: bool = !entry.is_file && entry.name_len > 0 && entry.name_len <= 765 && (blocks? load(
+                root,
+                @entry.name[0..entry.name_len],
+                entry.is_dir,
+                document,
+                scratch
+            ));
+            transition valid {
+                true -> true,
+                false -> blocks? next_valid(stream, root, document, scratch)
+            }
+        },
+        _ -> false
+    }
+
+    machine load(
+        root: @[u8],
+        name: @[u8],
+        known_directory: bool,
+        document: @mutable |listing|::ProjectDocument,
+        scratch: @mutable |project_info|::ProjectInfo
+    ) -> bool
+        blocks?
+        terminates?
+    {
+        // Reserve both separators and project.json before joining.
+        transition root.length < 499 && name.length <= 499 - root.length {
+            true -> {
+                mutable path: [u8; 512];
+                let length: u64 = |project|::append_path_component(root, name, @mutable path);
+                length > 0 && length <= 499 && (known_directory || (blocks? is_directory(@path[0..length]))) && |metadata|::read_project_document(
+                    document,
+                    scratch,
+                    @path[0..length]
+                )
+            },
+            false -> false
         }
     }
 
-    machine join_and_load(
-        root_slice: @[u8],
-        name: @[u8],
-        scratch: @mutable |project_info|::ProjectInfo,
-        response: @mutable |project_list_response|::ProjectListResponse
-    ) {
-        mutable child_buf: [u8; 512];
-        let child_len: u64 = |project_serialization|::append_path_component(root_slice, name, @mutable child_buf);
-        transition child_len > 0 && child_len <= 512 {
-            true -> |project_info_serialization|::project_list_response_load_directory(response, scratch, @child_buf[0..child_len]),
-            false -> {}
+    machine is_directory(
+        path: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+    {
+        transition |bytes|::no_nul(path) {
+            true -> blocks? inspect(path),
+            false -> false
+        }
+    }
+
+    machine inspect(
+        path: @[u8]
+    ) -> bool
+        requires |bytes|::no_nul(path)
+        blocks?
+    {
+        transition blocks? |filesystem|::Filesystem::metadata_path(path as + |paths|::Path) {
+            |filesystem|::MetadataResult::Ok { meta } -> |filesystem|::metadata_is_dir(@meta),
+            |filesystem|::MetadataResult::Error { .. } -> false
         }
     }
 }
