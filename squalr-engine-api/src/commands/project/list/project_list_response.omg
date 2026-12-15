@@ -1,22 +1,35 @@
-// A list owns the exact bytes and resolved file path for each validated
-// ProjectInfo. Decode a selected entry into caller storage in
-// project_info_serialization. This preserves the snapshot across file changes
-// without embedding 32 expanded symbol catalogs in every command response.
-public data ProjectListEntry {
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/memory/run.omg;
+use {system}/virtual_memory.omg as vm;
+use src/utils/edit_buffer.omg as buffer;
+
+// One reusable input document for the metadata decoder.
+public data ProjectDocument {
     file_path: [u8; 512];
     file_path_len: u64;
     json: [u8; 131072];
     json_len: u64;
 }
 
+// Each validated project contributes just its path and JSON bytes. The
+// two end offsets per project allow direct lookup without rereading disk.
 public data ProjectListResponse {
-    projects_info: [ProjectListEntry; 32];
-    project_info_count: u64;
+    case Empty;
+    case Listed(projects_info: Snapshot);
+    case Failed;
+}
+
+public data Snapshot {
+    offsets: |buffer|::EditBuffer;
+    documents: |buffer|::EditBuffer;
+    count: u64;
+    used: u64;
 }
 
 public machine project_list_response_new(
 ) -> ProjectListResponse {
-    ProjectListResponse { project_info_count: 0, .. }
+    ProjectListResponse::Empty
 }
 
 public machine project_list_response_default(
@@ -27,22 +40,287 @@ public machine project_list_response_default(
 public machine project_list_response_get_project_info_count(
     this: @ProjectListResponse
 ) -> u64 {
-    this.project_info_count
+    transition this {
+        ProjectListResponse::Listed { projects_info } -> projects_info.count,
+        _ -> 0
+    }
+}
+
+public machine release(
+    response: ProjectListResponse
+)
+    reaches |vm|::OsPageMemory
+    crashes? Trap
+    crashes? Abort
+{
+    transition response {
+        ProjectListResponse::Listed { projects_info } -> close(move projects_info),
+        _ -> {}
+    }
+
+    machine close(
+        snapshot: Snapshot
+    )
+        crashes? Trap
+        crashes? Abort
+    {
+        let { offsets, documents, count, used } = move snapshot;
+        |buffer|::close(move offsets);
+        |buffer|::close(move documents);
+    }
+}
+
+public machine append(
+    response: ProjectListResponse,
+    document: @ProjectDocument
+) -> ProjectListResponse
+    reaches |vm|::OsPageMemory
+    crashes? Trap
+    crashes? Abort
+{
+    transition response {
+        ProjectListResponse::Empty -> {
+            transition |vm|::VirtualMemoryHost::try_allocate(4096) {
+                |vm|::VirtualMemoryResult::Ok { extent } -> start(|buffer|::open(move extent), document),
+                |vm|::VirtualMemoryResult::Failed { .. } -> ProjectListResponse::Failed
+            }
+        },
+        ProjectListResponse::Listed { projects_info } -> store(move projects_info, document),
+        ProjectListResponse::Failed -> ProjectListResponse::Failed
+    }
+
+    machine start(
+        offsets: |buffer|::EditBuffer,
+        document: @ProjectDocument
+    ) -> ProjectListResponse
+        crashes? Trap
+        crashes? Abort
+    {
+        let allocation: u64 = 4096;
+        transition |vm|::VirtualMemoryHost::try_allocate(allocation) {
+            |vm|::VirtualMemoryResult::Ok { extent } ->
+                store(Snapshot { offsets: move offsets, documents: |buffer|::open(move extent), count: 0, used: 0 }, document),
+            |vm|::VirtualMemoryResult::Failed { .. } -> {
+                |buffer|::close(move offsets);
+                ProjectListResponse::Failed
+            }
+        }
+    }
+}
+
+machine store(
+    snapshot: Snapshot,
+    document: @ProjectDocument
+) -> ProjectListResponse
+    reaches |vm|::OsPageMemory
+    crashes? Trap
+    crashes? Abort
+{
+    let { offsets, documents, count, used } = move snapshot;
+    let path: u64 = document.file_path_len;
+    let size: u64 = document.json_len;
+    transition count < 576460752303423487 && used <= 9223372036854644223 && path > 0 && path <= 512 && size > 0 && size <= 131072 {
+        true -> {
+            let middle: u64 = used + path;
+            let end: u64 = middle + size;
+            let required: u64 = count * 16 + 16;
+            transition reserve(move offsets, required) {
+                Space::Ready { buffer as index } -> {
+                    transition reserve(move documents, end) {
+                        Space::Ready { buffer as data_bytes } -> {
+                            mutable next: Snapshot = Snapshot {
+                                offsets: move index,
+                                documents: move data_bytes,
+                                count: count + 1,
+                                used: end
+                            };
+                            let indexed: bool = record(|run|::Run::as_mut_slice(@mutable next.offsets.bytes), count * 16, middle, end);
+                            let wrote: bool = write(
+                                |run|::Run::as_mut_slice(@mutable next.documents.bytes),
+                                used,
+                                middle,
+                                end,
+                                @document.file_path[0..path],
+                                @document.json[0..size]
+                            );
+                            transition indexed && wrote {
+                                true -> ProjectListResponse::Listed { projects_info: move next },
+                                false -> {
+                                    release(ProjectListResponse::Listed { projects_info: move next });
+                                    ProjectListResponse::Failed
+                                }
+                            }
+                        },
+                        Space::Failed -> {
+                            |buffer|::close(move index);
+                            ProjectListResponse::Failed
+                        }
+                    }
+                },
+                Space::Failed -> {
+                    |buffer|::close(move documents);
+                    ProjectListResponse::Failed
+                }
+            }
+        },
+        false -> {
+            |buffer|::close(move offsets);
+            |buffer|::close(move documents);
+            ProjectListResponse::Failed
+        }
+    }
+
+    machine record(
+        index: @mutable [u8],
+        offset: u64,
+        middle: u64,
+        end: u64
+    ) -> bool {
+        transition index.length >= 16 && offset <= index.length - 16 {
+            true -> {
+                |bytes|::store_u64_le(index, offset, middle);
+                |bytes|::store_u64_le(index, offset + 8, end);
+                true
+            },
+            false -> false
+        }
+    }
+
+    machine write(
+        data_bytes: @mutable [u8],
+        start: u64,
+        middle: u64,
+        end: u64,
+        path: @[u8],
+        json: @[u8]
+    ) -> bool {
+        transition start <= middle && middle <= end && end <= data_bytes.length {
+            true -> {
+                let path_ok: bool = copy(@mutable data_bytes[start..middle], path, 0);
+                let json_ok: bool = copy(@mutable data_bytes[middle..end], json, 0);
+                path_ok && json_ok
+            },
+            false -> false
+        }
+    }
+
+    machine copy(
+        target: @mutable [u8],
+        source: @[u8],
+        index: u64
+    ) -> bool
+        terminates by (index, source.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition {
+            index == source.length -> index == target.length,
+            index < source.length && index < target.length -> {
+                target [index] = source[index];
+                copy(target, source, index + 1)
+            },
+            _ -> false
+        }
+    }
+}
+
+data Space {
+    case Ready(buffer: |buffer|::EditBuffer);
+    case Failed;
+}
+
+machine reserve(
+    existing: |buffer|::EditBuffer,
+    needed: u64
+) -> Space
+    reaches |vm|::OsPageMemory
+    crashes? Trap
+    crashes? Abort
+{
+    let capacity: u64 = existing.bytes.count;
+    transition {
+        needed <= capacity -> Space::Ready { buffer: move existing },
+        capacity <= 4611686018427387903 && needed < 9223372036854775808 -> {
+            let target: u64 = match capacity * 2 >= needed {
+                true -> capacity * 2,
+                false -> |vm|::page_round_up_4k(needed)
+            };
+            transition |vm|::VirtualMemoryHost::try_allocate(target) {
+                |vm|::VirtualMemoryResult::Ok { extent } -> Space::Ready { buffer: |buffer|::grow(move existing, move extent) },
+                |vm|::VirtualMemoryResult::Failed { .. } -> {
+                    |buffer|::close(move existing);
+                    Space::Failed
+                }
+            }
+        },
+        _ -> {
+            |buffer|::close(move existing);
+            Space::Failed
+        }
+    }
+}
+
+public data EntryRange {
+    case Found(start: u64, json: u64, end: u64);
+    case Missing;
 }
 
 public machine project_list_response_get_entry(
-    this: @ProjectListResponse,
+    snapshot: @Snapshot,
     index: u64
-) -> @ProjectListEntry
-    requires index < 32 && index < this.project_info_count
-{
-    @this.projects_info[index]
+) -> EntryRange {
+    let offsets: @[u8] = |run|::Run::as_slice(@snapshot.offsets.bytes);
+    transition index < snapshot.count && index < 576460752303423487 {
+        true -> {
+            let offset: u64 = index * 16;
+            transition offsets.length >= 16 && offset <= offsets.length - 16 {
+                true -> {
+                    let start: u64 = match offset >= 8 {
+                        true -> |bytes|::load_u64_le(offsets, offset - 8),
+                        false -> 0
+                    };
+                    let json: u64 = |bytes|::load_u64_le(offsets, offset);
+                    let end: u64 = |bytes|::load_u64_le(offsets, offset + 8);
+                    transition start < json && json < end && end <= snapshot.used {
+                        true -> EntryRange::Found { start: start, json: json, end: end },
+                        false -> EntryRange::Missing
+                    }
+                },
+                false -> EntryRange::Missing
+            }
+        },
+        false -> EntryRange::Missing
+    }
+}
+
+// Selectors retain paths only. One input document is shared by all rows.
+public data ProjectListEntry {
+    file_path: [u8; 512];
+    file_path_len: u64;
+}
+
+public data ProjectListPage {
+    projects_info: [ProjectListEntry; 32];
+    project_info_count: u64;
+    document: ProjectDocument;
+}
+
+public machine add_row(
+    page: @mutable ProjectListPage
+) {
+    let index: u64 = page.project_info_count;
+    match index < 32 {
+        true -> {
+            page.projects_info[index].file_path = page.document.file_path;
+            page.projects_info[index].file_path_len = page.document.file_path_len;
+            page.project_info_count = index + 1;
+        },
+        false -> {}
+    };
 }
 
 // Borrow the path components used by ProjectInfo without decoding the
 // stored symbol catalog. Project names come from the parent directory.
 public machine entries(
-    response: @ProjectListResponse
+    response: @ProjectListPage
 ) -> @[ProjectListEntry] {
     transition response.project_info_count <= 32 {
         true -> (@response.projects_info[0..response.project_info_count]),
