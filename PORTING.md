@@ -563,6 +563,16 @@ profile overwrites the source after dispatch, tries an invalid count,
 checks the installed layout, then clears it and verifies the generation
 and notification count.
 
+The pinned `project_symbols_list_request_executor.rs` clones the same
+catalog twice, once inside `ProjectInfo` and once on its own. Omega keeps
+one owned copy of the project info and reads both results from it. The
+two presence flags remain separate. The list response can represent all
+results the pinned executor produces, but cannot hold two different
+catalogs for the same project. A native Linux x86-64 measurement placed
+`ProjectSymbolsListResponse` at 29,989,000 bytes, down from 59,802,280.
+The item list now determines the size of `UnprivilegedCommandResponse`
+at 48,466,704 bytes.
+
 The item tree borrows the standalone engine's opened project on
 refresh. It keeps paths and indices into the engine's 256 item slots so
 it can restore selection and expanded directories by path without copying
@@ -888,8 +898,9 @@ The macOS provider uses `/usr/bin/open`. Native verification is blocked
 by the CLI's stack use. With the same compiler from Omega PR #16930,
 `omega build --target macos_arm64 squalr-cli/build.omg` reported a
 1,431,207,520-byte call path for Squalr `af9a788` and 992,184,880 bytes
-for `0a2a285` with borrowed project symbols. The loader supplies 8 MiB,
-including 64 KiB reserved for loader and host calls.
+for `0a2a285` with borrowed project symbols. With one catalog per list
+response, Omega `4495bdb15173` reported 789,389,120 bytes. The loader
+supplies 8 MiB, including 64 KiB reserved for loader and host calls.
 
 Project item duplication snapshots each source before creating its copy.
 This allows a directory to be copied into itself, as in Rust. Both hosts
