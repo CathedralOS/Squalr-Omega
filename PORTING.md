@@ -855,6 +855,27 @@ project, rejects redirected targets and passes a UTF-16 path to the
 Windows Shell. Opening the folder is best effort and cannot turn a
 successful export into a failure.
 
+The CLI checks the flag and the export response before launching a
+desktop helper. The shared engine never launches a helper for remote
+requests. The CLI uses the export writer's path builder to find the
+open project's export folder and passes it as a single argument.
+Relative paths start with `./` so a leading dash or URI scheme stays
+part of the filename.
+
+Linux follows the pinned opener's preference for `wslview` under WSL
+and `xdg-open` elsewhere. If neither is installed, the port tries
+`gio open` in place of the Rust dependency's embedded shell script.
+Omega's process service takes an explicit environment. The CLI forwards
+complete desktop, language and path settings from the first 64 KiB of
+its Linux environment. It waits for the helper to exit to reap the
+child, so a file manager that stays in the foreground can delay the
+next prompt.
+
+The macOS provider uses `/usr/bin/open`. Native verification is blocked
+by the CLI's stack use. Omega `8339bcbde45d` reported the same
+1,431,207,520-byte call path on `macos_arm64` for Squalr `c9611dd` and
+with the folder opener enabled. The macOS loader supplies 8 MiB.
+
 Project item duplication snapshots each source before creating its copy.
 This allows a directory to be copied into itself, as in Rust. Both hosts
 use a growing page buffer for relative paths and file contents. Directory

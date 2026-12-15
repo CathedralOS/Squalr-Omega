@@ -14,7 +14,13 @@ virtual-memory storage, project metadata, directory loads and symbol catalog
 round trips, the command driver, snapshot paging and geometry. The final
 success line is `Squalr geometry: PASS`. The Linux x86-64 CLI runs one-shot
 commands, including `project create`, `project open` and `plugins list`.
-It loads and saves general, memory and scan settings beside the executable.
+In an interactive CLI session, open a project and enter
+`project export -o` or `project export --open-export-folder` to write
+`export/<project name>.json` and ask the desktop to show its folder.
+Omit the flag to export without launching a file manager. The file
+remains available if the desktop cannot open the folder.
+
+The CLI loads and saves general, memory and scan settings beside the executable.
 See [the settings compatibility notes](PORTING.md#settings-files) before
 sharing a directory with a Rust installation.
 See [TASKS.md](TASKS.md) and [PORTING.md](PORTING.md) for the remaining
