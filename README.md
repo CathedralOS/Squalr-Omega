@@ -270,11 +270,11 @@ containing `project.json`. You can open a project outside the saved list
 without changing the configured root. Cancel keeps the current selection.
 Close returns to the saved list.
 
-Click a folder's plus or minus sign or double-click its row to expand or
-collapse it. Right expands a folder or moves to its first child. Left
-collapses a folder or selects its parent. Click empty space or press Left
-on a collapsed top-level row to clear the selection. Use **Close** to
-return to the project list.
+Click a folder's plus or minus sign to expand or collapse it without
+selecting the folder. Right expands a folder or moves to its first
+child. Left collapses a folder or selects its parent. Click empty space
+or press Left on a collapsed top-level row to clear the selection.
+Use **Close** to return to the project list.
 
 Choose **+ Add** and then **New Address** or **New Folder**. The new
 item goes inside the selected folder, beside the selected file, or at
@@ -297,19 +297,22 @@ root, even when a nested item is selected. This menu also offers **Paste**
 when the root can receive at least one copied or cut item. Dismissing the
 menu leaves the selection unchanged.
 
-Press F2 to rename the focused item. If several rows are selected, F2
-keeps just the focused row. Enter or **Save** commits the change and
+Double-click an item's name or press F2 on the focused row to rename it.
+Renaming selects just that item. Enter or **Save** commits the change and
 Escape or **Cancel** discards it. Renaming an expanded folder keeps
 its branches open. A file keeps the display name you entered and uses
 a sanitized filename. A name collision adds a numeric suffix.
 
 Ctrl-click toggles individual items. Shift-click selects a range of visible
-rows and Ctrl+Shift-click adds a range. Drag a selected row to move the
-group. A line marks an insertion before or after a row. A box marks a
-destination folder. Drop below the list to move items to the end of the
-project root. Escape cancels the drag. A move never overwrites an existing
-name. If only some items move, the tree refreshes and shows **Move
-incomplete**.
+rows and Ctrl+Shift-click adds a range. Hold Shift and press Up or Down
+to grow or shrink a range from the same starting item. With no row
+focused, Down starts at the first row and Up starts at the last.
+
+Drag a selected row to move the group. A line marks an insertion before
+or after a row. A box marks a destination folder. Drop below the list to
+move items to the end of the project root. Escape cancels the drag.
+A move never overwrites an existing name. If only some items move, the
+tree refreshes and shows **Move incomplete**.
 
 With the project tree focused, press **Ctrl+C** or **Ctrl+Insert** to
 copy, **Ctrl+X** or **Shift+Delete** to cut, and **Ctrl+V** or
