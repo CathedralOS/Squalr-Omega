@@ -253,6 +253,13 @@ The pinned Rust helper normalizes additional path components. Here
 `..` and alternate absolute paths to the same item do not match a stored
 key. The hidden root cannot be moved or deleted.
 
+The CLI intentionally differs from the pinned Rust one-shot dispatcher,
+which reports receipt of a response as success. For `project-items create`,
+the Omega CLI prints a failure message and returns exit code 1 in one-shot
+mode. Interactive sessions print the same message and keep reading commands.
+The engine checks for an open project and a free row before creating files
+or directories. The project root occupies one of the 256 rows.
+
 The `project-items create` command creates missing parent directories.
 Windows confines folder creation to the open project's `project_items`
 tree. It validates the path components before creating any directories.
