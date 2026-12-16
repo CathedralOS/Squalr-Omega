@@ -103,19 +103,24 @@ omega build --profile project_storage --build-dir build/project-storage squalr-t
 ### Compare saved projects
 
 Run the same commands in two fresh projects using the pinned Rust and Omega
-CLIs. To check the complete saved catalogs, mount their project directories
-read-only and run the verifier with the host's default target.
+CLIs. Mount their project directories read-only and run the comparison
+with Omega's WASI Preview 2 target. This profile reads the files directly
+and needs no permission to launch programs.
 
 ```bash
-omega run --psi-work-budget 100000000 --run-allow ProgramLaunch \
+omega run --target wasm32_wasi_p2 --profile compare_projects \
+  --psi-work-budget 100000000 \
   --run-directories-readonly "/path/to/rust-project::/rust" \
   --run-directories-readonly "/path/to/omega-project::/omega" \
-  tools/verify-cli-differential/build.omg -- --compare-projects
+  tools/verification-files/build.omg
 ```
 
-The check reads each `project.json` and reports the first differing byte
-offset, starting at zero. A missing, empty, short-read or over-limit file
-fails the check. This comparison tool reads up to 131072 bytes per file.
+The check compares `project.json` in 8 KiB blocks. It reports the first
+differing byte offset starting at zero, including the first extra byte
+when one file is a prefix of the other. A missing or empty file, an
+incomplete read or a size change fails the check. On failure the profile
+prints the reason before raising `Trap`. For very large projects, raise
+`--psi-work-budget` if the interpreter exhausts its budget.
 
 ### Linux CLI comparison
 
@@ -164,6 +169,12 @@ root=$PWD
     --subject-bin "$work/subject" --work-dir "$work" --port 48501
 )
 ```
+
+To test the verifier's file search on its own, run
+`tools/verify-cli-e2e/build/omega-program --self-test --work-dir "$work"`.
+It creates a temporary file, checks a marker split across the 128 KiB
+boundary and another at the end of the file, rejects a near match and
+removes the fixture. Omitting `--work-dir` runs the in-memory checks only.
 
 ### Linux native-read probe
 

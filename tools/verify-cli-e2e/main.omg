@@ -4,6 +4,7 @@
 // `--http-ipc`, and live `/proc/<pid>` child-process scan/write/rescan checks
 // against pinned upstream Rust `squalr-cli` and/or native Omega `squalr-cli`.
 
+use {verification_files}/reader.omg as files;
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/network_authority.omg as net_auth;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
@@ -42,6 +43,7 @@ data ArgList {
 data E2eConfig {
     ok: bool;
     self_test: bool;
+    work_dir_supplied: bool;
     rust_bin: [u8; 256];
     rust_len: u64;
     omega_bin: [u8; 256];
@@ -835,6 +837,7 @@ machine parse_cfg(
 {
     cfg.ok = true;
     cfg.self_test = false;
+    cfg.work_dir_supplied = false;
     cfg.rust_len = 0;
     cfg.omega_len = 0;
     cfg.subject_len = 0;
@@ -968,6 +971,7 @@ machine parse_cfg(
                 i + 2
             },
             slice_eq(f, "--work-dir") -> {
+                cfg.work_dir_supplied = true;
                 cfg.work_len = copy_clamped(vs, @mutable cfg.work_dir[..]);
                 i + 2
             },
@@ -2304,7 +2308,7 @@ machine project_file_contains(
 ) -> bool
     blocks?
     terminates?
-    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |fs_auth|::FilesystemMetadataQuery
 {
     transition |byte_obs|::no_nul(path) {
         true -> blocks? inspect(path, expected),
@@ -2319,17 +2323,130 @@ machine project_file_contains(
         blocks?
         terminates?
     {
-        // Reopening the project with a full 64-field layout can push the
-        // resolver descriptors past 8 KiB. Match the project reader here.
-        mutable bytes: [u8; 131072];
-        let result: |fs|::IoResult = blocks? |fs|::Filesystem::read_all(path as + |paths|::Path, @mutable bytes[..], 131072);
-        let size: u64 = match result {
-            |fs|::IoResult::Ok { count } -> count,
-            _ -> 0
-        };
-        transition size > 0 && size < 131072 {
-            true -> contains_bytes(@bytes[0..size], expected),
-            false -> (false)
+        transition blocks? |files|::open(path as + |paths|::Path) {
+            |files|::OpenResult::Open { reader } -> {
+                mutable input: |files|::Reader = move reader;
+                // The longest generated marker fits in a ReqBuf.
+                mutable window: [u8; 10240];
+                let found: bool = blocks? search(@mutable input, @mutable window[..], expected, 0, false);
+                let closed: bool = blocks? |files|::close(move input);
+                found && closed
+            },
+            |files|::OpenResult::Failed -> false
+        }
+    }
+
+    // A marker can span blocks. Retain just the suffix that could
+    // start a match. Finish reading even after a hit to verify the file.
+    machine search(
+        input: @mutable |files|::Reader,
+        window: @mutable [u8],
+        expected: @[u8],
+        retained: u64,
+        found: bool
+    ) -> bool
+        blocks?
+        terminates?
+    {
+        let capacity: u64 = window.length;
+        transition retained < REQ_CAP && capacity >= REQ_CAP + 8192 && expected.length > 0 && expected.length <= REQ_CAP {
+            true -> {
+                let count: u64 = blocks? |files|::read_block(input, @mutable window[retained..retained + 8192]);
+                transition count > 0 && count <= capacity - retained {
+                    true -> {
+                        let end: u64 = retained + count;
+                        let matched: bool = found || contains_bytes(@window[0..end], expected);
+                        transition {
+                            input.remaining == 0 -> matched,
+                            matched -> blocks? search(input, window, expected, 0, true),
+                            end >= expected.length -> {
+                                let keep: u64 = expected.length - 1;
+                                preserve_suffix(window, end - keep, keep, 0);
+                                blocks? search(input, window, expected, keep, false)
+                            },
+                            _ -> false
+                        }
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        }
+    }
+
+    machine preserve_suffix(
+        window: @mutable [u8],
+        start: u64,
+        count: u64,
+        index: u64
+    )
+        terminates?
+    {
+        transition index < count && index < window.length && start < window.length - index {
+            true -> {
+                window[index] = window[start + index];
+                preserve_suffix(window, start, count, index + 1)
+            },
+            false -> {}
+        }
+    }
+}
+
+// Only the explicit --work-dir self-test writes a fixture. The sparse
+// prefix puts the first marker across a block boundary at 128 KiB.
+machine check_file_search(
+    cfg: @E2eConfig
+) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
+    mutable path: [u8; 256];
+    let size: u64 = match cfg.work_len > 0 && cfg.work_len < PATH_CAP {
+        true -> join_path_buf(@cfg.work_dir[0..cfg.work_len], "squalr-file-search-check.bin", @mutable path),
+        false -> 0
+    };
+    transition size > 0 && size < PATH_CAP {
+        true -> blocks? validate(@path[0..size]),
+        false -> false
+    }
+
+    machine validate(
+        path: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+    {
+        transition |byte_obs|::no_nul(path) {
+            true -> blocks? check(path),
+            false -> false
+        }
+    }
+
+    machine check(
+        path: @[u8]
+    ) -> bool
+        requires |byte_obs|::no_nul(path)
+        blocks?
+        terminates?
+    {
+        let location: @[u8] in |paths|::Path = path as + |paths|::Path;
+        transition blocks? |fs|::Filesystem::create_new(location) {
+            |fs|::OpenResult::Ok { file } -> {
+                let markers: @[u8] = "crossing boundary, final marker";
+                let wrote: bool = match blocks? |fs|::Filesystem::write_at(file, markers, 131068) {
+                    |fs|::IoResult::Ok { count } -> count == markers.length,
+                    _ -> false
+                };
+                let closed: |fs|::UnitResult = blocks? |fs|::Filesystem::close(file);
+                let valid: bool = wrote && closed in |fs|::UnitResult::Ok && (blocks? project_file_contains(path, "crossing boundary")) && (blocks? project_file_contains(
+                    path,
+                    "final marker"
+                )) && !(blocks? project_file_contains(path, "crossing boundary!"));
+                let removed: |fs|::UnitResult = blocks? |fs|::Filesystem::remove(location);
+                valid && removed in |fs|::UnitResult::Ok
+            },
+            |fs|::OpenResult::Error { .. } -> false
         }
     }
 }
@@ -2959,7 +3076,7 @@ machine verify_address_item(
 ) -> ItemChecks
     blocks?
     terminates?
-    reaches |prog_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    reaches |prog_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |fs_auth|::FilesystemMetadataQuery
 {
     mutable path: [u8; 256];
     let length: u64 = join_path_buf(directory, "project_items/Score.json", @mutable path);
@@ -4983,7 +5100,7 @@ public machine main()
     };
     let code: i32 = match {
         !cfg.ok -> usage(),
-        cfg.self_test -> run_self_test(),
+        cfg.self_test -> blocks? run_self_test(@cfg),
         _ -> blocks? run_all(@cfg)
     };
     |proc_exit|::ProcessExit::exit_process(code);
@@ -4992,13 +5109,15 @@ public machine main()
     ) -> i32
         reaches |proc_auth|::StandardError
     {
-        |stderr|::ErrorConsole::write_line("usage: verify-cli-e2e [--rust-bin <path>] [--omega-bin <path>] [--subject-bin <path>] [--work-dir <dir>] [--port <u16>] | --self-test");
+        |stderr|::ErrorConsole::write_line("usage: verify-cli-e2e [--rust-bin <path>] [--omega-bin <path>] [--subject-bin <path>] [--work-dir <dir>] [--port <u16>] | --self-test [--work-dir <dir>]");
         2
     }
 
     machine run_self_test(
+        cfg: @E2eConfig
     ) -> i32
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
         terminates?
     {
         let ready: ReadyInfo = parse_ready_line("READY 4242 7f001000 7f002000");
@@ -5008,7 +5127,8 @@ public machine main()
         ) && ready.page_dec_len <= 32 && slice_eq(@ready.page_dec[0..ready.page_dec_len], "2130710528");
         let ok2: bool = parse_http_status("HTTP/1.1 200 OK\r\n\r\n") == 200 && parse_http_status("HTTP/1.1 404 Not Found\r\n\r\n") == 404;
         let ok3: bool = contains_bytes_ci("0x7F001000", "7f001000");
-        transition ok1 && ok2 && ok3 {
+        let files_ok: bool = !cfg.work_dir_supplied || (blocks? check_file_search(cfg));
+        transition ok1 && ok2 && ok3 && files_ok {
             true -> {
                 |console|::Console::write_line("PASS: verify-cli-e2e self-tests");
                 0
