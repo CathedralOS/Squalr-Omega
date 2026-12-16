@@ -18,9 +18,9 @@ and upstream.json.
   Verify command-specific request construction against the pinned definitions.
   Lift the 64-task registration and 256-byte task identifier limits.
 - **PROJECT-STORAGE.** Move the remaining large project and command
-  temporaries off the native stack. Lift the metadata file limit in the
-  CLI verification tools. Lift the path, request path count and project
-  item limits.
+  temporaries off the native stack. Lift the path, request path count and
+  project item limits. Lift the 128 KiB item copy limit in the CLI batch
+  verification fixture.
   Once the CLI fits the macOS loader stack,
   verify export paths and folder opening there.
   Lift address item link and serialized property limits. Support indirect
@@ -70,11 +70,11 @@ and upstream.json.
     `symbolic_struct_resolver.omg`.
   - Recheck Linux filesystem calling policy during package review.
   - Resolve Psi synchronization admission tag 38, fact 252 for
-    `omega run --tests --target linux_x86_64 squalr-cli/build.omg`
-    and the Windows `project_paths` and `tests::Navigation::check`
-    comparisons. Recheck these after the interpreter accepts the required
-    operations. Verify typed project row allocations under Psi once the
-    host admits typed runs (tag 38, fact 253).
+    `omega run --tests --target linux_x86_64 squalr-cli/build.omg`,
+    the full Windows `tools/verify-cli-differential` command and the Windows
+    `project_paths` and `tests::Navigation::check` comparisons.
+    Verify typed project row allocations under Psi once the host admits
+    typed runs (tag 38, fact 253).
   - Resolve the native synchronization refusal for callback applications
     (machine 0, tag 152) when building `squalr-tests` for `linux_x86_64`.
     Recheck the earlier `VerifiedValueMissing(ValueId(8))` after admission.
