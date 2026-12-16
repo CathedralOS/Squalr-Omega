@@ -43,8 +43,9 @@ and upstream.json.
   and Project Explorer. Connect Struct Viewer to scan results and support
   combined selections, remaining field types and live value updates. Add
   memory and code viewer commands for items and symbols.
-  Connect live item previews to virtual snapshots. Port activation and
-  symbol mutations to Windows and the project store to macOS.
+  Connect live item previews to virtual snapshots. Port activation to
+  Windows and the project store to macOS. Verify successful item promotion
+  on Windows once a process provider is available.
   Connect plugin changes to process activation.
   Verify interactive terminal modes and resize events on macOS and
   ARM64 hosts.

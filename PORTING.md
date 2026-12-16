@@ -555,8 +555,8 @@ keeps an unfinished settings edit. Listing and project changes have
 separate host bindings. Windows supports navigating, filtering, refreshing,
 creating, renaming, deleting, opening and closing projects. The Windows
 tree supports folder creation, movement, ordering and deletion. Struct
-Viewer edits names and typed fields. The Windows symbol list remains
-read-only. macOS still lacks project storage.
+Viewer edits names and typed fields. The Windows symbol list supports
+deleting saved claims. macOS still lacks project storage.
 
 In the pinned TUI, the search field can take the only remaining entry
 row. The port omits the blank separator in panes with six or fewer
@@ -668,10 +668,13 @@ save after a move leaves the reloaded tree visible.
 
 Project Symbols borrows the opened catalog's claim rows on every draw.
 It retains the full locator across refreshes, including the module name,
-so equal offsets in different modules stay distinct. The Linux commands
-use the project symbol delete and item promotion executors. Promotion
-leaves overwrite disabled. Before deleting a symbol the TUI checks that
-the selected row still has the same locator.
+so equal offsets in different modules stay distinct. The Linux and Windows
+commands share the symbol delete and item promotion executors. Before
+deleting a symbol the TUI checks that the selected row still has the same
+locator. With five or fewer content rows the TUI shortens the header to
+keep the selection visible. Promotion leaves overwrite disabled and
+requires an open process, as in the pinned executor. Windows displays
+the executor's refusal because its process provider is still missing.
 
 Struct Viewer borrows one selected item's property list on Linux and Windows. It
 checks the tree path and project slot before reading or changing a field.

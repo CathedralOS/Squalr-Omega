@@ -683,7 +683,7 @@ It also checks opening a nested item, inspecting a field, switching to
 symbols, preserving the project after a failed open and closing it. The
 test leaves the fixture unchanged.
 
-To check persistent folder edits on Windows, build with
+To check persistent project edits on Windows, build with
 `omega build --profile project_order_check squalr-tui/build.omg`.
 Run that executable in a fresh directory with a `project_settings.json`
 containing `{"projects_root":"./project_order_check","project_update_interval_ms":200}`.
@@ -697,8 +697,10 @@ removes the test branch and reopens the project to check its sibling.
 It also tests a refused move, a successful retry with a nested folder,
 and a batch containing a name collision. It renames a folder with a child
 and a file, saves a signed big-endian integer, two floats and two Booleans
-through Struct Viewer and checks the bytes after reopening. The project
-remains there for inspection.
+through Struct Viewer and checks the bytes after reopening. It saves two
+symbol claims, removes them one at a time with `x` and Delete, and reopens
+the project after each change. It also checks the message when promotion
+requires an open process. The project remains there for inspection.
 
 On Linux, press F4 to select a process. The list starts with all processes.
 Use Up, Down, Home and End to navigate. Press `/` or Up on the first row to
@@ -731,8 +733,13 @@ collapses it or selects the visible parent. Press `r` to refresh from the
 running engine or `c` to close the project and return to the list.
 
 Press `s` to browse symbol claims. Up and Down wrap through claims, Home
-and End jump to either end, and `r` refreshes the list. Return to the tree
-with `s`, Left or `h`. With an item selected, press Tab to inspect its fields
+and End jump to either end, and `r` refreshes the list. **In the symbol
+list, `x` or Delete immediately removes the selected claim on both Linux
+and Windows.** Return to the tree with `s`, Left or `h`. Press `p` on a
+tree item to request symbol promotion. This requires an open process,
+which is currently available only on Linux via F4.
+
+With an item selected, press Tab to inspect its fields
 in Struct Viewer. Up and Down wrap through fields. Use `[` and `]` to cycle
 integer and floating-point display formats. Shift+Tab returns to the tree.
 
@@ -757,15 +764,9 @@ clear the staged item. A refused move leaves it staged for another try.
 If Windows moved the item but could not save the new order, reopen the
 project to check its contents.
 
-Activation and symbol editing are available on Linux.
-
-Space toggles activation for the selection and its descendants. The
+On Linux, Space toggles activation for the selection and its descendants. The
 checkboxes show activation even when a freeze fails. Check the status
 line for failed targets.
-
-**In the Linux symbol list, `x` or Delete immediately removes the selected
-claim.** Press `p` on a tree item to request symbol promotion. Open a
-process with F4 first.
 
 In Struct Viewer on Windows or Linux, type a replacement Unicode string,
 decimal integer, floating-point number or Boolean (`true` or `false`).
