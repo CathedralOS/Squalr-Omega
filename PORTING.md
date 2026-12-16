@@ -40,12 +40,18 @@ to find Documents and appends `Squalr`, with `./Squalr` as the fallback.
 Listing does not create directories. The Windows document reader skips
 metadata files that are reparse points.
 
-The standalone desktop refresh is synchronous on first display and on
-request. The page-backed list reuses one 128 KiB metadata buffer and
-retains up to 32 validated paths of up to 512 bytes each. The selector
-draws names by offset and compares full paths on refresh.
-It clears the selection when the selected path disappears. If a saved
-project falls outside the 32 visible entries, the desktop reports it.
+The desktop refreshes synchronously on first display and on request.
+The desktop and TUI use the same growable storage for validated paths.
+The reader reuses one 128 KiB metadata buffer and counts every valid
+project, including those beyond the current allocation. When the rows
+need more space, the desktop message pump grows the allocation and
+rereads the directory before drawing or taking more input. It retains
+the result of a create or rename and any pending Output listing across
+that read. Each path still has a 512-byte limit.
+
+The selector draws rows starting at the top of the viewport. It keeps
+the selected file path separately so a refresh can find it at a new
+position or clear the selection if the file disappeared.
 
 The Windows desktop Struct Viewer borrows the first selected project
 item's fields. It checks the slot against the stored path and uses the
@@ -767,7 +773,7 @@ caller storage without reopening the file. The 72-byte response owns both
 buffers until the last consumer releases them. Allocation failure discards
 the partial list and returns `Failed`. As in Rust, the CLI prints no rows
 for this command. The 512-byte path and 131072-byte metadata limits still
-apply per project. The desktop selector still shows at most 32 paths.
+apply per project.
 
 The Linux `project_storage` profile links a saved symbol catalog into 257
 project directories, which grows both the index and the document buffer.

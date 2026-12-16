@@ -257,7 +257,9 @@ The desktop saves tab order, active tabs, visibility and split sizes in
 the restored layout.
 
 **Project Explorer** lists saved projects by folder name. Click a row to
-select it. Click **Refresh** or press F5 in the pane to reread the list.
+select it. Use Home and End to jump to the first and last projects, or
+Page Up and Page Down to move a screen at a time. Click **Refresh** or
+press F5 in the pane to reread the list.
 Selection follows the project path. **New** creates a folder and a
 `project.json`, then selects the suggested name for editing. If
 `New Project` exists, the desktop tries `New Project (1)`, then higher
@@ -520,7 +522,10 @@ To check the Windows project reader, run
 `squalr/build/omega-program.exe` from the repository root. The check reads
 `squalr/tests/fixtures/project_selector`. It verifies Unicode folder names,
 skipping missing and invalid metadata, selection across changes to the
-list and refreshing against a missing directory. It rejects a broken
+list and refreshing against a missing directory. It uses the fixture paths
+to exercise a 301-row list, reads back the final row’s highlight and icon,
+then checks that the selected project survives a change in position.
+It rejects a broken
 item, opens a nested project, checks expand, collapse and close, and
 reads back the folder, file, selection, inline rename, Add menu,
 empty-space menu and Close button pixels from the software renderer.
@@ -539,7 +544,9 @@ The scratch directory should contain only `project_settings.json` with
 The check requires that root. It lists the empty directory, creates
 a project at the root and opens it with no arguments. It then creates
 two child projects, rejects invalid and duplicate names and renames
-the second project to `Café Ω`.
+the second project to `Café Ω`. The second create deliberately runs out
+of row space. The check verifies that rereading the directory selects
+the new project for editing and leaves exactly two children.
 It verifies Unicode paste and rejects an oversized paste using private
 text blocks. It opens the empty project, creates a folder and two children,
 then reopens it to verify the names and order. It submits `project export`

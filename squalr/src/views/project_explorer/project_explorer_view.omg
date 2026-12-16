@@ -35,23 +35,52 @@ use {squalr_engine_api}/src/commands/project/list/project_list_request.omg;
 use {squalr_engine_api}/src/commands/project/list/project_list_response.omg as listing;
 use src/views/project_explorer/project_selector/project_selector_view.omg as selector;
 
+// When the reader needs more space, keep the follow-up work here.
+// Only the directory read is repeated after the pump grows its run.
+public data ProjectList {
+    reader: |listing|::ProjectListReader;
+    retry: bool;
+    print_names: bool;
+    saved_directory: [u8; 512];
+    saved_length: u64;
+    edit_saved: bool;
+}
+
 public machine refresh(
     engine: @mutable |engine|::SqualrEngine,
     view: @mutable |selector|::ProjectSelector,
-    response: @mutable |listing|::ProjectListPage
+    response: @mutable ProjectList,
+    rows: @mutable [|listing|::ProjectListEntry]
 )
     reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration + |unsafe|::ForeignCodeExecution
     blocks?
     terminates?
 {
     let request: |project_list_request|::ProjectListRequest = |project_list_request|::project_list_request_new();
-    let success: bool = blocks? |executor|::execute_into(
+    let success: bool = blocks? |executor|::read_rows(
         @request,
         @engine.engine_bindings.engine_privileged_state.settings_files,
         @mutable engine.engine_unprivileged_state,
-        response
+        @mutable response.reader,
+        rows
     );
-    |selector|::apply(view, |listing|::entries(response), success);
+    let count: u64 = response.reader.project_info_count;
+    response.retry = count > rows.length;
+    view.refresh = false;
+    match count <= rows.length {
+        true -> {
+            |selector|::apply(view, @rows[0..count], success);
+            let length: u64 = response.saved_length;
+            match length > 0 && length <= 512 {
+                true -> {
+                    _ = blocks? select_saved(view, rows, @response.saved_directory[0..length], response.edit_saved);
+                },
+                false -> {}
+            };
+            response.saved_length = 0;
+        },
+        false -> {}
+    };
 }
 
 // Filesystem work is dispatched once from the message pump. Redrawing
@@ -59,12 +88,14 @@ public machine refresh(
 public machine dispatch(
     engine: @mutable |engine|::SqualrEngine,
     pane: @mutable |selector|::ProjectSelector,
-    response: @mutable |listing|::ProjectListPage
+    response: @mutable ProjectList,
+    rows: @mutable [|listing|::ProjectListEntry]
 ) -> bool
     reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration + |unsafe|::ForeignCodeExecution
     blocks?
     terminates?
 {
+    |selector|::capture(pane, rows);
     let pending: |selector|::Pending = pane.pending;
     pane.pending = |selector|::Pending::None;
     pane.refresh = false;
@@ -78,18 +109,18 @@ public machine dispatch(
                 |selector|::Pending::Drop { target } -> blocks? |hierarchy_commands|::drop_items(@mutable engine.engine_unprivileged_state, pane, target),
                 _ -> false
             },
-        pending in |selector|::Pending::Open -> blocks? open_selected(engine, pane),
+        pending in |selector|::Pending::Open -> blocks? open_selected(engine, pane, rows),
         pending in |selector|::Pending::None -> {
             |selector|::cancel(pane);
-            blocks? refresh(engine, pane, response);
+            blocks? refresh(engine, pane, response, rows);
             false
         },
         pending in |selector|::Pending::Create -> {
             let request: |create_request|::ProjectCreateRequest = |create_request|::project_create_request_new();
-            blocks? create_project(engine, pane, response, @request, true)
+            blocks? create_project(engine, pane, response, rows, @request, true)
         },
-        pending in |selector|::Pending::Delete -> blocks? delete_selected(engine, pane, response),
-        pending in |selector|::Pending::Rename -> blocks? submit(engine, pane, response),
+        pending in |selector|::Pending::Delete -> blocks? delete_selected(engine, pane, response, rows),
+        pending in |selector|::Pending::Rename -> blocks? submit(engine, pane, response, rows),
         _ -> false
     }
 }
@@ -99,7 +130,8 @@ public machine dispatch(
 public machine create_project(
     engine: @mutable |engine|::SqualrEngine,
     pane: @mutable |selector|::ProjectSelector,
-    response: @mutable |listing|::ProjectListPage,
+    response: @mutable ProjectList,
+    rows: @mutable [|listing|::ProjectListEntry],
     request: @|create_request|::ProjectCreateRequest,
     edit: bool
 ) -> bool
@@ -112,12 +144,15 @@ public machine create_project(
         @engine.engine_bindings.engine_privileged_state.settings_files,
         @mutable engine.engine_unprivileged_state
     );
-    blocks? refresh(engine, pane, response);
+    blocks? refresh(engine, pane, response, rows);
     transition result.success {
         true -> {
-            let selected: bool = !pane.tree.active && (blocks? select_saved(
+            let selected: bool = !pane.tree.active && (blocks? select_after_save(
                 pane,
-                |create_response|::project_create_response_get_new_project_path(@result),
+                response,
+                rows,
+                result.new_project_path,
+                result.new_project_path_len,
                 edit
             ));
             !edit || selected
@@ -223,17 +258,18 @@ public machine show_created(
 
 machine open_selected(
     engine: @mutable |engine|::SqualrEngine,
-    pane: @mutable |selector|::ProjectSelector
+    pane: @mutable |selector|::ProjectSelector,
+    rows: @[|listing|::ProjectListEntry]
 ) -> bool
     reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration + |unsafe|::ForeignCodeExecution
     blocks?
     terminates?
 {
     let selected: u64 = pane.selected;
-    transition selected < pane.count && selected < 32 {
+    transition selected < pane.count && selected < rows.length {
         true -> {
             mutable request: |open_request|::ProjectOpenRequest = |open_request|::project_open_request_new();
-            |open_request|::project_open_request_set_project_directory_path(@mutable request, |selector|::directory(@pane.rows[selected]));
+            |open_request|::project_open_request_set_project_directory_path(@mutable request, |listing|::directory(@rows[selected]));
             blocks? open_directory(engine, pane, @request)
         },
         false -> false
@@ -354,14 +390,12 @@ machine show_opened(
     // A name-based open has no path in its request. Use the loaded
     // metadata for the header regardless of how we got here.
     let info: @|project_info|::ProjectInfo = @engine.engine_unprivileged_state.project_manager.opened_project.project_info;
-    let directory: @[u8] = |project_info|::project_info_get_project_directory(info);
     |selector|::cancel(pane);
     pane.refresh = false;
-    pane.opened = |selector|::Row {
-        path: info.project_file_path,
-        length: directory.length,
-        name_start: |listing|::component_start(directory, directory.length),
-        name_end: directory.length
+    pane.opened = |listing|::ProjectListEntry {
+        file_path: info.project_file_path,
+        file_path_len: info.project_file_path_len,
+        ..
     };
     |hierarchy|::open(@mutable pane.tree, @engine.engine_unprivileged_state.project_manager.opened_project);
     pane.feedback = |selector|::Feedback::Ready;
@@ -371,7 +405,8 @@ machine show_opened(
 public machine delete_project(
     engine: @mutable |engine|::SqualrEngine,
     pane: @mutable |selector|::ProjectSelector,
-    response: @mutable |listing|::ProjectListPage,
+    response: @mutable ProjectList,
+    rows: @mutable [|listing|::ProjectListEntry],
     request: @|delete_request|::ProjectDeleteRequest
 ) -> bool
     reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration + |unsafe|::ForeignCodeExecution
@@ -384,7 +419,7 @@ public machine delete_project(
         @mutable engine.engine_unprivileged_state
     );
     match result.success {
-        true -> blocks? refresh(engine, pane, response),
+        true -> blocks? refresh(engine, pane, response, rows),
         false -> {}
     };
     result.success
@@ -400,7 +435,8 @@ public data Rename {
 public machine rename_project(
     engine: @mutable |engine|::SqualrEngine,
     pane: @mutable |selector|::ProjectSelector,
-    response: @mutable |listing|::ProjectListPage,
+    response: @mutable ProjectList,
+    rows: @mutable [|listing|::ProjectListEntry],
     request: @|rename_request|::ProjectRenameRequest
 ) -> Rename
     reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration + |unsafe|::ForeignCodeExecution
@@ -416,17 +452,20 @@ public machine rename_project(
         true -> {
             let directory: @[u8] = |rename_response|::project_rename_response_get_new_project_path(@result);
             let was_open: bool = pane.tree.active;
-            blocks? refresh(engine, pane, response);
+            blocks? refresh(engine, pane, response, rows);
             transition {
-                !was_open -> Rename::Renamed { selected: blocks? select_saved(pane, directory, false) },
+                !was_open ->
+                    Rename::Renamed {
+                        selected: blocks? select_after_save(pane, response, rows, result.new_project_path, result.new_project_path_len, false)
+                    },
                 !engine.engine_unprivileged_state.project_manager.has_opened_project -> {
                     |hierarchy|::close(@mutable pane.tree);
                     pane.offset = 0;
-                    _ = blocks? select_saved(pane, directory, false);
+                    _ = blocks? select_after_save(pane, response, rows, result.new_project_path, result.new_project_path_len, false);
                     Rename::Closed
                 },
                 |bytes|::arg_bytes_equal(directory, |project_info|::project_info_get_project_directory(@engine.engine_unprivileged_state.project_manager.opened_project.project_info)) && !|bytes|::arg_bytes_equal(directory, |folder|::trim_directory(|rename_request|::project_rename_request_get_project_directory_path(request))) -> {
-                    _ = blocks? select_saved(pane, directory, false);
+                    _ = blocks? select_after_save(pane, response, rows, result.new_project_path, result.new_project_path_len, false);
                     show_opened(engine, pane);
                     Rename::Reopened
                 },
@@ -440,18 +479,19 @@ public machine rename_project(
 machine delete_selected(
     engine: @mutable |engine|::SqualrEngine,
     pane: @mutable |selector|::ProjectSelector,
-    response: @mutable |listing|::ProjectListPage
+    response: @mutable ProjectList,
+    rows: @mutable [|listing|::ProjectListEntry]
 ) -> bool
     reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration + |unsafe|::ForeignCodeExecution
     blocks?
     terminates?
 {
     let index: u64 = pane.selected;
-    transition pane.confirmation.active && index < pane.count && index < 32 {
+    transition pane.confirmation.active && index < pane.count && index < rows.length {
         true -> {
             mutable request: |delete_request|::ProjectDeleteRequest = |delete_request|::project_delete_request_new();
-            |delete_request|::project_delete_request_set_project_directory_path(@mutable request, |selector|::directory(@pane.rows[index]));
-            transition blocks? delete_project(engine, pane, response, @request) {
+            |delete_request|::project_delete_request_set_project_directory_path(@mutable request, |listing|::directory(@rows[index]));
+            transition blocks? delete_project(engine, pane, response, rows, @request) {
                 true -> false,
                 false -> {
                     pane.confirmation.failed = true;
@@ -467,7 +507,8 @@ machine delete_selected(
 machine submit(
     engine: @mutable |engine|::SqualrEngine,
     pane: @mutable |selector|::ProjectSelector,
-    response: @mutable |listing|::ProjectListPage
+    response: @mutable ProjectList,
+    rows: @mutable [|listing|::ProjectListEntry]
 ) -> bool
     reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration + |unsafe|::ForeignCodeExecution
     blocks?
@@ -476,19 +517,19 @@ machine submit(
     let index: u64 = pane.selected;
     let name: @[u8] = |selector|::rename_text(pane);
     transition {
-        !pane.editing || index >= pane.count || index >= 32 -> false,
+        !pane.editing || index >= pane.count || index >= rows.length -> false,
         !|folder|::valid_name(name) -> {
             pane.feedback = |selector|::Feedback::Invalid;
             true
         },
         _ -> {
-            let length: u64 = pane.rows[index].name_end;
+            let length: u64 = |listing|::directory(@rows[index]).length;
             transition length > 0 && length <= 499 {
                 true -> {
                     mutable request: |rename_request|::ProjectRenameRequest = |rename_request|::project_rename_request_new();
-                    |rename_request|::project_rename_request_set_project_directory_path(@mutable request, |selector|::directory(@pane.rows[index]));
+                    |rename_request|::project_rename_request_set_project_directory_path(@mutable request, |listing|::directory(@rows[index]));
                     |rename_request|::project_rename_request_set_new_project_name(@mutable request, name);
-                    transition blocks? rename_project(engine, pane, response, @request) {
+                    transition blocks? rename_project(engine, pane, response, rows, @request) {
                         Rename::Renamed { selected } -> selected,
                         Rename::Failed -> {
                             pane.feedback = |selector|::Feedback::RenameFailed;
@@ -503,8 +544,32 @@ machine submit(
     }
 }
 
+machine select_after_save(
+    pane: @mutable |selector|::ProjectSelector,
+    response: @mutable ProjectList,
+    rows: @[|listing|::ProjectListEntry],
+    directory: [u8; 512],
+    length: u64,
+    editing: bool
+) -> bool
+    reaches |fs|::FilesystemMetadataQuery
+    blocks?
+{
+    transition {
+        length == 0 || length > 512 -> false,
+        response.retry -> {
+            response.saved_directory = directory;
+            response.saved_length = length;
+            response.edit_saved = editing;
+            true
+        },
+        _ -> blocks? select_saved(pane, rows, @directory[0..length], editing)
+    }
+}
+
 machine select_saved(
     pane: @mutable |selector|::ProjectSelector,
+    rows: @[|listing|::ProjectListEntry],
     directory: @[u8],
     editing: bool
 ) -> bool
@@ -512,27 +577,29 @@ machine select_saved(
     blocks?
 {
     transition {
-        _ -> blocks? find(pane, directory, |folder|::basename(directory), editing, 0)
+        _ -> blocks? find(pane, rows, directory, |folder|::basename(directory), editing, 0)
     }
 
     machine find(
         pane: @mutable |selector|::ProjectSelector,
+        rows: @[|listing|::ProjectListEntry],
         directory: @[u8],
         name: @[u8],
         editing: bool,
         index: u64
     ) -> bool
         blocks?
-        terminates by (index, 32u64) -> |nat|::Nat::BoundedDistance
+        terminates by (index, rows.length) -> |nat|::Nat::BoundedDistance
     {
-        transition index < pane.count && index < 32 {
+        transition index < pane.count && index < rows.length {
             true -> {
-                let candidate: @[u8] = |selector|::directory(@pane.rows[index]);
-                let matches: bool = |bytes|::arg_bytes_equal(directory, candidate) || (|bytes|::arg_bytes_equal(name, |selector|::name(@pane.rows[index]))
+                let candidate: @[u8] = |listing|::directory(@rows[index]);
+                let matches: bool = |bytes|::arg_bytes_equal(directory, candidate) || (|bytes|::arg_bytes_equal(name, |listing|::name(@rows[index]))
                     && (blocks? |folder|::compare_directories(directory, candidate)) in |folder|::Relation::Same);
                 transition matches {
                     true -> {
                         pane.selected = index;
+                        |selector|::capture(pane, rows);
                         pane.feedback = |selector|::Feedback::Ready;
                         match editing {
                             true -> {
@@ -542,7 +609,7 @@ machine select_saved(
                         };
                         true
                     },
-                    false -> blocks? find(pane, directory, name, editing, index + 1)
+                    false -> blocks? find(pane, rows, directory, name, editing, index + 1)
                 }
             },
             false -> {
