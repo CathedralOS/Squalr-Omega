@@ -255,6 +255,16 @@ Opening, closing or renaming the active project updates the tree and
 Struct Viewer while focus stays in Output. Session listeners display
 results for privileged commands.
 
+Output also queues the parsed `ProjectSymbolsCommand` for the message loop.
+It calls the shared catalog executors for list, create, update, rename,
+delete, module creation and rename, and layout and resolver upserts and
+deletions. The executors save and synchronize the open project. The listing
+borrows the response snapshot, logs each module's own fields separately
+from standalone claims, then releases the snapshot. This text presentation
+is specific to the port. The pinned desktop dispatcher requests a repaint
+and leaves the presentation to its views. Symbol value writes and plugin
+actions remain unavailable from the Windows prompt.
+
 The shared project command parser rejects names longer than 256 bytes
 and paths longer than 512 bytes, including inline options such as
 `--project-name=...`. Truncating either value could select another folder.
