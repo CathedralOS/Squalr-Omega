@@ -42,7 +42,8 @@ metadata files that are reparse points.
 
 The desktop refreshes synchronously on first display and on request.
 The desktop and TUI use the same growable storage for validated paths.
-The reader reuses one 128 KiB metadata buffer and counts every valid
+The Windows reader reuses one 128 KiB metadata buffer. The Linux reader
+sizes its temporary storage from each open file. Both count every valid
 project, including those beyond the current allocation. When the rows
 need more space, the desktop message pump grows the allocation and
 rereads the directory before drawing or taking more input. It retains
@@ -801,14 +802,15 @@ Rust returns a vector of decoded records. Omega stores validated paths
 and original JSON bytes in a growing buffer with two end offsets per
 project in a separate index. `decode_listed_project` loads any row into
 caller storage without reopening the file. The 72-byte response owns both
-buffers until the last consumer releases them. Allocation failure discards
-the partial list and returns `Failed`. As in Rust, the CLI prints no rows
-for this command. The 512-byte path and 131072-byte metadata limits still
-apply per project.
+buffers until the last consumer releases them. Failure to grow the
+response discards the partial list and returns `Failed`. As in Rust,
+the CLI prints no rows for this command. Each path can hold 512 bytes.
 
-The Linux `project_storage` profile links a saved symbol catalog into 257
-project directories, which grows both the index and the document buffer.
-It includes a missing file and a malformed file, removes the source tree,
+The Linux `project_storage` profile links a saved symbol catalog into 256
+project directories and writes a 257th with a full 256-path manifest.
+This grows both the index and the document buffer. The test includes a
+missing file, malformed JSON and an invalid byte after 128 KiB of otherwise
+valid input. It removes the source tree,
 then checks all 257 names, file paths and catalogs after a typed response
 mismatch. It also checks an out-of-range lookup and a missing root.
 
@@ -844,7 +846,14 @@ A failed item write leaves the dirty flag unchanged and later items
 still get a chance to save. Rust also logs the individual error.
 The port checks the stored item path against the project's item root
 and refuses to write a truncated metadata path. The current path limit
-is 512 bytes. The project metadata buffer still holds 131072 bytes.
+is 512 bytes.
+
+Portable metadata saves measure the compact `project.json` encoding
+before opening the file. Portable loads and the POSIX directory reader
+size temporary pages from metadata, check the byte count and require
+only whitespace after the closing brace. The Linux list command retains
+the exact bytes it validated. The Windows selector and Windows order
+and creation commands still use a 128 KiB metadata buffer.
 
 The pinned Rust implementation streams each item through serde_json.
 Omega's codec operates on byte slices. Item reads use temporary pages

@@ -91,7 +91,8 @@ To exercise on-disk loading, saving, directory traversal, project export
 and symbol registry updates on Linux without starting the scan workers,
 run the storage profile. It saves an item with four 4096-byte Unicode
 fields and reloads it both directly and through the nested project tree.
-It requires a fresh
+It also reloads a 256-path manifest larger than 128 KiB and rejects
+trailing data beyond that boundary. The test requires a fresh
 `/tmp/squalr_portable_project_info_dir` and refuses to reuse an existing path.
 
 ```bash
@@ -114,7 +115,7 @@ omega run --psi-work-budget 100000000 --run-allow ProgramLaunch \
 
 The check reads each `project.json` and reports the first differing byte
 offset, starting at zero. A missing, empty, short-read or over-limit file
-fails the check. The current project file limit is 131072 bytes.
+fails the check. This comparison tool reads up to 131072 bytes per file.
 
 ### Linux CLI comparison
 
