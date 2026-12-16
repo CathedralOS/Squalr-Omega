@@ -442,6 +442,30 @@ items to `export/<project name>.json` inside the project folder. On the
 Windows desktop, `project export --open-export-folder` also asks Explorer
 to show the folder after a successful write.
 
+Use `project-symbols list` or `ps list` to see the open project's catalog.
+Output lists each module with its fields, followed by layouts, resolvers
+and standalone symbols. A symbol row includes the key to use for edits.
+For example, try these commands in a new project.
+
+```text
+ps create-module --module weather --size 128
+ps create --module weather --offset 20 --name Today --type u8
+ps list
+ps update --key module:weather:14 --name Tomorrow --type u32
+ps rename-module --module weather --new-name calendar
+ps rename --key module:calendar:14 --name 'High Ω'
+```
+
+The offset in a key is hexadecimal. The decimal offset 20 above appears
+as `14`. Renaming the module changes the key. For a custom type, enter
+`ps upsert-layout --id Forecast --field day:u8 --field high:u32`.
+Use `ps upsert-resolver --help` for resolver definitions. Successful
+edits save the catalog to `project.json` and update the session registry.
+
+**Catalog deletions run immediately.** Use `ps delete` with a key or
+module, `ps delete-layout` with a type ID or `ps delete-resolver` with
+a resolver ID.
+
 Click to place the caret, drag or Shift-click to select text, or
 double-click a word. Right-click the input for **Cut**, **Copy** and
 **Paste**. Cut and Copy require a selection. Paste replaces selected
@@ -547,7 +571,10 @@ path so Windows can create the long fixture's project directory.
 The scratch directory should contain only `project_settings.json` with
 `{"projects_root":"./project_edit_check","project_update_interval_ms":200}`.
 The check requires that root. It lists the empty directory, creates
-a project at the root and opens it with no arguments. It then creates
+a project at the root and opens it with no arguments. It edits a module
+and a standalone symbol, adds a layout and resolver, checks the registry
+and reopens the project to verify the saved catalog. It removes those
+entries and checks the empty catalog after another reopen. It then creates
 two child projects, rejects invalid and duplicate names and renames
 the second project to `Café Ω`. The second create deliberately runs out
 of row space. The check verifies that rereading the directory selects
