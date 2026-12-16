@@ -89,7 +89,9 @@ omega build --profile project_paths --compare-tests squalr-tests/build.omg
 
 To exercise on-disk loading, saving, directory traversal, project export
 and symbol registry updates on Linux without starting the scan workers,
-run the storage profile. It requires a fresh
+run the storage profile. It saves an item with four 4096-byte Unicode
+fields and reloads it both directly and through the nested project tree.
+It requires a fresh
 `/tmp/squalr_portable_project_info_dir` and refuses to reuse an existing path.
 
 ```bash
@@ -593,9 +595,10 @@ a project at the root and opens it with no arguments. It edits a module
 and a standalone symbol, adds a layout and resolver, checks the registry
 and reopens the project to verify the saved catalog. It removes those
 entries and checks the empty catalog after another reopen. It sets and
-clears properties, checks that selection follows a batch rename with
-colliding filenames and forces a failed save. It reopens the files to
-verify the text and the previous value of the failed edit. It then creates
+clears properties, grows a file past 64 KiB, checks that selection follows
+a batch rename with colliding filenames and forces a failed save. It
+reopens the files to verify the text and the previous value of the
+failed edit. It then creates
 two child projects, rejects invalid and duplicate names and renames
 the second project to `Café Ω`. The second create deliberately runs out
 of row space. The check verifies that rereading the directory selects

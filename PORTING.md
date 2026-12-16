@@ -112,9 +112,9 @@ regardless of ASCII case and fails the load on an unreadable or malformed
 item. The Windows walker queues directory indices in the existing loader
 workspace and closes each directory before reading the next. It refuses
 reparse roots and skips nested reparse points where Rust follows links.
-The current bounds are 256 items including the root, 512 bytes per path
-and 64 KiB per item file. A failed read leaves the active project intact.
-File change monitoring is still pending.
+The current bounds are 256 items including the root and 512 bytes per
+path. A failed read leaves the active project intact. File change
+monitoring is still pending.
 
 The Windows desktop owns the modal folder picker so the system dialog
 can use the main window as its owner. The pinned Rust engine opens the
@@ -844,8 +844,18 @@ A failed item write leaves the dirty flag unchanged and later items
 still get a chance to save. Rust also logs the individual error.
 The port checks the stored item path against the project's item root
 and refuses to write a truncated metadata path. The current path limit
-is 512 bytes. Metadata and item JSON buffers hold 131072 and 65536 bytes
-respectively.
+is 512 bytes. The project metadata buffer still holds 131072 bytes.
+
+The pinned Rust implementation streams each item through serde_json.
+Omega's codec operates on byte slices. Item reads use temporary pages
+sized from the file metadata. The loader reads up to one extra byte
+and rejects a size mismatch. The POSIX tree walk uses the descriptor
+it inspected. For writes the encoder measures pretty JSON, allocates
+pages and checks the encoded length before opening the destination.
+Windows field edits measure the replacement while preserving the rest
+of the original document, then decode the complete result before
+publication. Each operation releases its pages when finished. The
+individual field and item count limits still apply.
 
 The Linux project and project item delete commands pass directories to
 Omega's `Filesystem::remove_dir_all`. The walk is independent of the loaded
@@ -917,11 +927,9 @@ follows the returned path changes. If a name edit cannot be published,
 Windows reports the failure and attempts to keep the original file in place.
 The Linux command keeps the pending edit if a move fails.
 
-When indentation would overflow the 64 KiB item buffer, the shared item
-encoder retries with compact JSON. The pinned save path can log an item
-failure and return success for the project. The Linux details command
-reports failure if any regular item is still dirty after saving, including
-when the compact document exceeds the limit. Other items can still save.
+The pinned save path can log an item failure and return success for
+the project. The Linux details command reports failure if any regular
+item is still dirty after saving. Other items can still save.
 
 Address items store a UTF-8 `target_data` property containing the pinned
 `pointer_chain` record. New items also carry the description and read-only

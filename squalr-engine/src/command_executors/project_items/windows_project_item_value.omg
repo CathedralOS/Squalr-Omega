@@ -1,3 +1,7 @@
+use {system}/virtual_memory.omg as vm;
+use {omega}/language/core/memory/run.omg;
+use {squalr_engine_api}/src/utils/edit_buffer.omg as buffer;
+use {squalr_engine_projects}/src/project/serialization/project_item_document.omg as document;
 use {squalr_engine_api}/src/structures/data_types/data_type_ref.omg as types;
 use {squalr_engine_api}/src/structures/projects/project.omg;
 use {squalr_engine_api}/src/structures/projects/project_items/project_item_ref.omg as reference;
@@ -31,6 +35,9 @@ public machine edit(
     reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
     blocks?
     terminates?
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
 {
     blocks? save(state, relative, property, value, EditMode::Viewer)
 }
@@ -45,6 +52,9 @@ public machine save(
     reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
     blocks?
     terminates?
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
 {
     mutable buffer: [u8; 512];
     let length: u64 = |paths|::copy_opened_project_directory(@state.project_manager.opened_project, @mutable buffer);
@@ -83,10 +93,23 @@ public machine save(
         mode: EditMode
     ) -> bool
         blocks?
+        crashes? Abort
+        crashes? Trap
     {
-        mutable updated: [u8; 65536];
-        let count: u64 = blocks? prepare(path, property, value, mode, @mutable state.project_load.pending_item, @mutable updated[..]);
-        transition index < 256 && count > 0 && count <= 65536 && blocks? publish(directory, path, @updated[0..count]) {
+        let saved: bool = match index < 256 {
+            true -> {
+                transition blocks? prepare(path, property, value, mode, @mutable state.project_load.pending_item) {
+                    |document|::Document::Buffer { storage, length } -> {
+                        let written: bool = blocks? publish(directory, path, |run|::Run::as_slice(@storage.bytes), length);
+                        |buffer|::close(move storage);
+                        written
+                    },
+                    |document|::Document::Failed -> false
+                }
+            },
+            false -> false
+        };
+        transition saved && index < 256 {
             true -> {
                 |properties|::valued_struct_clone_from(
                     @mutable state.project_manager.opened_project.project_items[index].project_item.properties,
@@ -107,48 +130,119 @@ public machine prepare(
     property: @[u8],
     value: @|values|::DataValue,
     mode: EditMode,
-    decoded: @mutable |item|::ProjectItem,
-    output: @mutable [u8]
-) -> u64
+    decoded: @mutable |item|::ProjectItem
+) -> |document|::Document
     reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation
     blocks?
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
 {
-    let document: |documents|::Document = blocks? |documents|::open_file(source);
-    transition document {
+    transition blocks? |documents|::open_file(source) {
         |documents|::Document::Open { handle, length } -> {
-            mutable buffer: [u8; 65536];
-            let read: bool = match length > 0 && length <= 65536 {
-                true -> blocks? |documents|::read_document(handle, @mutable buffer[0..length]),
-                false -> false
-            };
-            let closed: bool = blocks? |documents|::close_document(handle);
-            transition read && closed && length <= 65536 {
-                true -> {
-                    let size: u64 = update(@buffer[0..length], property, value, mode, output);
-                    transition size > 0 && size <= output.length && |codec|::decode_project_item_json(@output[0..size], decoded) {
-                        true -> size,
-                        false -> 0
-                    }
+            transition |document|::allocate(length) {
+                |document|::Document::Buffer { storage, length as count } -> {
+                    mutable input: |buffer|::EditBuffer = move storage;
+                    let result: |document|::Document = blocks? read_item(
+                        handle,
+                        count,
+                        |run|::Run::as_mut_slice(@mutable input.bytes),
+                        property,
+                        value,
+                        mode,
+                        decoded
+                    );
+                    |buffer|::close(move input);
+                    move result
                 },
-                false -> 0
+                |document|::Document::Failed -> {
+                    _ = blocks? |documents|::close_document(handle);
+                    |document|::Document::Failed
+                }
             }
         },
-        _ -> 0
+        _ -> |document|::Document::Failed
+    }
+
+    machine read_item(
+        handle: u64,
+        length: u64,
+        input: @mutable [u8],
+        property: @[u8],
+        value: @|values|::DataValue,
+        mode: EditMode,
+        decoded: @mutable |item|::ProjectItem
+    ) -> |document|::Document
+        blocks?
+        crashes? Abort
+        crashes? Trap
+    {
+        let read: bool = match length > 0 && length <= input.length {
+            true -> blocks? |documents|::read_document(handle, @mutable input[0..length]),
+            false -> false
+        };
+        let closed: bool = blocks? |documents|::close_document(handle);
+        transition read && closed && length <= input.length {
+            true -> build(@input[0..length], property, value, mode, decoded),
+            false -> |document|::Document::Failed
+        }
+    }
+
+    machine build(
+        input: @[u8],
+        property: @[u8],
+        value: @|values|::DataValue,
+        mode: EditMode,
+        decoded: @mutable |item|::ProjectItem
+    ) -> |document|::Document
+        crashes? Abort
+        crashes? Trap
+    {
+        mutable empty: [u8; 0];
+        let size: u64 = update(input, property, value, mode, @mutable empty[..]);
+        transition |document|::allocate(size) {
+            |document|::Document::Buffer { storage, length } -> {
+                mutable output: |buffer|::EditBuffer = move storage;
+                let valid: bool = encode(input, property, value, mode, decoded, |run|::Run::as_mut_slice(@mutable output.bytes), length);
+                transition valid {
+                    true -> |document|::Document::Buffer { storage: move output, length: length },
+                    false -> {
+                        |buffer|::close(move output);
+                        |document|::Document::Failed
+                    }
+                }
+            },
+            |document|::Document::Failed -> |document|::Document::Failed
+        }
+    }
+
+    machine encode(
+        input: @[u8],
+        property: @[u8],
+        value: @|values|::DataValue,
+        mode: EditMode,
+        decoded: @mutable |item|::ProjectItem,
+        output: @mutable [u8],
+        length: u64
+    ) -> bool {
+        let size: u64 = update(input, property, value, mode, output);
+        size > 0 && size == length && size <= output.length && |codec|::decode_project_item_json(@output[0..size], decoded)
     }
 }
 
 public machine publish(
     directory: @[u8],
     destination: @[u8],
-    contents: @[u8]
+    contents: @[u8],
+    size: u64
 ) -> bool
     reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation
     blocks?
 {
     mutable temporary: [u8; 512];
     let length: u64 = |serialization|::append_path_component(directory, "item.tmp", @mutable temporary);
-    transition directory.length <= 499 && length > 0 && length <= 512 {
-        true -> blocks? |documents|::publish_document(destination, @temporary[0..length], contents, false),
+    transition directory.length <= 499 && length > 0 && length <= 512 && size > 0 && size <= contents.length {
+        true -> blocks? |documents|::publish_document(destination, @temporary[0..length], @contents[0..size], false),
         false -> false
     }
 }
@@ -262,7 +356,10 @@ machine update(
     ) -> u64 {
         transition start <= end && end <= input.length {
             true -> {
-                mutable writer: |json|::JsonWriter = |json|::json_writer_new(false);
+                mutable writer: |json|::JsonWriter = match output.length == 0 {
+                    true -> |json|::json_writer_measure(false),
+                    false -> |json|::json_writer_new(false)
+                };
                 |json|::json_writer_write_raw(@mutable writer, output, @input[0..start]);
                 match insert {
                     true -> {
