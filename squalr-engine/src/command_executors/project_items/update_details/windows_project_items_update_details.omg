@@ -1,0 +1,195 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {squalr_engine_api}/src/commands/command_line/args_utils.omg as args;
+use {squalr_engine_api}/src/commands/project_items/rename/project_items_rename_response.omg as renamed;
+use {squalr_engine_api}/src/commands/project_items/update_details/project_items_update_details_request.omg as requests;
+use {squalr_engine_api}/src/commands/project_items/update_details/project_items_update_details_response.omg as responses;
+use {squalr_engine_api}/src/structures/data_types/data_type_ref.omg as types;
+use {squalr_engine_api}/src/structures/data_values/data_value.omg as values;
+use {squalr_engine_api}/src/structures/projects/project.omg;
+use {squalr_engine_api}/src/structures/projects/project_items/details/project_item_details_projection.omg as projection;
+use {squalr_engine_api}/src/structures/projects/project_items/project_item.omg as item;
+use {squalr_engine_api}/src/structures/projects/project_items/project_item_ref.omg as reference;
+use {squalr_engine_api}/src/structures/projects/project_items/project_item_type_ref.omg as kind;
+use {squalr_engine_api}/src/structures/projects/project_path_list.omg as list;
+use {squalr_engine_projects}/src/project/serialization/project_serialization.omg as serialization;
+use {squalr_engine_session}/src/engine_unprivileged_state.omg as session;
+use src/command_executors/project/project_path_utils.omg as paths;
+use src/command_executors/project_items/project_item_path_utils.omg as items;
+use src/command_executors/project_items/rename/windows_project_items_rename.omg as rename;
+use src/command_executors/project_items/windows_project_item_paths.omg as requested;
+use src/command_executors/project_items/windows_project_item_value.omg as fields;
+use src/services/projects/project_item_file_mutation.omg as mutation;
+
+// The prompt supplies an anonymous value. The stored-property applier
+// uses its text, including embedded separators, or an empty string.
+public machine execute_requested(
+    state: @mutable |session|::EngineUnprivilegedState,
+    request: @|requests|::ProjectItemsUpdateDetailsRequest
+) -> |responses|::ProjectItemsUpdateDetailsResponse
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+{
+    mutable result: |responses|::ProjectItemsUpdateDetailsResponse = |responses|::project_items_update_details_response_new();
+    let error: @[u8] = |requests|::target_error(request);
+    let property: @[u8] = |requests|::project_items_update_details_request_get_property_name(request);
+    let length: u64 = match request.has_anonymous_value_string {
+        true -> request.anonymous_value_string.anonymous_value_string_len,
+        false -> 0
+    };
+    mutable directory: [u8; 512];
+    let size: u64 = |items|::copy_opened_project_directory(@state.project_manager.opened_project, @mutable directory);
+    match {
+        request.project_item_paths.path_count == 0 -> {
+            result.success = true;
+        },
+        error.length > 0 -> fail(@mutable result, error),
+        !state.project_manager.has_opened_project -> fail(@mutable result, "Cannot update project item details without an opened project."),
+        !request.has_property_name -> fail(@mutable result, "Only stored project item properties can be edited here."),
+        property.length == 0 || request.property_name_len > 256 -> fail(@mutable result, "Enter a property name of 1 to 256 bytes."),
+        |args|::arg_bytes_equal(property, "name") && length > 256 -> fail(@mutable result, "Project item names must fit in 256 bytes."),
+        size > 0 && size <= 499 && length <= 4096 && request.project_item_paths.path_count <= 64 -> {
+            let text: @[u8] = @request.anonymous_value_string.anonymous_value_string[0..length];
+            let string_type: |types|::DataTypeRef = |types|::data_type_ref_new("string_utf8");
+            let value: |values|::DataValue = |values|::data_value_new(@string_type, text);
+            result.success = true;
+            blocks? update_paths(state, @directory[0..size], @request.project_item_paths, property, @value, 0, @mutable result);
+        },
+        _ -> fail(@mutable result, "Project item details exceed the supported size.")
+    };
+    result
+
+    // A rename reloads the project. Resolve each path against the current
+    // project only when its turn arrives, retaining no borrowed item slots.
+    machine update_paths(
+        state: @mutable |session|::EngineUnprivilegedState,
+        directory: @[u8],
+        paths: @|list|::ProjectPathList,
+        property: @[u8],
+        value: @|values|::DataValue,
+        index: u64,
+        result: @mutable |responses|::ProjectItemsUpdateDetailsResponse
+    )
+        blocks?
+        terminates?
+    {
+        transition index < paths.path_count && index < 64 {
+            true -> {
+                let path: @[u8] = |list|::project_path_list_get_path(paths, index);
+                mutable buffer: [u8; 512];
+                let count: u64 = |requested|::relative(directory, path, @mutable buffer);
+                match directory.length < 512 && count > 0 && count < 512 - directory.length && |requested|::valid_components(@buffer[0..count]) {
+                    true -> blocks? update_one(state, directory, @buffer[0..count], property, value, result),
+                    false -> {}
+                };
+                blocks? update_paths(state, directory, paths, property, value, index + 1, result)
+            },
+            false -> {}
+        }
+    }
+
+    machine update_one(
+        state: @mutable |session|::EngineUnprivilegedState,
+        directory: @[u8],
+        relative: @[u8],
+        property: @[u8],
+        value: @|values|::DataValue,
+        result: @mutable |responses|::ProjectItemsUpdateDetailsResponse
+    )
+        blocks?
+        terminates?
+    {
+        mutable buffer: [u8; 512];
+        let size: u64 = |serialization|::append_path_component(directory, relative, @mutable buffer);
+        transition size > 0 && size <= 512 && result.updated_project_item_count < 64 {
+            true -> {
+                let original: @[u8] = @buffer[0..size];
+                let key: |reference|::ProjectItemRef = |reference|::project_item_ref_new(original);
+                let found: |project|::ProjectItemLookup = |project|::project_lookup_project_item_index(@state.project_manager.opened_project, @key);
+                match found {
+                    |project|::ProjectItemLookup::Found { index } -> {
+                        match {
+                            index >= 256 || index >= state.project_manager.opened_project.project_items_len -> {},
+                            |mutation|::is_directory(@state.project_manager.opened_project.project_items[index].project_item) -> {},
+                            !ordinary(@state.project_manager.opened_project.project_items[index].project_item, property) ->
+                                fail(result, "This field requires a specialized project item editor."),
+                            |args|::arg_bytes_equal(property, "name") ->
+                                blocks? set_name(state, directory, relative, original, |values|::data_value_get_value_bytes(value), result),
+                            blocks? |fields|::save(state, relative, property, value, |fields|::EditMode::SetProperty) -> record_update(result),
+                            _ -> fail(result, "Could not save a project item property.")
+                        };
+                    },
+                    _ -> {}
+                };
+            },
+            false -> {}
+        }
+    }
+
+    machine set_name(
+        state: @mutable |session|::EngineUnprivilegedState,
+        directory: @[u8],
+        relative: @[u8],
+        original: @[u8],
+        text: @[u8],
+        result: @mutable |responses|::ProjectItemsUpdateDetailsResponse
+    )
+        blocks?
+        terminates?
+    {
+        let edit: |renamed|::ProjectItemsRenameResponse = blocks? |rename|::set_file_name(state, directory, relative, text);
+        let target: @[u8] = |renamed|::project_items_rename_response_get_renamed_project_item_path(@edit);
+        match target.length > 0 {
+            true -> {
+                record_update(result);
+                match !|args|::arg_bytes_equal(original, target) {
+                    true -> {
+                        mutable change: |responses|::ProjectItemsUpdateDetailsPathChange;
+                        change.previous_project_item_path_len = |paths|::copy_path_bytes(original, @mutable change.previous_project_item_path);
+                        change.updated_project_item_path_len = |paths|::copy_path_bytes(target, @mutable change.updated_project_item_path);
+                        _ = |responses|::project_items_update_details_response_add_path_change(result, change);
+                    },
+                    false -> {}
+                };
+            },
+            false -> {}
+        };
+        match edit.success {
+            true -> {},
+            false -> fail(result, "Could not finish saving a project item name.")
+        };
+    }
+
+    machine record_update(
+        result: @mutable |responses|::ProjectItemsUpdateDetailsResponse
+    ) {
+        match result.updated_project_item_count < 64 {
+            true -> {
+                result.updated_project_item_count = result.updated_project_item_count + 1;
+            },
+            false -> {}
+        };
+    }
+
+    machine fail(
+        result: @mutable |responses|::ProjectItemsUpdateDetailsResponse,
+        message: @[u8]
+    ) {
+        result.success = false;
+        |responses|::project_items_update_details_response_set_error(result, message);
+    }
+}
+
+// Never turn synthesized fields into unrelated text entries in the file.
+machine ordinary(
+    item: @|item|::ProjectItem,
+    property: @[u8]
+) -> bool {
+    let id: @[u8] = |kind|::project_item_type_ref_get_project_item_type_id(@item.item_type);
+    transition {
+        !|projection|::visible(item, property) -> false,
+        |args|::arg_bytes_equal(id, "address") -> !|args|::arg_bytes_equal(property, "module"),
+        |args|::arg_bytes_equal(id, "pointer") -> !|args|::arg_bytes_equal(property, "pointer_size") && !|args|::arg_bytes_equal(property, "pointer_offsets"),
+        _ -> true
+    }
+}
