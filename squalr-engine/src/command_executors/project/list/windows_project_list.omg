@@ -1,3 +1,7 @@
+use {squalr_engine_projects}/src/project/serialization/project_document.omg as document;
+use {squalr_engine_api}/src/utils/edit_buffer.omg as buffer;
+use {omega}/language/core/memory/run.omg;
+use {system}/virtual_memory.omg as vm;
 use {squalr_engine_projects}/src/project/serialization/windows_project_paths.omg as windows_paths;
 use {omega}/language/core/authority/filesystem_authority.omg as fs;
 use {omega}/language/core/collections/byte_observation.omg as bytes;
@@ -42,6 +46,9 @@ public machine read_rows(
     reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration + |unsafe|::ForeignCodeExecution
     blocks?
     terminates?
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
 {
     let options: |settings|::ProjectSettings = blocks? project_settings(files);
     blocks? list_at(|settings|::project_settings_get_projects_root(@options), |session|::borrow_project_info_scratch(state), reader, rows)
@@ -124,7 +131,7 @@ machine default_root(
     }
 }
 
-// Validate each candidate in the same document and keep only selector paths.
+// Each row keeps only the path from the decoded project.
 public machine list_at(
     root: @[u8],
     scratch: @mutable |project_info|::ProjectInfo,
@@ -134,6 +141,9 @@ public machine list_at(
     reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
     blocks?
     terminates?
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
 {
     reader.project_info_count = 0;
     transition root.length > 0 && |bytes|::no_nul(root) {
@@ -150,6 +160,8 @@ public machine list_at(
         requires |bytes|::no_nul(root)
         blocks?
         terminates?
+        crashes? Abort
+        crashes? Trap
     {
         let opened: |filesystem|::OpenDirResult = blocks? |filesystem|::Filesystem::open_dir(root as + |paths|::Path);
         transition opened {
@@ -172,6 +184,8 @@ public machine list_at(
     ) -> bool
         blocks?
         terminates?
+        crashes? Abort
+        crashes? Trap
     {
         let next: |filesystem|::DirEntryResult = blocks? |filesystem|::Filesystem::read_dir_next(stream);
         transition next {
@@ -197,6 +211,9 @@ machine load_child(
 )
     reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation
     blocks?
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
 {
     // Reserve the slash and project.json. The join helper otherwise
     // truncates paths beyond the 512-byte project path carrier.
@@ -206,9 +223,9 @@ machine load_child(
             let size: u64 = |project|::append_path_component(root, name, @mutable path);
             transition size > 0 && size <= 499 {
                 true -> {
-                    let valid: bool = blocks? read_project(@path[0..size], @mutable reader.document, scratch);
+                    let valid: bool = blocks? read_project(@path[0..size], scratch);
                     match valid {
-                        true -> |listing|::add_row(reader, rows),
+                        true -> |listing|::add_row(reader, rows, scratch),
                         false -> {}
                     };
                 },
@@ -221,27 +238,73 @@ machine load_child(
 
 public machine read_project(
     directory: @[u8],
-    entry: @mutable |listing|::ProjectDocument,
     scratch: @mutable |project_info|::ProjectInfo
 ) -> bool
     reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
     blocks?
 {
-    let length: u64 = |project|::resolve_project_info_file_path(directory, @mutable entry.file_path);
-    entry.file_path_len = length;
+    let input: |document|::Document = blocks? read_for_edit(directory, scratch);
+    |document|::finish_read(move input)
+}
+
+// Keep the exact bytes used for decoding until a manifest edit is published.
+public machine read_for_edit(
+    directory: @[u8],
+    scratch: @mutable |project_info|::ProjectInfo
+) -> |document|::Document
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
+    blocks?
+{
+    mutable path: [u8; 512];
+    let length: u64 = |project|::resolve_project_info_file_path(directory, @mutable path);
     transition length > 0 && length <= 512 {
         true -> {
-            let document: |documents|::Document = blocks? open_metadata(directory, @entry.file_path[0..length]);
-            transition document {
-                |documents|::Document::Open { handle, length as size } -> {
-                    let read: bool = blocks? read_exact(handle, size, @mutable entry.json[..]);
-                    entry.json_len = size;
-                    read && |metadata|::project_list_entry_decode_into(entry, scratch)
-                },
-                |documents|::Document::Unavailable -> false
+            transition blocks? open_metadata(directory, @path[0..length]) {
+                |documents|::Document::Open { handle, length as size } -> blocks? decode(handle, size, @path[0..length], scratch),
+                |documents|::Document::Unavailable -> |document|::Document::Failed
             }
         },
-        false -> false
+        false -> |document|::Document::Failed
+    }
+
+    machine decode(
+        handle: u64,
+        size: u64,
+        path: @[u8],
+        scratch: @mutable |project_info|::ProjectInfo
+    ) -> |document|::Document
+        blocks?
+        crashes? Abort
+        crashes? Trap
+    {
+        transition |document|::allocate(size) {
+            |document|::Document::Buffer { storage, length } -> {
+                mutable input: |buffer|::EditBuffer = move storage;
+                let read: bool = blocks? read_exact(handle, length, |run|::Run::as_mut_slice(@mutable input.bytes));
+                let bytes: @[u8] = |run|::Run::as_slice(@input.bytes);
+                transition read && length > 0 && length <= bytes.length && |metadata|::project_info_decode_json_into_for_file_path(
+                        scratch,
+                        path,
+                        @bytes[0..length]
+                    ) {
+                    true -> |document|::Document::Buffer { storage: move input, length: length },
+                    false -> {
+                        |buffer|::close(move input);
+                        |document|::Document::Failed
+                    }
+                }
+            },
+            |document|::Document::Failed -> {
+                _ = blocks? |documents|::close_document(handle);
+                |document|::Document::Failed
+            }
+        }
     }
 }
 
