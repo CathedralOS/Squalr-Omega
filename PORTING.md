@@ -846,8 +846,12 @@ of the walk. Rust can remove a root symlink without descending into it.
 
 The `project-items list` response owns a snapshot of the project info,
 an optional copy of the original root and a vector of the loaded rows.
-The CLI prints the vector's live length and releases both allocations
-after display. A closed project and an open project with no rows remain
+The CLI and Windows Output print the vector's live length and release
+both allocations after display. Output uses the loaded order, including
+the root, and shows each item's name, type and stored path. It leaves
+Project Explorer's selection and visible rows alone. As with symbol
+listings, the desktop text is specific to the port.
+A closed project and an open project with no rows remain
 distinct. An invalid source count or failed allocation reports a failed
 list. On Linux x86-64 the inline response occupies 72 bytes, down from
 48,466,688. The vector grows with the source count up to the project's

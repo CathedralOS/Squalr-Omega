@@ -403,6 +403,11 @@ with `-n` or the folder path with `-p`. A path takes precedence. Only a
 closed project directly under the configured projects folder can be
 deleted. The Delete button in Project Explorer still asks for confirmation.
 
+Use `project-items list` or `pi list` in Output to show the open project's
+item count and each item's display name, type and stored path. The list
+includes the project root and the contents of collapsed folders. Listing
+keeps the current selection and expansion state in Project Explorer.
+
 With a project open, enter
 `project-items create -p project_items/Teams -n Work --is-directory`
 to create the Work folder and its parent. Then enter
@@ -603,7 +608,9 @@ checks the new tree and watch path, and verifies cleanup if reopening
 fails. It tests deletion by name and path, including rejection of the
 open project and the projects folder itself.
 It creates nested folders and two items whose names produce the same
-filename, checks the selected rows and reopens to verify the saved order.
+filename. It checks the selected row, lists the names, types and stored
+paths through Output, then reopens the project to verify the list and
+saved order.
 It reserves the temporary files in turn to check that an item stays visible
 if the order cannot be saved and that a failed file write adds no row.
 It duplicates a folder into itself, checks the empty child and attachment,
