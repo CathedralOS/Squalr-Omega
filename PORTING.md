@@ -520,10 +520,12 @@ As in the Rust panes, process and project search accept printable ASCII
 and the project name editor uses its narrower character set.
 
 The TUI refreshes Project Explorer at startup and on request. Linux shares
-the CLI's directory reader. Windows uses the desktop reader. The
-engine writes validated paths directly into the page-backed session. The
-pane filters indices into the 32-entry page and preserves selection
-by directory across refreshes. Search
+the CLI's directory reader. Windows uses the desktop reader. The engine
+counts all validated projects and writes paths into a borrowed slice.
+If the count exceeds capacity, the TUI allocates room for the reported count
+and repeats only the directory read. A create, rename or delete runs once.
+Each row holds a path and one index for the filtered list. The pane
+preserves selection by directory across refreshes. Search
 uses ASCII case folding and a separate growable buffer so switching panes
 keeps an unfinished settings edit. Listing and project changes have
 separate host bindings. Windows supports navigating, filtering, refreshing,
@@ -765,7 +767,7 @@ caller storage without reopening the file. The 72-byte response owns both
 buffers until the last consumer releases them. Allocation failure discards
 the partial list and returns `Failed`. As in Rust, the CLI prints no rows
 for this command. The 512-byte path and 131072-byte metadata limits still
-apply per project. Both interactive selectors still show at most 32 paths.
+apply per project. The desktop selector still shows at most 32 paths.
 
 The Linux `project_storage` profile links a saved symbol catalog into 257
 project directories, which grows both the index and the document buffer.
