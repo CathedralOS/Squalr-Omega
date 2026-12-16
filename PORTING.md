@@ -892,6 +892,27 @@ a directory. Here the engine also updates descendant keys so the live tree
 and manifest still point to the files on disk. It checks that every new
 path fits before moving the directory.
 
+The Linux CLI and Windows Output accept up to 64 paths of 512 bytes each
+for `project-items update-details`. Property names hold 256 bytes and
+decoded text holds 4096 bytes. The parser rejects oversized arguments.
+For ordinary properties the pinned details applier stores anonymous values
+as UTF-8 text and uses empty text when the value is absent. This operation
+can replace a scalar even when its read-only flag is set. It leaves the
+flag intact. Struct Viewer still requires a writable field of matching type.
+
+Windows Output skips missing items and directories, rejects specialized
+target fields and applies each file edit independently. It replaces just
+the scalar in the original JSON or appends a missing property. Explorer
+follows the returned path changes. If a name edit cannot be published,
+Windows reports the failure and attempts to keep the original file in place.
+The Linux command keeps the pending edit if a move fails.
+
+When indentation would overflow the 64 KiB item buffer, the shared item
+encoder retries with compact JSON. The pinned save path can log an item
+failure and return success for the project. The Linux details command
+reports failure if any regular item is still dirty after saving, including
+when the compact document exceeds the limit. Other items can still save.
+
 Address items store a UTF-8 `target_data` property containing the pinned
 `pointer_chain` record. New items also carry the description and read-only
 preview fields. The project codec shares link parsing and formatting with

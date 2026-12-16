@@ -416,6 +416,19 @@ Explorer selects the new item and displays its full name. The file is
 `Points.json`. Repeating the command creates `Points_1.json` and keeps
 the first file.
 
+Use `pi update-details -p project_items/Teams/Work/Points.json --property description -v 'Spring; fruit Ω;string;'`
+to save `Spring; fruit Ω` as the description. The last two semicolons
+separate the value from its format and container. Omit `-v` to store
+empty text. The command adds a missing property or replaces a scalar
+with UTF-8 text. Use Struct Viewer to keep the existing value type.
+
+Repeat `-p` for up to 64 paths. Output skips folders and missing items.
+Setting `--property name` also renames the file. Explorer follows the
+selection even when a filename needs a numeric suffix. Each file saves
+independently, so a failed batch can include successful edits. Output
+supports ordinary stored properties. Computed fields and address targets
+require separate editors.
+
 Use `project-items duplicate -p project_items/Teams -t project_items/Archive`
 to copy the Teams folder into Archive. Missing target folders are created
 automatically. The copy includes empty folders and attachments. Existing
@@ -579,7 +592,10 @@ The check requires that root. It lists the empty directory, creates
 a project at the root and opens it with no arguments. It edits a module
 and a standalone symbol, adds a layout and resolver, checks the registry
 and reopens the project to verify the saved catalog. It removes those
-entries and checks the empty catalog after another reopen. It then creates
+entries and checks the empty catalog after another reopen. It sets and
+clears properties, checks that selection follows a batch rename with
+colliding filenames and forces a failed save. It reopens the files to
+verify the text and the previous value of the failed edit. It then creates
 two child projects, rejects invalid and duplicate names and renames
 the second project to `Café Ω`. The second create deliberately runs out
 of row space. The check verifies that rereading the directory selects
