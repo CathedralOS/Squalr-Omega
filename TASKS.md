@@ -39,8 +39,8 @@ and upstream.json.
   live OS process/memory target providers (`macos_*`, `windows_*`) and run
   native host verification across hosted targets.
 - **TUI.** Add IPC launch and engine event refresh. Complete pane commands,
-  summaries and entry lists beyond Plugins, Settings, Process Selector
-  and Project Explorer. Connect Struct Viewer to scan results and support
+  summaries and entry lists beyond Plugins, Settings, Process Selector,
+  Output and Project Explorer. Connect Struct Viewer to scan results and support
   combined selections, remaining field types and live value updates. Add
   memory and code viewer commands for items and symbols.
   Connect live item previews to virtual snapshots. Port activation to

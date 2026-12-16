@@ -696,6 +696,20 @@ changes every 100 ms. It lays out the workspace panes below a seven-row
 header. Labels clip at whole graphemes, including combining accents and
 joined emoji. Wide symbols need two free columns.
 
+Press Tab or Shift+Tab to focus **Output** on any workspace. The pane
+shows the latest session messages with their log levels. Press `r` to
+refresh and see the line count. Press `+` or `=` to raise the limit by 25
+or `-` to lower it. The limit starts at 200 and ranges from 25 to 2,000.
+With Output focused, `x` and Delete clear the preview. The next refresh
+restores messages from the session history.
+
+To check the log controls, run
+`omega build --profile output_check squalr-tui/build.omg` and start the
+resulting executable. It fills the session history, splits a message
+across the end of its buffer and prints the latest two messages in an
+eight-row pane. Expect a warning containing
+`March fruit Ω`, then the error `Done` and exit code 0.
+
 To check the Windows project selector and tree without a console, build with
 `omega build --profile project_list_check squalr-tui/build.omg`. Run
 `squalr-tui/build/omega-program.exe` with `squalr-tui/tests/fixtures/project_list`

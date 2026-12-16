@@ -526,6 +526,16 @@ and a failed save so the outcome fits beside the plugin name. A failed
 save leaves the change active in memory. Event-driven invalidation and
 plugin activation are pending.
 
+The terminal Output pane reads the session's 4096-record history in
+chronological order. It counts continuation records as part of the same
+message and treats the first retained fragment as a line if its prefix
+was evicted. The Rust pane clones the log history on every tick. Here
+the pane remembers the write count and line limit, then reads only the
+tail it needs. It refreshes at startup, on idle polls and on request.
+Clearing affects only the preview. Automatic refresh preserves the last
+action's status. The status row uses one final period even when the
+pinned summary adds another to an already punctuated message.
+
 The terminal follows the pinned ratatui-core 0.1.0 buffer. It clips each
 span at an extended grapheme boundary, drops controls and zero-cell
 symbols, and treats ambiguous widths as narrow. The tables come from
