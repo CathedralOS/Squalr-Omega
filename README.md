@@ -635,8 +635,9 @@ joined emoji. Wide symbols need two free columns.
 To check the Windows project selector and tree without a console, build with
 `omega build --profile project_list_check squalr-tui/build.omg`. Run
 `squalr-tui/build/omega-program.exe` with `squalr-tui/tests/fixtures/project_list`
-as its working directory. Exit code 0 confirms filtering, selection after
-refresh, starting and canceling name edits, and handling an empty selection.
+as its working directory. Exit code 0 confirms that a short buffer yields
+the full count without displaying a partial list. It also checks filtering,
+selection after refresh, canceling name edits and handling an empty selection.
 It also checks opening a nested item, inspecting a field, switching to
 symbols, preserving the project after a failed open and closing it. The
 test leaves the fixture unchanged.
@@ -667,8 +668,9 @@ Enter or `o` opens the selected process. The first successful open takes you
 to Project Explorer. Later opens stay in the selector. An asterisk marks
 the opened process.
 
-On Linux and Windows, press F1 to browse saved projects. Use Up, Down, Home and End to
-select a project and `r` to reload the list. Press `/` to filter by name as
+On Linux and Windows, press F1 to browse saved projects. The list grows
+to fit all valid projects. Use Up, Down, Home and End to select a project
+and `r` to reload the list. Press `/` to filter by name as
 you type. Enter or Down keeps the filter. Backspace edits it, Ctrl+U clears
 it and Escape cancels it. Press `n` to create a project or `e` to rename
 the selection. Ctrl+U clears the suggested name, Enter submits and Escape

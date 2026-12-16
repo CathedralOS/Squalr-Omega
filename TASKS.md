@@ -18,7 +18,7 @@ and upstream.json.
   Verify command-specific request construction against the pinned definitions.
   Lift the 64-task registration and 256-byte task identifier limits.
 - **PROJECT-STORAGE.** Move the remaining large project and command
-  temporaries off the native stack. Let both selectors browse more than
+  temporaries off the native stack. Let the desktop selector browse more than
   32 projects. Lift the path, metadata file, request path count and
   project item limits. Once the CLI fits the macOS loader stack,
   verify export paths and folder opening there.
