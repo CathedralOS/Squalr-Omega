@@ -42,8 +42,8 @@ metadata files that are reparse points.
 
 The desktop refreshes synchronously on first display and on request.
 The desktop and TUI use the same growable storage for validated paths.
-The Windows reader reuses one 128 KiB metadata buffer. The Linux reader
-sizes its temporary storage from each open file. Both count every valid
+On Windows and Linux the reader sizes temporary storage from each open
+metadata file and releases it after decoding. Both count every valid
 project, including those beyond the current allocation. When the rows
 need more space, the desktop message pump grows the allocation and
 rereads the directory before drawing or taking more input. It retains
@@ -848,12 +848,14 @@ The port checks the stored item path against the project's item root
 and refuses to write a truncated metadata path. The current path limit
 is 512 bytes.
 
-Portable metadata saves measure the compact `project.json` encoding
-before opening the file. Portable loads and the POSIX directory reader
-size temporary pages from metadata, check the byte count and require
-only whitespace after the closing brace. The Linux list command retains
-the exact bytes it validated. The Windows selector and Windows order
-and creation commands still use a 128 KiB metadata buffer.
+Portable saves and Windows project creation measure the compact
+`project.json` encoding before allocating pages and writing the file.
+The readers check the byte count and require only whitespace after the
+closing brace. The Linux list command retains the bytes it validated.
+Windows order edits keep the validated document through the tree reload,
+measure the replacement and publish it through a temporary file. Only the
+sort order changes when it exists. Missing members are inserted without
+re-encoding unrelated fields.
 
 The pinned Rust implementation streams each item through serde_json.
 Omega's codec operates on byte slices. Item reads use temporary pages

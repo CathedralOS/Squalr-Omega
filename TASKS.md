@@ -19,8 +19,8 @@ and upstream.json.
   Lift the 64-task registration and 256-byte task identifier limits.
 - **PROJECT-STORAGE.** Move the remaining large project and command
   temporaries off the native stack. Lift the metadata file limit in the
-  Windows selector, creation and order commands and the CLI verification
-  tools. Lift the path, request path count and project item limits.
+  CLI verification tools. Lift the path, request path count and project
+  item limits.
   Once the CLI fits the macOS loader stack,
   verify export paths and folder opening there.
   Lift address item link and serialized property limits. Support indirect
