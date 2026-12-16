@@ -85,6 +85,14 @@ publish the default metadata from a new sibling temporary file without
 replacing an existing `project.json`. Creation leaves the project closed.
 The pinned serializer materializes the item directory on open.
 
+The desktop project name editor follows the pinned
+`ProjectSelectorViewData::validate_project_name` before submission. It
+checks the trimmed name against every listed project, including rows
+outside the viewport. Comparison ignores ASCII case. A match with the
+current name closes the editor without a filesystem request. The compact
+toolbar uses shorter validation messages than the Rust takeover view.
+The Windows restriction on trailing periods also applies during editing.
+
 Rename validates the selected folder and metadata again, then moves
 the whole directory without replacing a destination. Windows rejects
 names with path separators, control characters, reserved punctuation

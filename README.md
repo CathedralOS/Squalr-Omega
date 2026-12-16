@@ -264,8 +264,11 @@ Selection follows the project path. **New** creates a folder and a
 `project.json`, then selects the suggested name for editing. If
 `New Project` exists, the desktop tries `New Project (1)`, then higher
 numbers. Click **Rename** or press F2 on a selected row to edit its name.
-Enter or **Save** moves the folder and keeps it selected. Escape or
-**Cancel** discards the edit and leaves the folder in place.
+The editor trims surrounding whitespace. **Save** stays disabled for
+blank, invalid or duplicate names. Enter or **Save** moves the folder and
+keeps it selected. If only the capitalization of ASCII letters changed,
+the editor closes and keeps the original spelling. Escape or **Cancel**
+discards the edit and leaves the folder in place.
 
 With a project selected, click **Delete** or press the Delete key to
 review the project name. **Cancel** has focus initially. Press Escape
@@ -525,6 +528,8 @@ skipping missing and invalid metadata, selection across changes to the
 list and refreshing against a missing directory. It uses the fixture paths
 to exercise a 301-row list, reads back the final row’s highlight and icon,
 then checks that the selected project survives a change in position.
+It also checks that an offscreen duplicate disables **Save** and editing
+the name to a unique value enables it again.
 It rejects a broken
 item, opens a nested project, checks expand, collapse and close, and
 reads back the folder, file, selection, inline rename, Add menu,
@@ -547,6 +552,8 @@ two child projects, rejects invalid and duplicate names and renames
 the second project to `Café Ω`. The second create deliberately runs out
 of row space. The check verifies that rereading the directory selects
 the new project for editing and leaves exactly two children.
+It checks a mixed-case duplicate through **Save**, submits a case-only
+edit through Enter and verifies that the original spelling remains.
 It verifies Unicode paste and rejects an oversized paste using private
 text blocks. It opens the empty project, creates a folder and two children,
 then reopens it to verify the names and order. It submits `project export`
