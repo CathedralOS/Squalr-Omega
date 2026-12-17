@@ -360,10 +360,17 @@ to resize the name and value columns. Use the wheel or scroll bar to
 browse longer lists.
 
 Click **DEC**, **HEX** or **BIN** on a numeric row to preview all three
-formats, including on read-only fields. Choose a preview to change the
-display. You can also use Left and Right to switch formats or Shift+F10
-to open the menu. The choice applies to that field until you change the
-project selection or reload it. Switching formats leaves the file alone.
+formats, including on read-only fields. Left and Right cycle the display
+when you’re outside the editor. Shift+F10 opens the menu even during an
+edit. Each field keeps its format until you change the project selection
+or reload it.
+
+On writable fields, **Use saved** reloads the stored value in the chosen
+base, replacing any draft. **Read text as** keeps the digits and changes
+how the editor reads them. For example, if the field displays decimal
+`10`, **Use saved hex** shows `A`. **Read text as hex** leaves `10` in
+the editor, which will save as decimal 16. Escape closes the menu without
+changing the draft. Neither action writes to the file until you save.
 
 Double-click a property or select it and press F2 or Enter. Type a
 replacement string, number or Boolean (`true` or `false`). Numbers use
@@ -602,8 +609,8 @@ It rejects a broken
 item, opens a nested project, checks expand, collapse and close, and
 reads back the folder, file, selection, inline rename, Add menu,
 empty-space menu and Close button pixels from the software renderer.
-It checks the Struct Viewer divider, label, value and all three numeric
-previews on a read-only field. It rejects a stale project path, resolves
+It checks the Struct Viewer divider, label, value, read-only previews
+and the writable field’s format menu. It rejects a stale project path, resolves
 a Unicode project folder through the
 Windows Shell, checks cancellation and malformed paths, then opens and
 closes the project with no saved rows. No dialog appears during the check.
@@ -637,9 +644,10 @@ the optional folder request without opening a window. It tests inline rename,
 including invalid names, selection, cancellation, expanded folders and
 a file missing its name property. It rejects a stale selection and
 checks shared Boolean edits and colliding file names after reopening.
-It clicks **Save** with an invalid binary digit, corrects the draft and
-saves again. After reopening it verifies the bytes of big-endian integer
-and floating-point fields on both selected files.
+It checks both format actions, clicks **Save** with an invalid binary
+digit, corrects the draft and saves again. It also types floating-point
+bits before switching to hexadecimal. After reopening it verifies the
+bytes of both big-endian fields on both selected files.
 It also checks sibling reordering,
 nested and root drops, insertion across folders, moving a selection and
 refusing a name collision. It cancels an item deletion, checks a small
