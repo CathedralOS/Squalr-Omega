@@ -369,8 +369,9 @@ Double-click a property or select it and press F2 or Enter. Type a
 replacement string, number or Boolean (`true` or `false`). Numbers use
 the selected base. Hexadecimal and binary show the bits of floating-point
 values. For example, enter `3F800000` in HEX to set an f32 to 1.
-Press Enter to save or Escape to cancel. Invalid input stays in the
-editor for correction.
+Click **Save** or press Enter to apply the edit. If the column is too
+narrow for the button, use Enter or widen the column. Invalid input stays
+in the editor for correction. Press Escape to cancel.
 
 A shared edit applies to all selected files. The property must be
 writable and have the same type on each file. Editing Name changes
@@ -636,8 +637,9 @@ the optional folder request without opening a window. It tests inline rename,
 including invalid names, selection, cancellation, expanded folders and
 a file missing its name property. It rejects a stale selection and
 checks shared Boolean edits and colliding file names after reopening.
-It also rejects an invalid binary digit and verifies the saved bytes of
-big-endian integer and floating-point fields on both selected files.
+It clicks **Save** with an invalid binary digit, corrects the draft and
+saves again. After reopening it verifies the bytes of big-endian integer
+and floating-point fields on both selected files.
 It also checks sibling reordering,
 nested and root drops, insertion across folders, moving a selection and
 refusing a name collision. It cancels an item deletion, checks a small
