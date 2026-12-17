@@ -18,8 +18,8 @@ and upstream.json.
   Verify command-specific request construction against the pinned definitions.
   Lift the 64-task registration and 256-byte task identifier limits.
 - **PROJECT-STORAGE.** Move the remaining large project and command
-  temporaries off the native stack. Lift the path, request path count and
-  project item limits.
+  temporaries off the native stack. Lift the path, request path count,
+  project item and total property field limits.
   Once the CLI fits the macOS loader stack,
   verify export paths and folder opening there.
   Lift address item link and serialized property limits. Support indirect
@@ -53,9 +53,9 @@ and upstream.json.
 - **GUI.** Finish Output dispatch for the remaining command groups.
   Add the remaining item edits and live previews to Project Explorer.
   Support folder browsing on Linux and macOS.
-  Add Struct Viewer runtime properties, nested values and scan result
-  selection. Implement the remaining panes
-  beyond Project Explorer, Struct Viewer, Output, Plugins and Settings.
+  Add Struct Viewer runtime properties and scan result selection.
+  Implement the remaining panes beyond Project Explorer, Struct Viewer,
+  Output, Plugins and Settings.
   Connect plugin changes to process activation and engine events.
   Support keyboard navigation in the remaining panes,
   IME composition and Linux, macOS and Windows ARM64 presentation.

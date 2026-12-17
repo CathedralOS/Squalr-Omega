@@ -62,7 +62,15 @@ It omits hidden target and address bookkeeping fields according to
 code. Each word starts with the full Unicode uppercase mapping from
 the pinned Rust toolchain. The remaining bytes keep their original
 case. Only the displayed label changes. The desktop does not yet
-synthesize runtime fields or expand nested values.
+synthesize runtime fields.
+
+For a nested property the pinned `ProjectItemDetailsProjection` uses
+`ValuedStruct::get_display_string(false)`. At this revision a scalar
+field contributes an empty string. A nested field contributes braces
+around its contents, with commas between siblings. For example, two
+scalar children appear as a single comma. The desktop follows this
+format and the TUI keeps the pinned `<nested>` marker. Both viewers
+block direct edits to a nested property.
 
 Both viewers use the format order from the pinned primitive types.
 Integers and floats offer binary, decimal and hexadecimal. Booleans
@@ -942,6 +950,22 @@ Windows field edits measure the replacement while preserving the rest
 of the original document, then decode the complete result before
 publication. Each operation releases its pages when finished. The
 individual field and item count limits still apply.
+
+The project codec reads `NestedStruct` groups with a queue of reader
+positions. Each group owns a range of child fields in the same
+`ValuedStruct` as the top-level properties. Root fields grow from the
+front and descendants from the back. The existing 64 slots therefore
+limit the total fields per item, including descendants. An item that
+exceeds this limit fails decoding. A clone retains the descendant
+ranges, including the type, bytes, namespace, layout and read-only flags.
+As in the pinned serde definition, an omitted `layout_kind` defaults
+to `Struct` and the next save writes it explicitly. An unknown field data
+variant, a field name or namespace over 256 bytes, or a data type identifier
+over 32 bytes fails decoding. This prevents a later save from silently
+replacing a field with an empty scalar or a truncated name.
+The writer visits fields in depth-first order for both measurement and
+serialization. Runtime structs continue to use their separate
+`ValuedStructPool`.
 
 The Linux project and project item delete commands pass directories to
 Omega's `Filesystem::remove_dir_all`. The walk is independent of the loaded
