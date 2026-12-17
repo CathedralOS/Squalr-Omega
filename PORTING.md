@@ -64,11 +64,15 @@ the pinned Rust toolchain. The remaining bytes keep their original
 case. Only the displayed label changes. The desktop does not yet
 synthesize runtime fields or expand nested values.
 
-Numeric rows use the built-in integer and floating-point codecs for
-decimal, hexadecimal and binary previews. A numeric field named
-`address` starts in hexadecimal. A format choice lasts until the viewer
-rebuilds the selection. The Windows popup fits within the pane. It names
-the two actions after what the pinned `DataValueBoxConvertItemView`
+Both viewers use the format order from the pinned primitive types.
+Integers and floats offer binary, decimal and hexadecimal. Booleans
+put the word format first, including for read-only lists. The field’s
+type determines the choices even after switching to a numeric display.
+A numeric field named `address` starts in hexadecimal on Windows. A
+format choice lasts until the viewer rebuilds the selection.
+
+The Windows popup fits within the pane. It names the two actions
+after what the pinned `DataValueBoxConvertItemView`
 does. **Use saved** loads the stored representation. **Read text as**
 changes the format while keeping the digits, selection and caret. Outside
 an edit, the latter opens a draft from the current display. Only writable
@@ -740,9 +744,10 @@ field’s numeric element count as the desktop does, so entering a single
 number cannot collapse an array. Backspace removes one scalar like
 Rust's `String::pop`. The pending line scrolls by grapheme. An edit that
 exceeds the byte limit leaves the whole previous value intact. Decimal
-input uses the engine numeric parser. The TUI cycles Boolean display
-formats in registry order and still commits a Boolean token. On the
-desktop Boolean properties use the word format.
+input uses the engine numeric parser. The TUI cycles Boolean previews
+but always parses Boolean edits in word format. The desktop parses
+each draft in the selected format, including Boolean digits in the
+chosen base.
 Read-only, nested and unsupported fields reject input. Linux submits the
 typed details command except for directory names. Windows uses the
 typed value for individual fields and the rename command for both files

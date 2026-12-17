@@ -359,22 +359,27 @@ with the values of the first selected row in the tree. Drag the divider
 to resize the name and value columns. Use the wheel or scroll bar to
 browse longer lists.
 
-Click **DEC**, **HEX** or **BIN** on a numeric row to preview all three
-formats, including on read-only fields. Left and Right cycle the display
-when you’re outside the editor. Shift+F10 opens the menu even during an
-edit. Each field keeps its format until you change the project selection
-or reload it.
+Click the format button to preview a field’s saved value, even when
+the field is read-only. Numbers offer **BIN**, **DEC** and **HEX**.
+Booleans also offer **T/F** for `true` and `false`. The other formats
+show `1` or `0` for each Boolean. Left and Right cycle the formats outside
+the editor. Shift+F10 opens the menu even during an edit. Each field
+keeps its format until you change the project selection or reload it.
 
 On writable fields, **Use saved** reloads the stored value in the chosen
-base, replacing any draft. **Read text as** keeps the digits and changes
-how the editor reads them. For example, if the field displays decimal
+format, replacing any draft. **Read text as** keeps the text and changes
+how the editor reads it. For example, if the field displays decimal
 `10`, **Use saved hex** shows `A`. **Read text as hex** leaves `10` in
 the editor, which will save as decimal 16. Escape closes the menu without
 changing the draft. Neither action writes to the file until you save.
 
 Double-click a property or select it and press F2 or Enter. Type a
-replacement string, number or Boolean. For Booleans, `true` and `false`
-ignore case. A string of decimal digits is true if any digit is nonzero.
+replacement string, number or Boolean. In **T/F**, enter `true` or
+`false` in any letter case, or enter decimal digits. In the other
+Boolean formats, enter digits in the selected base. The `0b` and `0x`
+prefixes are optional in **BIN** and **HEX**, respectively. Any nonzero
+value is true. For example, `2` is true in **DEC** and invalid in **BIN**.
+
 Numbers use the selected base. Hexadecimal and binary show the bits of
 floating-point values. For example, enter `3F800000` in HEX to set an f32
 to 1.
@@ -568,7 +573,7 @@ Enter and Space activate the focused control. Esc dismisses a menu.
 | --- | --- |
 | Windows menu | Use the arrows to choose a window, then Enter to toggle visibility. |
 | Pane title | Left and Right switch tabs. Home and End jump to the first and last visible tabs. Enter maximizes or restores. Delete hides the current tab. |
-| Struct Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right change numeric formats. Menu or Shift+F10 opens the previews. F2 or Enter edits the selected property across the selected files. Enter saves and Escape cancels. |
+| Struct Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Menu or Shift+F10 opens the previews. F2 or Enter edits the selected property across the selected files. Enter saves and Escape cancels. |
 | Project Explorer | Up and Down select a project. Home and End jump to either end. Page Up and Page Down move by a pane. F5 refreshes the list. Enter opens the selection. F2 starts a rename, Enter saves and Escape cancels. In the tree, Shift+Tab moves focus to Close. |
 | Output log | Up and Down scroll by a line. Page Up and Page Down scroll by a pane. Home and End go to the oldest and newest messages. |
 | Output command line | Enter submits. Up and Down recall up to 128 commands. Left, Right, Home and End move the caret. Hold Shift to select or use Ctrl+A to select all. Backspace and Delete remove text. Ctrl+X, Ctrl+C and Ctrl+V cut, copy and paste. Menu or Shift+F10 opens the input menu. |
@@ -618,8 +623,8 @@ item, opens a nested project, checks expand, collapse and close, and
 reads back the folder, file, selection, inline rename, Add menu,
 empty-space menu and Close button pixels from the software renderer.
 It checks the Struct Viewer divider, label, value, read-only previews
-and the writable field’s format menu. It rejects a stale project path, resolves
-a Unicode project folder through the
+and the numeric and Boolean format menus. It rejects a stale project
+path, resolves a Unicode project folder through the
 Windows Shell, checks cancellation and malformed paths, then opens and
 closes the project with no saved rows. No dialog appears during the check.
 
@@ -651,9 +656,10 @@ through Output, reads the JSON back and checks the Explorer path for
 the optional folder request without opening a window. It tests inline rename,
 including invalid names, selection, cancellation, expanded folders and
 a file missing its name property. It rejects a stale selection and
-checks shared Boolean edits and colliding file names after reopening.
-It checks both format actions, clicks **Save** with an invalid binary
-digit, corrects the draft and saves again. It also types floating-point
+checks colliding file names after reopening. It exercises both format
+actions on a shared Boolean, rejects `2` in binary and verifies that
+saving `0x00` in hex changes both files. It checks that a failed numeric
+save keeps the draft for correction. It also types floating-point
 bits before switching to hexadecimal. It checks that a shared edit
 refuses different array lengths and that entering one value for six
 leaves both files intact. After reopening it verifies the saved bytes
