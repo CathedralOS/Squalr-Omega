@@ -73,6 +73,11 @@ draft text. Rust also saves a display preference for address and pointer
 items in `freeze_display_format`. Windows leaves that hidden property
 alone until the runtime value projection is available.
 
+The Windows viewer shows **Save** while a value is being edited. The
+pinned viewer uses a check mark beside writable fields. The Windows
+button hides when it would crowd out the input or the format label.
+Submitting by mouse and pressing Enter use the same edit dispatcher.
+
 Like the pinned details callback, the editor parses one value from the
 first field and applies it to the selected paths in tree order. It
 checks every path, slot and selected row again before the first write.
