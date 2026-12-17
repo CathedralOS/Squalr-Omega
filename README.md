@@ -728,6 +728,14 @@ across the end of its buffer and prints the latest two messages in an
 eight-row pane. Expect a warning containing
 `March fruit Ω`, then the error `Done` and exit code 0.
 
+To test the terminal project selector's row storage, run
+`omega build --profile project_rows_check squalr-tui/build.omg` and launch
+the resulting executable. The check allocates the same rows as the TUI,
+first for a new list and then for at least 65 entries. It filters down to
+the last allocated row, verifies that the first project path remains intact
+and releases the allocation. It needs no saved projects. Exit code 0 means
+both checks passed.
+
 To check the Windows project selector and tree without a console, build with
 `omega build --profile project_list_check squalr-tui/build.omg`. Run
 `squalr-tui/build/omega-program.exe` with `squalr-tui/tests/fixtures/project_list`

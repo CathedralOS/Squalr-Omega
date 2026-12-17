@@ -68,12 +68,15 @@ and upstream.json.
     proof for `SymbolicStructResolverLocalCallbacks` in
     `symbolic_struct_resolver.omg`.
   - Recheck Linux filesystem calling policy during package review.
-  - Resolve Psi synchronization admission tag 38, fact 252 for
-    `omega run --tests --target linux_x86_64 squalr-cli/build.omg`,
-    the full Windows `tools/verify-cli-differential` command and the Windows
-    `project_paths` and `tests::Navigation::check` comparisons.
-    Verify typed project row allocations under Psi once the host admits
-    typed runs (tag 38, fact 253).
+  - Resolve Psi synchronization admission tag 38, fact 252 in the Windows
+    CLI differential verifier. Reproduce with `omega run --target windows_x86_64
+    --psi-work-budget 100000000 --run-allow ProgramLaunch
+    tools/verify-cli-differential/build.omg -- --self-test`.
+  - Verify typed project row allocations under Psi. On Windows, run
+    `omega run --profile project_rows_check --target <target>
+    --psi-work-budget 100000000 squalr-tui/build.omg` for `windows_x86_64`
+    and `linux_x86_64`. Resolve tag 38, fact 252 at synchronization
+    admission and recheck typed runs for fact 253.
   - Resolve the native synchronization refusal for callback applications
     (machine 0, tag 152) when building `squalr-tests` for `linux_x86_64`.
     Recheck the earlier `VerifiedValueMissing(ValueId(8))` after admission.
