@@ -119,6 +119,19 @@ writing a canonical zero or one. In Boolean and string formats the
 parser also accepts the words, ignoring ASCII case. A numeric token
 can exceed the storage width because only zero versus nonzero matters.
 
+Both viewers use the pinned `DataTypeStringUtf8` rules for display and
+for the initial draft. Lookup uses the base name of the type. As in
+`DataTypeRef::has_flag`, flags are comma-separated, trimmed and
+case-sensitive. Only `null_terminated` stops decoding at the first zero
+byte. The decoder replaces each invalid sequence with U+FFFD, consuming
+the valid prefix of an incomplete scalar and leaving the next character
+for the following step. If expansion would exceed the 4,096-byte display
+buffer, the codec reports an error instead of returning a partial string.
+
+A string edit retains the original type identifier, including its flags,
+and stores the new UTF-8 bytes without appending a terminator. Type
+identifiers still have a 32-byte limit.
+
 Names use the Project Explorer rename command. A batch retains the
 returned paths across project reloads and restores the selection after
 the last rename. Batch edits require files. Rust skips directory names
