@@ -67,11 +67,15 @@ synthesize runtime fields or expand nested values.
 Numeric rows use the built-in integer and floating-point codecs for
 decimal, hexadecimal and binary previews. A numeric field named
 `address` starts in hexadecimal. A format choice lasts until the viewer
-rebuilds the selection. The Windows popup fits within the pane and
-converts the stored value before editing. It has no action to reinterpret
-draft text. Rust also saves a display preference for address and pointer
-items in `freeze_display_format`. Windows leaves that hidden property
-alone until the runtime value projection is available.
+rebuilds the selection. The Windows popup fits within the pane. It names
+the two actions after what the pinned `DataValueBoxConvertItemView`
+does. **Use saved** loads the stored representation. **Read text as**
+changes the format while keeping the digits, selection and caret. Outside
+an edit, the latter opens a draft from the current display. Only writable
+fields offer this action. Rust also saves a display preference for
+address and pointer items in `freeze_display_format`. Windows leaves
+that hidden property alone until the runtime value projection is
+available.
 
 The Windows viewer shows **Save** while a value is being edited. The
 pinned viewer uses a check mark beside writable fields. The Windows
