@@ -87,6 +87,15 @@ or starting scan workers, run the path tests on native code and Psi.
 omega build --profile project_paths --compare-tests squalr-tests/build.omg
 ```
 
+To check nested project properties, run the codec tests. They clone an
+item, rename it, write and reload the JSON, and check the original
+hierarchy, including a union and an empty struct. They also exercise
+invalid fields and the item’s 64-field limit.
+
+```bash
+omega build --profile project_properties --compare-tests squalr-tests/build.omg
+```
+
 To exercise on-disk loading, saving, directory traversal, project export
 and symbol registry updates on Linux without starting the scan workers,
 run the storage profile. It saves an item with four 4096-byte Unicode
@@ -401,10 +410,15 @@ binary parsers reject values above the signed type’s maximum.
 A shared edit applies to all selected files. The property must be
 writable and have the same type and numeric element count on each file.
 Editing Name changes each display name and renames the files, adding a
-suffix to avoid filename collisions. Rename folders one at a time. Nested
-properties and Boolean arrays are read-only. Each Boolean in an array
-is displayed separately. If saving fails partway through, files already
-saved keep their changes.
+suffix to avoid filename collisions. Rename folders one at a time. If
+saving fails partway through, files already saved keep their changes.
+
+Boolean arrays and nested properties are read-only in the viewer. Each
+Boolean appears separately. For a nested property the desktop shows
+commas between fields and braces around deeper groups. Scalar values
+inside the group do not appear in this preview. The TUI marks the
+property as `<nested>`. Editing a neighboring field preserves the group.
+Each item can hold 64 fields in total, counting descendants.
 
 Press Delete in the tree to review up to 64 selected names. Use the wheel,
 Up, Down, Home or End to see the full list. **Enter confirms permanent
@@ -629,8 +643,9 @@ item, opens a nested project, checks expand, collapse and close, and
 reads back the folder, file, selection, inline rename, Add menu,
 empty-space menu and Close button pixels from the software renderer.
 It checks the Struct Viewer divider, label, value, read-only previews
-and the numeric and Boolean format menus. It rejects a stale project
-path, resolves a Unicode project folder through the
+and the numeric and Boolean format menus. It checks the nested preview
+and confirms that a nested field refuses an edit. It rejects a stale
+project path, resolves a Unicode project folder through the
 Windows Shell, checks cancellation and malformed paths, then opens and
 closes the project with no saved rows. No dialog appears during the check.
 
@@ -807,7 +822,8 @@ and a batch containing a name collision. It renames a folder with a child
 and a file. In Struct Viewer, it rejects an array with too few elements,
 saves numbers, Booleans and numeric arrays, then checks the bytes after
 reopening. It verifies that a read-only string displays only the text
-before its first zero byte and keeps the original bytes on disk.
+before its first zero byte and keeps the original bytes on disk. It also
+rejects edits to nested fields and checks a child value after reopening.
 It saves two symbol claims, removes them one at a time with
 `x` and Delete, and reopens the project after each change. It also checks
 the message when promotion requires an open process. The project remains there for inspection.
