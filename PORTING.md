@@ -717,10 +717,20 @@ the tree and updates all descendant paths in the manifest. The response
 retains the new path even if saving the order fails so both views can
 report the failure and follow the completed move.
 
-Two input differences protect in-progress text. Changing item or field
-clears a draft so it cannot be submitted against a different value.
-An unquoted `r` refreshes only on an empty draft. Ctrl+V quotes the next
-printable character. The editor uses the same 4096-byte limit as DataValue.
+The TUI initializes the edit line from the selected field's active display
+format. Ctrl+U starts an empty edit. Escape restores the stored text.
+An edit blocks format changes until saved or discarded. The editor uses
+the same 4096-byte limit as DataValue. When only one or two rows fit,
+the pending edit takes the place of the selected field. On Windows, the
+save command copies the validated properties into the open project and
+notifies subscribers after the file has been written.
+
+The port keeps three intentional differences from the pinned TUI.
+Changing item or field discards the draft so it cannot be applied to
+a different value. Enter on an untouched preview skips the write so a
+hex or binary preview cannot be parsed as decimal. An unquoted `r`
+refreshes only when there are no unsaved edits. Ctrl+V quotes the next
+printable character.
 
 The Linux Process Selector loads synchronously at startup and on request.
 The standalone engine fills a caller-provided slice through the process
