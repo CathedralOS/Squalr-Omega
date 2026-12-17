@@ -173,8 +173,11 @@ root=$PWD
 To test the verifier's file search on its own, run
 `tools/verify-cli-e2e/build/omega-program --self-test --work-dir "$work"`.
 It creates a temporary file, checks a marker split across the 128 KiB
-boundary and another at the end of the file, rejects a near match and
-removes the fixture. Omitting `--work-dir` runs the in-memory checks only.
+boundary and another at the end of the file, and rejects a near match.
+The batch fixture reads that file once into pages sized from the open file
+and writes 64 copies. The test compares each copy with the source byte
+for byte and removes its temporary files. Omitting `--work-dir` runs
+the in-memory checks only.
 
 ### Linux native-read probe
 

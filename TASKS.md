@@ -19,8 +19,7 @@ and upstream.json.
   Lift the 64-task registration and 256-byte task identifier limits.
 - **PROJECT-STORAGE.** Move the remaining large project and command
   temporaries off the native stack. Lift the path, request path count and
-  project item limits. Lift the 128 KiB item copy limit in the CLI batch
-  verification fixture.
+  project item limits.
   Once the CLI fits the macOS loader stack,
   verify export paths and folder opening there.
   Lift address item link and serialized property limits. Support indirect
