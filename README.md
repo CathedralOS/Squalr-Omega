@@ -387,6 +387,12 @@ Click **Save** or press Enter to apply the edit. If the column is too
 narrow for the button, use Enter or widen the column. Invalid input stays
 in the editor for correction. Press Escape to cancel.
 
+Both viewers show `string_utf8{null_terminated}` up to the first zero
+byte. Malformed UTF-8 appears as `�`. Viewing the field and editing
+other properties leave its bytes intact. Saving a replacement string
+writes exactly the new UTF-8 text, without a terminator or any bytes
+that followed it.
+
 For an integer or floating-point array, enter the same number of values
 separated by commas or whitespace. For example, enter `1, -2.5, 0` for
 three decimal floats. Use decimal for negative integers. The hex and
@@ -662,8 +668,9 @@ saving `0x00` in hex changes both files. It checks that a failed numeric
 save keeps the draft for correction. It also types floating-point
 bits before switching to hexadecimal. It checks that a shared edit
 refuses different array lengths and that entering one value for six
-leaves both files intact. After reopening it verifies the saved bytes
-of big-endian integers and floats, including arrays, on both files.
+leaves both files intact. It replaces a shared null-terminated string
+containing malformed UTF-8. After reopening, it checks the saved text
+and the bytes of big-endian integers and floats on both files.
 It also checks sibling reordering,
 nested and root drops, insertion across folders, moving a selection and
 refusing a name collision. It cancels an item deletion, checks a small
@@ -799,7 +806,9 @@ It also tests a refused move, a successful retry with a nested folder,
 and a batch containing a name collision. It renames a folder with a child
 and a file. In Struct Viewer, it rejects an array with too few elements,
 saves numbers, Booleans and numeric arrays, then checks the bytes after
-reopening. It saves two symbol claims, removes them one at a time with
+reopening. It verifies that a read-only string displays only the text
+before its first zero byte and keeps the original bytes on disk.
+It saves two symbol claims, removes them one at a time with
 `x` and Delete, and reopens the project after each change. It also checks
 the message when promotion requires an open process. The project remains there for inspection.
 
@@ -845,7 +854,9 @@ in Struct Viewer. Up and Down wrap through fields. Use `[` and `]` to cycle
 integer, floating-point and Boolean display formats. For Booleans, `]`
 cycles from words to binary, decimal, hexadecimal and back. All three
 numeric views show `1` or `0`. Boolean lists are read-only. Shift+Tab
-returns to the tree.
+returns to the tree. A `string_utf8{null_terminated}` property displays
+only the text before its first zero byte. Saving it replaces the entire
+value with the new text.
 
 On Linux and Windows, press `n` in the tree to create a folder in the
 selected directory or beside the selected file. Enter accepts the suggested
