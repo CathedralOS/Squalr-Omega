@@ -485,8 +485,14 @@ the first file.
 Use `pi update-details -p project_items/Teams/Work/Points.json --property description -v 'Spring; fruit Ω;string;'`
 to save `Spring; fruit Ω` as the description. The last two semicolons
 separate the value from its format and container. Omit `-v` to store
-empty text. The command adds a missing property or replaces a scalar
-with UTF-8 text. Use Struct Viewer to keep the existing value type.
+empty text. The command writes UTF-8 text even if the existing property
+is read-only. **Replacing a group removes all its children.** Use Struct
+Viewer for edits that keep a scalar's existing type.
+
+An item at the 64-field limit still accepts replacements. Removing or
+replacing a group frees its child slots immediately. Adding a property
+to a full item reports an error. If the item has no `name` field and no
+room for one, renaming it leaves the file in place.
 
 Repeat `-p` for up to 64 paths. Output skips folders and missing items.
 Setting `--property name` also renames the file. Explorer follows the
