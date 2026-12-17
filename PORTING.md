@@ -84,10 +84,10 @@ after what the pinned `DataValueBoxConvertItemView`
 does. **Use saved** loads the stored representation. **Read text as**
 changes the format while keeping the digits, selection and caret. Outside
 an edit, the latter opens a draft from the current display. Only writable
-fields offer this action. Rust also saves a display preference for
-address and pointer items in `freeze_display_format`. Windows leaves
-that hidden property alone until the runtime value projection is
-available.
+fields offer this action. The pinned viewer also saves a display
+preference on address and pointer items. Windows Output and the Linux
+CLI can edit `freeze_display_format` directly. Connecting the viewer
+menu to this hidden property still requires runtime value projection.
 
 The Windows viewer shows **Save** while a value is being edited. The
 pinned viewer uses a check mark beside writable fields. The Windows
@@ -1055,6 +1055,24 @@ as UTF-8 text and uses empty text when the value is absent. This operation
 can replace a scalar or an entire nested group even when its read-only flag
 is set. The flag stays intact. Struct Viewer still requires a writable
 scalar of matching type.
+
+The shared details applier converts a typed value once per request.
+An explicit property source takes precedence over command-line fields,
+even for an empty value. A `DataValue` retains its type and bytes.
+Other ordinary values use UTF-8 text, including decimal integers and
+lowercase booleans.
+
+For address and pointer items, `freeze_display_format` accepts the
+pinned `AnonymousValueStringFormat` spellings and saves the full name.
+New preferences are read-only. A replacement preserves the existing
+flag. Invalid formats do not count as edits. The port omits the warning
+that Rust logs for each invalid item. Other item types use ordinary
+property rules, even within the same selection.
+
+Both commands reject `--address-target-property` until the engine can
+edit the target inside its serialized representation. The pinned command
+handles pointer size and offsets there and skips unknown target fields.
+A target edit must never overwrite a top-level property of the same name.
 
 Windows Output skips missing items and directories, rejects specialized
 target fields and applies each file edit independently. It splices the
