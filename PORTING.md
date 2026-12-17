@@ -58,7 +58,7 @@ The Windows desktop Struct Viewer borrows the first selected project
 item's fields. It checks the slot against the stored path and uses the
 intersection of field names for multiple selected rows in tree order.
 It omits hidden target and address bookkeeping fields according to
-`ProjectItemDetailsProjection`. The viewer shares the TUI scalar display
+`ProjectItemDetailsProjection`. The viewer shares the TUI field display
 code. Each word starts with the full Unicode uppercase mapping from
 the pinned Rust toolchain. The remaining bytes keep their original
 case. Only the displayed label changes. The desktop does not yet
@@ -89,7 +89,18 @@ Windows uses the TUI parser and publishes each file separately. A file
 error leaves earlier writes in place and the editor tries the remaining
 files. The Rust command modifies the project in memory and saves once.
 For ordinary properties its applier can replace the stored type. Windows
-requires all selected fields to be writable scalars of the same type.
+requires writable fields with the same type and numeric element count.
+The Windows write path decodes the stored value again before replacing
+it. If its element count has changed since selection, the write fails.
+
+Both viewers derive the numeric element count from the stored byte
+length and the primitive width. As in the pinned `PrimitiveDataTypeNumeric`,
+arrays split on commas and Unicode whitespace, ignore empty parts and
+require the fixed count before conversion. Each element uses the scalar
+codec and byte order. The integer bit parsers retain the signed maximum
+check from `BaseSystemConversions`. Float decimal arrays share the existing
+scalar precision limits. Both the stored value and edit buffer are
+limited to 4,096 bytes. Partial elements and Boolean arrays are read-only.
 
 Names use the Project Explorer rename command. A batch retains the
 returned paths across project reloads and restores the selection after
@@ -709,22 +720,26 @@ Struct Viewer borrows one selected item's property list on Linux and Windows. It
 checks the tree path and project slot before reading or changing a field.
 It uses a selection-relative viewport and compresses the pinned summary
 to leave space for fields in small terminals. The editor supports UTF-8
-strings, single integers and floats in either byte order, and `bool8`
-and `bool32` values. It keeps the original field type and rejects numeric
-arrays. Backspace removes one scalar like Rust's `String::pop`. The
-pending line scrolls by grapheme. An edit that exceeds the byte limit
-leaves the whole previous value intact. Decimal input uses the engine
-numeric parser. The display can also show binary or hex.
+strings, integers and floats in either byte order, fixed arrays of
+those numbers, and single `bool8` and `bool32` values. The pinned TUI
+submits decimal input with `ContainerType::None`. This port keeps the
+field’s numeric element count as the desktop does, so entering a single
+number cannot collapse an array. Backspace removes one scalar like
+Rust's `String::pop`. The pending line scrolls by grapheme. An edit that
+exceeds the byte limit leaves the whole previous value intact. Decimal
+input uses the engine numeric parser. The display can also show binary
+or hex.
 Read-only, nested and unsupported fields reject input. Linux submits the
 typed details command except for directory names. Windows uses the
 typed value for individual fields and the rename command for both files
 and folders. The viewer follows the returned path and refuses to rename
 the synthetic root.
 
-Windows checks the selected file, parent chain, property type and
-read-only flag before publishing a field edit. It replaces the selected
-JSON value in the original document and validates the result with the
-project decoder. It preserves unrelated fields and plugin metadata.
+Windows checks the selected file, parent chain, property type, numeric
+element count and read-only flag before publishing a field edit. It
+replaces the selected JSON value in the original document and validates
+the result with the project decoder. It preserves unrelated fields and
+plugin metadata.
 A rename reserves no placeholder. It moves the original without replacement
 and publishes an edited file through an exclusive `item.tmp` under the
 project directory. If publishing fails, it tries to return the original

@@ -380,12 +380,17 @@ Click **Save** or press Enter to apply the edit. If the column is too
 narrow for the button, use Enter or widen the column. Invalid input stays
 in the editor for correction. Press Escape to cancel.
 
+For an integer or floating-point array, enter the same number of values
+separated by commas or whitespace. For example, enter `1, -2.5, 0` for
+three decimal floats. Use decimal for negative integers. The hex and
+binary parsers reject values above the signed type’s maximum.
+
 A shared edit applies to all selected files. The property must be
-writable and have the same type on each file. Editing Name changes
-each display name and renames the files, adding a suffix to avoid
-filename collisions. Rename folders one at a time. Nested properties
-and numeric arrays are read-only. If saving fails partway through,
-files already saved keep their changes.
+writable and have the same type and numeric element count on each file.
+Editing Name changes each display name and renames the files, adding a
+suffix to avoid filename collisions. Rename folders one at a time. Nested
+properties and Boolean arrays are read-only. If saving fails partway
+through, files already saved keep their changes.
 
 Press Delete in the tree to review up to 64 selected names. Use the wheel,
 Up, Down, Home or End to see the full list. **Enter confirms permanent
@@ -646,8 +651,10 @@ a file missing its name property. It rejects a stale selection and
 checks shared Boolean edits and colliding file names after reopening.
 It checks both format actions, clicks **Save** with an invalid binary
 digit, corrects the draft and saves again. It also types floating-point
-bits before switching to hexadecimal. After reopening it verifies the
-bytes of both big-endian fields on both selected files.
+bits before switching to hexadecimal. It checks that a shared edit
+refuses different array lengths and that entering one value for six
+leaves both files intact. After reopening it verifies the saved bytes
+of big-endian integers and floats, including arrays, on both files.
 It also checks sibling reordering,
 nested and root drops, insertion across folders, moving a selection and
 refusing a name collision. It cancels an item deletion, checks a small
@@ -715,8 +722,8 @@ bitmap at the client's physical resolution with Win32 GDI. Tabs use
 the measured title widths and wrap into rows when needed. Very short
 panes fit the tabs in one row. Windows measures and draws UTF-8 labels
 through `DrawTextW`. Glyph coverage depends on the installed fonts.
-The desktop currently implements the project selector and tree, Output, Plugins and
-Settings. Other panes show their unported status.
+The desktop currently implements the project selector and tree, Struct Viewer,
+Output, Plugins and Settings. Other panes show their unported status.
 General, Memory and Scan settings are saved beside the executable.
 Keyboard edits to settings save after each change. Slider drags save on
 mouse release. Plugin activation remains open.
@@ -781,11 +788,11 @@ It checks that changing selection requires a fresh delete confirmation,
 removes the test branch and reopens the project to check its sibling.
 It also tests a refused move, a successful retry with a nested folder,
 and a batch containing a name collision. It renames a folder with a child
-and a file, saves a signed big-endian integer, two floats and two Booleans
-through Struct Viewer and checks the bytes after reopening. It saves two
-symbol claims, removes them one at a time with `x` and Delete, and reopens
-the project after each change. It also checks the message when promotion
-requires an open process. The project remains there for inspection.
+and a file. In Struct Viewer, it rejects an array with too few elements,
+saves numbers, Booleans and numeric arrays, then checks the bytes after
+reopening. It saves two symbol claims, removes them one at a time with
+`x` and Delete, and reopens the project after each change. It also checks
+the message when promotion requires an open process. The project remains there for inspection.
 
 On Linux, press F4 to select a process. The list starts with all processes.
 Use Up, Down, Home and End to navigate. Press `/` or Up on the first row to
@@ -857,7 +864,9 @@ Struct Viewer on Windows and Linux starts with the selected field's
 current value. Type to append, use Backspace to remove one Unicode
 scalar or press Ctrl+U to replace the whole value. Enter saves a Unicode
 string, decimal integer, floating-point number or Boolean (`true` or
-`false`). Pressing Enter without an edit leaves the value unchanged.
+`false`). For numeric arrays, keep the same number of elements and separate
+them with commas or whitespace. Numeric edits always use decimal, even
+when previewing hex or binary. Enter without an edit leaves the value unchanged.
 Escape restores the stored value. Changing fields or items discards
 the draft. While an edit is pending, save it or press Escape
 before switching formats. Press `r` outside an edit to refresh. Ctrl+V
