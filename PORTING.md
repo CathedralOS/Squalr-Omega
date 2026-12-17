@@ -64,6 +64,15 @@ the pinned Rust toolchain. The remaining bytes keep their original
 case. Only the displayed label changes. The desktop does not yet
 synthesize runtime fields or expand nested values.
 
+Numeric rows use the built-in integer and floating-point codecs for
+decimal, hexadecimal and binary previews. A numeric field named
+`address` starts in hexadecimal. A format choice lasts until the viewer
+rebuilds the selection. The Windows popup fits within the pane and
+converts the stored value before editing. It has no action to reinterpret
+draft text. Rust also saves a display preference for address and pointer
+items in `freeze_display_format`. Windows leaves that hidden property
+alone until the runtime value projection is available.
+
 Like the pinned details callback, the editor parses one value from the
 first field and applies it to the selected paths in tree order. It
 checks every path, slot and selected row again before the first write.
