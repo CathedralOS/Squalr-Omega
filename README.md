@@ -825,15 +825,18 @@ On Linux, Space toggles activation for the selection and its descendants. The
 checkboxes show activation even when a freeze fails. Check the status
 line for failed targets.
 
-In Struct Viewer on Windows or Linux, type a replacement Unicode string,
-decimal integer, floating-point number or Boolean (`true` or `false`).
-Press Enter to save. Backspace removes one Unicode scalar. Ctrl+U or
-Escape clears the draft. Changing fields or items also discards the draft.
-Press `r` with an empty draft to refresh. Ctrl+V quotes the next
-character so you can type a leading `r` or either bracket. A name edit
-also renames the file or folder. If a name is taken, Squalr tries a
-numeric suffix such as `_1`. The filename uses letters, numbers and
-underscores. The display name keeps the entered text.
+Struct Viewer on Windows and Linux starts with the selected field's
+current value. Type to append, use Backspace to remove one Unicode
+scalar or press Ctrl+U to replace the whole value. Enter saves a Unicode
+string, decimal integer, floating-point number or Boolean (`true` or
+`false`). Pressing Enter without an edit leaves the value unchanged.
+Escape restores the stored value. Changing fields or items discards
+the draft. While an edit is pending, save it or press Escape
+before switching formats. Press `r` outside an edit to refresh. Ctrl+V
+quotes the next character so you can append a literal `r` or either
+bracket. A name edit also renames the file or folder. If a name is
+taken, Squalr tries a numeric suffix such as `_1`. The filename uses
+letters, numbers and underscores. The display name keeps the entered text.
 
 Press F3 to edit General, Memory and Scan settings. Left and Right or
 `[` and `]` change category. Up, Down, Home and End select a field. Space
