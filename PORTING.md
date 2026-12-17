@@ -967,6 +967,15 @@ The writer visits fields in depth-first order for both measurement and
 serialization. Runtime structs continue to use their separate
 `ValuedStructPool`.
 
+The pinned `Vec::retain` removes all fields with the requested name.
+After dropping or replacing a stored group, or selecting only the fields
+common to several structs, the port walks the surviving groups. It packs
+their child fields in the original order and adjusts the start of each
+range, including empty groups. Editing an ordinary scalar skips this walk.
+The port reports a full item when an edit needs another field and checks
+room for a missing display name before moving a file. Rust can grow the
+vector in both cases.
+
 The Linux project and project item delete commands pass directories to
 Omega's `Filesystem::remove_dir_all`. The walk is independent of the loaded
 item count and the old 32-level stack. The current POSIX implementation
@@ -1027,12 +1036,14 @@ for `project-items update-details`. Property names hold 256 bytes and
 decoded text holds 4096 bytes. The parser rejects oversized arguments.
 For ordinary properties the pinned details applier stores anonymous values
 as UTF-8 text and uses empty text when the value is absent. This operation
-can replace a scalar even when its read-only flag is set. It leaves the
-flag intact. Struct Viewer still requires a writable field of matching type.
+can replace a scalar or an entire nested group even when its read-only flag
+is set. The flag stays intact. Struct Viewer still requires a writable
+scalar of matching type.
 
 Windows Output skips missing items and directories, rejects specialized
-target fields and applies each file edit independently. It replaces just
-the scalar in the original JSON or appends a missing property. Explorer
+target fields and applies each file edit independently. It splices the
+new scalar into the original JSON, replaces a nested `field_data` object
+with a `Value` object, or appends a missing property. Explorer
 follows the returned path changes. If a name edit cannot be published,
 Windows reports the failure and attempts to keep the original file in place.
 The Linux command keeps the pending edit if a move fails.
