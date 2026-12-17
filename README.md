@@ -373,9 +373,11 @@ the editor, which will save as decimal 16. Escape closes the menu without
 changing the draft. Neither action writes to the file until you save.
 
 Double-click a property or select it and press F2 or Enter. Type a
-replacement string, number or Boolean (`true` or `false`). Numbers use
-the selected base. Hexadecimal and binary show the bits of floating-point
-values. For example, enter `3F800000` in HEX to set an f32 to 1.
+replacement string, number or Boolean. For Booleans, `true` and `false`
+ignore case. A string of decimal digits is true if any digit is nonzero.
+Numbers use the selected base. Hexadecimal and binary show the bits of
+floating-point values. For example, enter `3F800000` in HEX to set an f32
+to 1.
 Click **Save** or press Enter to apply the edit. If the column is too
 narrow for the button, use Enter or widen the column. Invalid input stays
 in the editor for correction. Press Escape to cancel.
@@ -389,8 +391,9 @@ A shared edit applies to all selected files. The property must be
 writable and have the same type and numeric element count on each file.
 Editing Name changes each display name and renames the files, adding a
 suffix to avoid filename collisions. Rename folders one at a time. Nested
-properties and Boolean arrays are read-only. If saving fails partway
-through, files already saved keep their changes.
+properties and Boolean arrays are read-only. Each Boolean in an array
+is displayed separately. If saving fails partway through, files already
+saved keep their changes.
 
 Press Delete in the tree to review up to 64 selected names. Use the wheel,
 Up, Down, Home or End to see the full list. **Enter confirms permanent
@@ -833,7 +836,10 @@ which is currently available only on Linux via F4.
 
 With an item selected, press Tab to inspect its fields
 in Struct Viewer. Up and Down wrap through fields. Use `[` and `]` to cycle
-integer and floating-point display formats. Shift+Tab returns to the tree.
+integer, floating-point and Boolean display formats. For Booleans, `]`
+cycles from words to binary, decimal, hexadecimal and back. All three
+numeric views show `1` or `0`. Boolean lists are read-only. Shift+Tab
+returns to the tree.
 
 On Linux and Windows, press `n` in the tree to create a folder in the
 selected directory or beside the selected file. Enter accepts the suggested
@@ -863,10 +869,11 @@ line for failed targets.
 Struct Viewer on Windows and Linux starts with the selected field's
 current value. Type to append, use Backspace to remove one Unicode
 scalar or press Ctrl+U to replace the whole value. Enter saves a Unicode
-string, decimal integer, floating-point number or Boolean (`true` or
-`false`). For numeric arrays, keep the same number of elements and separate
-them with commas or whitespace. Numeric edits always use decimal, even
-when previewing hex or binary. Enter without an edit leaves the value unchanged.
+string, decimal integer, floating-point number or Boolean. Booleans accept
+`true`, `false` or decimal digits just as on the desktop. For numeric
+arrays, keep the same number of elements and separate them with commas
+or whitespace. Numeric edits always use decimal, even when previewing
+hex or binary. Enter without an edit leaves the value unchanged.
 Escape restores the stored value. Changing fields or items discards
 the draft. While an edit is pending, save it or press Escape
 before switching formats. Press `r` outside an edit to refresh. Ctrl+V

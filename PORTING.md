@@ -102,6 +102,19 @@ check from `BaseSystemConversions`. Float decimal arrays share the existing
 scalar precision limits. Both the stored value and edit buffer are
 limited to 4,096 bytes. Partial elements and Boolean arrays are read-only.
 
+The Boolean codec follows the pinned `PrimitiveDataTypeBool`. Each
+complete primitive is true if any of its bytes is nonzero. Word previews
+show `true` or `false`, while binary, decimal and hexadecimal show `1`
+or `0`. The pinned codec uses the remainder of the byte count for its
+container metadata. Complete lists therefore carry `ContainerType::None`.
+Both viewers show every element and refuse to replace a list with the
+single value the parser accepts.
+
+Boolean input trims Unicode whitespace and validates all digits before
+writing a canonical zero or one. In Boolean and string formats the
+parser also accepts the words, ignoring ASCII case. A numeric token
+can exceed the storage width because only zero versus nonzero matters.
+
 Names use the Project Explorer rename command. A batch retains the
 returned paths across project reloads and restores the selection after
 the last rename. Batch edits require files. Rust skips directory names
@@ -727,8 +740,9 @@ field’s numeric element count as the desktop does, so entering a single
 number cannot collapse an array. Backspace removes one scalar like
 Rust's `String::pop`. The pending line scrolls by grapheme. An edit that
 exceeds the byte limit leaves the whole previous value intact. Decimal
-input uses the engine numeric parser. The display can also show binary
-or hex.
+input uses the engine numeric parser. The TUI cycles Boolean display
+formats in registry order and still commits a Boolean token. On the
+desktop Boolean properties use the word format.
 Read-only, nested and unsupported fields reject input. Linux submits the
 typed details command except for directory names. Windows uses the
 typed value for individual fields and the rename command for both files
