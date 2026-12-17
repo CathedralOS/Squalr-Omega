@@ -33,8 +33,7 @@ The Windows Project Explorer follows the pinned project list executor.
 It enumerates immediate child directories in filesystem order and uses
 the shared ProjectInfo decoder on each `project.json`. Both the desktop
 and the TUI read `project_settings.json` beside the executable on each
-refresh. If the file is absent, unreadable, larger than 4096 bytes or
-invalid, the reader uses
+refresh. If the file is absent, unreadable or invalid, the reader uses
 [SHGetFolderPathW](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shgetfolderpathw)
 to find Documents and appends `Squalr`, with `./Squalr` as the fallback.
 Listing does not create directories. The Windows document reader skips
@@ -878,6 +877,28 @@ display formats and unassigned spans. The request retains the current
 64-field limit, 256-byte field names and 32-byte type identifiers.
 Field errors use the existing 512-byte error buffer. The inline parser
 for HTTP requests retains its 512-byte command workspace.
+
+On Linux, the CLI and TUI load `project_settings.json` at startup and
+register its root with the project manager. Both list commands and the
+name-based create, open and delete commands use that same path. The
+configuration file sits beside the executable. A relative root resolves
+from the working directory. Rust consults the user's Documents directory
+when there is no usable configuration. Linux still uses the upstream
+fallback `./Squalr` without consulting XDG user directories.
+
+The shared decoder requires both settings and rejects duplicate keys
+for either one, trailing data and a trailing comma. The port also
+rejects an empty root or a path containing a zero byte. These inputs
+cannot safely identify a project directory with the current path
+helpers. A failed decode leaves the original settings unchanged. The
+Linux and Windows loaders read the full document into page-backed
+storage. The folder path holds 512 bytes.
+
+Linux and Windows share the default project name and suffix rules.
+Both reserve the folder with a single directory creation and retry
+only on a collision, including an existing empty folder. Rust checks
+existence before creating the directory. Reserving the name directly
+prevents concurrent creators from choosing the same folder.
 
 The Linux project list command reads one directory stream to the end.
 It keeps the filesystem's order and skips missing or invalid metadata.

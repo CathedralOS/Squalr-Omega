@@ -20,6 +20,15 @@ In an interactive CLI session, open a project and enter
 Omit the flag to export without launching a file manager. The file
 remains available if the desktop cannot open the folder.
 
+The Linux CLI and TUI read `project_settings.json` beside the executable
+at startup. For example, set
+`{"projects_root":"/home/alex/Projects","project_update_interval_ms":200}`.
+The default is `./Squalr`. Relative roots start in the working directory.
+Use `project create -n Archive` to create a folder there and
+`project open -n Archive` to open it. Without a name, `project create`
+chooses the first free folder among `New Project`, `New Project (1)`
+and so on. An explicit `-p` path takes precedence over the saved root.
+
 The CLI loads and saves general, memory and scan settings beside the executable.
 See [the settings compatibility notes](PORTING.md#settings-files) before
 sharing a directory with a Rust installation.
@@ -80,8 +89,8 @@ under `squalr-tests/src/`. Native verification builds the executable in
 the launched compiler's scratch directory. Run the binary separately to
 verify its behavior.
 
-To check how the engine protects project roots without opening a project
-or starting scan workers, run the path tests on native code and Psi.
+The path tests check project root protection, settings decoding, full
+path lengths and generated folder names on native code and Psi.
 
 ```bash
 omega build --profile project_paths --compare-tests squalr-tests/build.omg
@@ -671,6 +680,8 @@ Run the executable in a fresh scratch directory with a short absolute
 path so Windows can create the long fixture's project directory.
 The scratch directory should contain only `project_settings.json` with
 `{"projects_root":"./project_edit_check","project_update_interval_ms":200}`.
+To exercise the multi-page settings reader, add 8800 spaces before
+the opening brace. The same project edits should pass.
 The check requires that root. It lists the empty directory, creates
 a project at the root and opens it with no arguments. It edits a module
 and a standalone symbol, adds a layout and resolver, checks the registry
@@ -824,6 +835,8 @@ To check persistent project edits on Windows, build with
 `omega build --profile project_order_check squalr-tui/build.omg`.
 Run that executable in a fresh directory with a `project_settings.json`
 containing `{"projects_root":"./project_order_check","project_update_interval_ms":200}`.
+The test also accepts a multi-page settings file. Prefix that JSON with
+8800 spaces to check that a long document still selects the test root.
 It creates a test project under that root and toggles a plugin with Space.
 After closing the project it uses Enter to undo the change for the session.
 It reopens the project to verify the saved setting and restores the default.
