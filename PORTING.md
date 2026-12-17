@@ -951,6 +951,22 @@ of the original document, then decode the complete result before
 publication. Each operation releases its pages when finished. The
 individual field and item count limits still apply.
 
+The pinned `ProjectItem::load_from_path` calls `serde_json::from_reader`.
+The port requires one complete item object, with only whitespace after
+it. Both `item_type` and `properties` must be present. Each group needs
+a symbolic reference and fields. Every field needs a name, data and
+an explicit read-only flag. A scalar requires its type reference and
+byte array, even when that array is empty. References must supply their
+identifier or namespace. A duplicate recognized member fails decoding.
+Unknown members can appear in any order. As in Rust, a full save writes
+only the typed members.
+
+The shared JSON reader checks UTF-8, combines escaped UTF-16 surrogate
+pairs and rejects lone surrogates and raw control characters in strings.
+When skipping a value it checks the nested keys, strings, numbers, literals
+and delimiters. It keeps up to 512 open container delimiters on the stack.
+This bounds nesting in skipped metadata independently of file size.
+
 The project codec reads `NestedStruct` groups with a queue of reader
 positions. Each group owns a range of child fields in the same
 `ValuedStruct` as the top-level properties. Root fields grow from the
@@ -959,10 +975,10 @@ limit the total fields per item, including descendants. An item that
 exceeds this limit fails decoding. A clone retains the descendant
 ranges, including the type, bytes, namespace, layout and read-only flags.
 As in the pinned serde definition, an omitted `layout_kind` defaults
-to `Struct` and the next save writes it explicitly. An unknown field data
-variant, a field name or namespace over 256 bytes, or a data type identifier
-over 32 bytes fails decoding. This prevents a later save from silently
-replacing a field with an empty scalar or a truncated name.
+to `Struct` and the next save writes it explicitly. Unknown field data
+variants fail decoding. The port also rejects item type IDs over 64 bytes,
+field names or namespaces over 256 bytes and data type IDs over 32 bytes.
+This prevents a later save from writing a truncated name or identifier.
 The writer visits fields in depth-first order for both measurement and
 serialization. Runtime structs continue to use their separate
 `ValuedStructPool`.

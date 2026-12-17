@@ -87,10 +87,10 @@ or starting scan workers, run the path tests on native code and Psi.
 omega build --profile project_paths --compare-tests squalr-tests/build.omg
 ```
 
-To check nested project properties, run the codec tests. They clone an
-item, rename it, write and reload the JSON, and check the original
-hierarchy, including a union and an empty struct. They also exercise
-invalid fields and the item’s 64-field limit.
+The project property tests clone, rename, save and reload an item that
+contains a union and an empty struct. They also cover escaped Unicode
+names, missing and duplicate fields, extra metadata and the 64-field
+limit.
 
 ```bash
 omega build --profile project_properties --compare-tests squalr-tests/build.omg
