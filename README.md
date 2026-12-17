@@ -90,10 +90,12 @@ omega build --profile project_paths --compare-tests squalr-tests/build.omg
 The project property tests clone, rename, save and reload an item that
 contains a union and an empty struct. They also cover escaped Unicode
 names, missing and duplicate fields, extra metadata and the 64-field
-limit.
+limit. The details tests cover typed edits, display preferences and
+selection of the requested property.
 
 ```bash
 omega build --profile project_properties --compare-tests squalr-tests/build.omg
+omega build --profile project_details --compare-tests squalr-tests/build.omg
 ```
 
 To exercise on-disk loading, saving, directory traversal, project export
@@ -488,6 +490,14 @@ separate the value from its format and container. Omit `-v` to store
 empty text. The command writes UTF-8 text even if the existing property
 is read-only. **Replacing a group removes all its children.** Use Struct
 Viewer for edits that keep a scalar's existing type.
+
+For an address or pointer item, use
+`pi update-details -p project_items/Teams/Work/Points.json --property freeze_display_format -v 'hex;string;'`
+to save `hexadecimal`. The other short forms are `bool`, `bin` and `dec`.
+Format names are case-sensitive. An invalid or empty format leaves the
+preference unchanged. Other item types store the literal text. This
+command saves the preference in the project file. Struct Viewer still
+uses a temporary format for the current selection.
 
 An item at the 64-field limit still accepts replacements. Removing or
 replacing a group frees its child slots immediately. Adding a property

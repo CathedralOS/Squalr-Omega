@@ -24,8 +24,9 @@ and upstream.json.
   Once the CLI fits the macOS loader stack,
   verify export paths and folder opening there.
   Lift address item link and serialized property limits. Support indirect
-  item targets and the remaining type-specific details edits. Refresh
-  display values for requested paths in project item list snapshots.
+  item targets and the remaining module, pointer size and offset edits.
+  Refresh display values for requested paths in project item list snapshots
+  and apply saved display preferences in the viewer.
 - **UNBOUNDED-SNAPSHOT-MULTI-REGION-STORAGE.** Wire
   `LiveProcessRegionScanner` (`StripPool` 8-worker 256-bit SIMD +
   `VirtualMemoryByteBuffer` `OsPageMemory` pages) directly into
