@@ -359,10 +359,18 @@ with the values of the first selected row in the tree. Drag the divider
 to resize the name and value columns. Use the wheel or scroll bar to
 browse longer lists.
 
+Click **DEC**, **HEX** or **BIN** on a numeric row to preview all three
+formats, including on read-only fields. Choose a preview to change the
+display. You can also use Left and Right to switch formats or Shift+F10
+to open the menu. The choice applies to that field until you change the
+project selection or reload it. Switching formats leaves the file alone.
+
 Double-click a property or select it and press F2 or Enter. Type a
-replacement string, decimal integer, floating-point number or Boolean
-(`true` or `false`). Press Enter to save or Escape to cancel. Invalid
-input stays in the editor for correction.
+replacement string, number or Boolean (`true` or `false`). Numbers use
+the selected base. Hexadecimal and binary show the bits of floating-point
+values. For example, enter `3F800000` in HEX to set an f32 to 1.
+Press Enter to save or Escape to cancel. Invalid input stays in the
+editor for correction.
 
 A shared edit applies to all selected files. The property must be
 writable and have the same type on each file. Editing Name changes
@@ -544,7 +552,7 @@ Enter and Space activate the focused control. Esc dismisses a menu.
 | --- | --- |
 | Windows menu | Use the arrows to choose a window, then Enter to toggle visibility. |
 | Pane title | Left and Right switch tabs. Home and End jump to the first and last visible tabs. Enter maximizes or restores. Delete hides the current tab. |
-| Struct Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. F2 or Enter edits the selected property across the selected files. Enter saves and Escape cancels. |
+| Struct Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right change numeric formats. Menu or Shift+F10 opens the previews. F2 or Enter edits the selected property across the selected files. Enter saves and Escape cancels. |
 | Project Explorer | Up and Down select a project. Home and End jump to either end. Page Up and Page Down move by a pane. F5 refreshes the list. Enter opens the selection. F2 starts a rename, Enter saves and Escape cancels. In the tree, Shift+Tab moves focus to Close. |
 | Output log | Up and Down scroll by a line. Page Up and Page Down scroll by a pane. Home and End go to the oldest and newest messages. |
 | Output command line | Enter submits. Up and Down recall up to 128 commands. Left, Right, Home and End move the caret. Hold Shift to select or use Ctrl+A to select all. Backspace and Delete remove text. Ctrl+X, Ctrl+C and Ctrl+V cut, copy and paste. Menu or Shift+F10 opens the input menu. |
@@ -593,9 +601,9 @@ It rejects a broken
 item, opens a nested project, checks expand, collapse and close, and
 reads back the folder, file, selection, inline rename, Add menu,
 empty-space menu and Close button pixels from the software renderer.
-It checks the Struct Viewer divider, label and value and rejects a stale
-project path. It also resolves a
-Unicode project folder through the
+It checks the Struct Viewer divider, label, value and all three numeric
+previews on a read-only field. It rejects a stale project path, resolves
+a Unicode project folder through the
 Windows Shell, checks cancellation and malformed paths, then opens and
 closes the project with no saved rows. No dialog appears during the check.
 
@@ -628,6 +636,8 @@ the optional folder request without opening a window. It tests inline rename,
 including invalid names, selection, cancellation, expanded folders and
 a file missing its name property. It rejects a stale selection and
 checks shared Boolean edits and colliding file names after reopening.
+It also rejects an invalid binary digit and verifies the saved bytes of
+big-endian integer and floating-point fields on both selected files.
 It also checks sibling reordering,
 nested and root drops, insertion across folders, moving a selection and
 refusing a name collision. It cancels an item deletion, checks a small
