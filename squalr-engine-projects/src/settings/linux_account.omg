@@ -1,0 +1,188 @@
+use {omega}/language/core/process/program_launch.omg;
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+use {omega}/language/core/math/nat.omg;
+use {system}/console_process.omg as process;
+use {system}/filesystem_host.omg as paths;
+use {system}/families/posix/filesystem_host.omg as posix;
+use {squalr_engine_api}/src/commands/command_line/args_utils.omg as text;
+use src/project/serialization/project_json_codec.omg as io;
+
+// dirs-sys uses the real user ID when HOME is missing or empty.
+// Ask the system name service for that one account. A direct libc
+// import would put the entire CLI on the Linux loader stack.
+public machine home(
+    output: @mutable [u8; 4096]
+) -> @[u8]
+    reaches |program_launch|::ProgramLaunch
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    blocks?
+{
+    let fd: i32 = |posix|::PosixFilesystemHost::open("/proc/self/status" as + |paths|::Path, 0);
+    transition fd >= 0 {
+        true -> {
+            mutable status: [u8; 4096];
+            let used: u64 = |io|::project_fd_read_all(fd, @mutable status[..]);
+            let closed: bool = |posix|::PosixFilesystemHost::close(fd) == 0;
+            transition closed && used <= 4096 {
+                true -> {
+                    let uid: @[u8] = real_uid(@status[0..used]);
+                    transition uid.length > 0 {
+                        true -> {
+                            let length: u64 = blocks? lookup(uid, output);
+                            transition length > 0 && length < 4096 {
+                                true -> directory(@output[0..length], uid),
+                                false -> ""
+                            }
+                        },
+                        false -> ""
+                    }
+                },
+                false -> ""
+            }
+        },
+        false -> ""
+    }
+}
+
+// Uid lists real, effective, saved and filesystem IDs, in that order.
+public machine real_uid(
+    status: @[u8]
+) -> @[u8] {
+    line(status, 0)
+
+    machine line(
+        status: @[u8],
+        start: u64
+    ) -> @[u8]
+        terminates by (start, status.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition start < status.length {
+            true -> {
+                let rest: @[u8] = @status[start..status.length];
+                transition rest.length >= 5 && |text|::arg_starts_with(rest, "Uid:\t") {
+                    true -> {
+                        let ids: @[u8] = @rest[5..rest.length];
+                        let end: u64 = |text|::arg_find_byte(ids, 9);
+                        transition end > 0 && end <= 10 && end < ids.length {
+                            true -> {
+                                let uid: @[u8] = @ids[0..end];
+                                let parsed: |text|::ParsedU64 = |text|::arg_parse_decimal_digits(uid);
+                                transition parsed.ok && parsed.value < 4294967295u64 {
+                                    true -> uid,
+                                    false -> ""
+                                }
+                            },
+                            false -> ""
+                        }
+                    },
+                    false -> {
+                        let newline: u64 = |text|::arg_find_byte(rest, 10);
+                        transition newline < status.length - start {
+                            true -> line(status, start + newline + 1),
+                            false -> ""
+                        }
+                    }
+                }
+            },
+            false -> ""
+        }
+    }
+}
+
+machine lookup(
+    uid: @[u8],
+    output: @mutable [u8; 4096]
+) -> u64
+    reaches |program_launch|::ProgramLaunch
+    blocks?
+{
+    let arguments: [@[u8]; 2] = ["passwd", uid];
+    let environment: [@[u8]; 0] = [];
+    let streams: |process|::StdioConfig = |process|::StdioConfig {
+        stdin: |process|::StreamMode::Null,
+        stdout: |process|::StreamMode::Pipe,
+        stderr: |process|::StreamMode::Null
+    };
+    transition blocks? |process|::ConsoleProcessService::spawn("/usr/bin/getent", @arguments[..], "", @environment[..], streams) {
+        |process|::SpawnOutcome::Ok { child } -> {
+            _ = |process|::ConsoleProcessService::close_writer(move child.stdin);
+            _ = |process|::ConsoleProcessService::close_reader(move child.stderr);
+            let length: u64 = blocks? read_record(@child.stdout, output, 0);
+            _ = |process|::ConsoleProcessService::close_reader(move child.stdout);
+            transition blocks? |process|::ConsoleProcessService::wait(move child.process) {
+                |process|::WaitOutcome::Ok { status } ->
+                    match status {
+                        |process|::ExitStatus::Exited { code } ->
+                            match code == 0 {
+                                true -> length,
+                                false -> 0
+                            },
+                        _ -> 0
+                    },
+                _ -> 0
+            }
+        },
+        _ -> 0
+    }
+}
+
+machine read_record(
+    reader: @|process|::PipeReader,
+    output: @mutable [u8; 4096],
+    used: u64
+) -> u64
+    blocks?
+    terminates by (used, 4096u64) -> |nat|::Nat::BoundedDistance
+{
+    transition used < 4096 {
+        true -> {
+            let transfer: |process|::PipeTransferOutcome = blocks? |process|::ConsoleProcessService::read_pipe(reader, @mutable output[used..4096], 4096 - used);
+            transition transfer {
+                |process|::PipeTransferOutcome::Ok { count } -> {
+                    transition {
+                        count == 0 -> used,
+                        count <= 4096 - used -> blocks? read_record(reader, output, used + count),
+                        _ -> 4096
+                    }
+                },
+                _ -> 4096
+            }
+        },
+        false -> 4096
+    }
+}
+
+// Accept a complete record for the requested ID and borrow its home field.
+public machine directory<'record>(
+    record: @'record[u8],
+    uid: @[u8]
+) -> @'record[u8] {
+    transition record.length > 0 && |text|::arg_find_byte(record, 10) == record.length - 1 && |bytes|::no_nul(record) {
+        true -> field(record, uid, 0, 0),
+        false -> ""
+    }
+
+    machine field<'source>(
+        record: @'source[u8],
+        uid: @[u8],
+        start: u64,
+        index: u64
+    ) -> @'source[u8]
+        terminates by (index, 6u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition start < record.length && index < 6 {
+            true -> {
+                let tail: @[u8] = @record[start..record.length];
+                let end: u64 = |text|::arg_find_byte(tail, 58);
+                transition {
+                    end >= tail.length -> "",
+                    index == 2 && !|text|::arg_bytes_equal(@tail[0..end], uid) -> "",
+                    index == 5 -> @tail[0..end],
+                    _ -> field(record, uid, start + end + 1, index + 1)
+                }
+            },
+            false -> ""
+        }
+    }
+}

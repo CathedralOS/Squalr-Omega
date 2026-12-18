@@ -902,11 +902,19 @@ decodes backslash escapes without running a shell. It falls back to
 `./Squalr` when there is no usable entry.
 
 Linux reads `HOME` and `XDG_CONFIG_HOME` from `/proc/self/environ` at
-startup. Missing or empty `HOME` and an inaccessible environment also
-select `./Squalr`. Rust can query the user account for a missing home
-directory. The port has no account lookup yet. The configuration file
-path must fit in 4096 bytes including the terminator, and the full
-project root must fit in 512 bytes.
+startup. A nonempty `HOME` takes precedence. When it is empty or
+unavailable, dirs-sys calls `getpwuid_r` with the real user ID. The
+CLI and TUI read that ID from `/proc/self/status` and run
+`/usr/bin/getent passwd <uid>` directly to consult the system account
+database. This keeps the Linux CLI on Omega's allocated stack. Importing
+libc directly requires the entire CLI to fit the 8 MiB loader stack.
+
+The account lookup requires a complete record for the requested ID,
+a nonempty home and fewer than 4096 bytes of output. A missing helper,
+an unreadable ID or a failed lookup leaves the default at `./Squalr`.
+An absolute `XDG_CONFIG_HOME` still selects the directory containing
+`user-dirs.dirs`. The configuration file path must fit in 4096 bytes
+including the terminator, and the full project root must fit in 512 bytes.
 
 The shared decoder requires both settings and rejects duplicate keys
 for either one, trailing data and a trailing comma. The port also

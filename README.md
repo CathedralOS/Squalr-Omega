@@ -24,8 +24,10 @@ The Linux CLI and TUI read `project_settings.json` beside the executable
 at startup. For example, set
 `{"projects_root":"/home/alex/Projects","project_update_interval_ms":200}`.
 If the file is missing or invalid, Squalr uses the `Squalr` folder in
-your XDG Documents directory. Without a usable Documents directory,
-it falls back to `./Squalr`. Relative roots start in the working directory.
+your XDG Documents directory. When `HOME` is unset or empty, Squalr asks
+`/usr/bin/getent` for your account's home directory. If that lookup fails
+or there is no usable Documents directory, it falls back to `./Squalr`.
+Relative roots start in the working directory.
 Use `project create -n Archive` to create a folder there and
 `project open -n Archive` to open it. Without a name, `project create`
 chooses the first free folder among `New Project`, `New Project (1)`

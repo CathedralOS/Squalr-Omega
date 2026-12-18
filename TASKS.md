@@ -21,8 +21,6 @@ and upstream.json.
   temporaries off the native stack. Lift the path, request path count,
   project item and total property field limits. Lift the 64-byte item
   type identifier limit.
-  Resolve the Linux account home for XDG Documents lookup when `HOME`
-  is missing or empty.
   Add the macOS CLI project folder picker. Once the CLI fits the macOS
   loader stack, verify it alongside export paths and folder opening.
   Lift address item link and serialized property limits. Support indirect
