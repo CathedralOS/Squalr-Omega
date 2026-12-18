@@ -1007,8 +1007,14 @@ only the typed members.
 The shared JSON reader checks UTF-8, combines escaped UTF-16 surrogate
 pairs and rejects lone surrogates and raw control characters in strings.
 When skipping a value it checks the nested keys, strings, numbers, literals
-and delimiters. It keeps up to 512 open container delimiters on the stack.
-This bounds nesting in skipped metadata independently of file size.
+and delimiters. The depth of an unknown value is limited by the input
+itself. Where serde_json grows a scratch buffer, the Omega reader caches
+two blocks of 256 closing delimiters. Each block records the starting
+byte of its first container. On returning to an older block, the reader
+walks backwards from that position in the child block to recover the
+parent delimiters. This lets the reader work on immutable input without
+allocating per level. Deep values can require another pass over earlier
+siblings. The limits on typed project fields are separate.
 
 The project codec reads `NestedStruct` groups with a queue of reader
 positions. Each group owns a range of child fields in the same
