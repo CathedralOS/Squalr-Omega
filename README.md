@@ -31,6 +31,12 @@ Use `project create -n Archive` to create a folder there and
 chooses the first free folder among `New Project`, `New Project (1)`
 and so on. An explicit `-p` path takes precedence over the saved root.
 
+In the Linux CLI, `project open -b` or `project open --open-file-browser`
+opens a directory picker. Choose a folder containing `project.json`.
+The CLI uses Zenity or, if it is missing, KDialog. Cancelling leaves
+the current project open, even if you also supplied `-p` or `-n`.
+On a machine without a picker, use `project open -p <directory>`.
+
 The CLI loads and saves general, memory and scan settings beside the executable.
 See [the settings compatibility notes](PORTING.md#settings-files) before
 sharing a directory with a Rust installation.
@@ -97,6 +103,14 @@ native code and Psi.
 
 ```bash
 omega build --profile project_paths --compare-tests squalr-tests/build.omg
+```
+
+The CLI launch tests cover command arguments, session controls,
+project folder selection and export. They run without a desktop session
+on Windows and POSIX hosts.
+
+```bash
+omega build --profile launch_options --compare-tests squalr-cli/build.omg
 ```
 
 The project property tests clone, rename, save and reload an item that
