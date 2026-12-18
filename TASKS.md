@@ -18,7 +18,8 @@ and upstream.json.
   Verify command-specific request construction against the pinned definitions.
   Support concurrent HTTP clients and the pinned server's 30-second read
   timeout.
-  Match Rust error details for tagged task, registry, plugin and settings requests.
+  Match serde_json floating-point diagnostics, nested project catalog
+  errors and error priority for malformed or multiply invalid requests.
   Serialize the remaining HTTP results beyond the fixed response buffers
   and carry the opened process icon in plugin replies.
   Forward the remaining engine event families through `GET /events` and
