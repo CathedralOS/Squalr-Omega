@@ -1150,6 +1150,17 @@ including when both folder and address are selected. A folder containing
 65 copies at distinct paths exercises the second request and checks the
 combined failure count.
 
+The pinned Rust project open executor calls `rfd` for `--open-file-browser`
+before considering a supplied path or name. In the port the local front
+end handles the dialog. The Linux CLI launches `zenity --file-selection
+--directory` through the same desktop environment as export and tries
+`kdialog --getexistingdirectory` only if Zenity is unavailable. It reads
+one absolute path, removes the final line feed and sends a new path-only
+request. The path must fit the 512-byte request without truncation.
+Cancellation, invalid output and unavailable tools leave the current
+project unchanged. Headless requests with an unresolved browser flag
+fail without opening a dialog. The macOS CLI still requires a path or name.
+
 Project export writes the full `project_info` and `project_items` records.
 The pinned Rust exporter opens the file, then serde_json rejects the
 `ProjectItemRef` map keys with `key must be a string`. Even an otherwise

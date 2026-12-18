@@ -23,8 +23,8 @@ and upstream.json.
   type identifier limit and the nesting limit for skipped JSON values.
   Resolve the Linux account home for XDG Documents lookup when `HOME`
   is missing or empty.
-  Once the CLI fits the macOS loader stack,
-  verify export paths and folder opening there.
+  Add the macOS CLI project folder picker. Once the CLI fits the macOS
+  loader stack, verify it alongside export paths and folder opening.
   Lift address item link and serialized property limits. Support indirect
   item targets and the remaining module, pointer size and offset edits.
   Refresh display values for requested paths in project item list snapshots
