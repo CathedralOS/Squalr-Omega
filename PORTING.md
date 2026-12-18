@@ -608,7 +608,10 @@ span at an extended grapheme boundary, drops controls and zero-cell
 symbols, and treats ambiguous widths as narrow. The tables come from
 unicode-segmentation 1.12.0 and unicode-width 0.2.2. See
 [the generation instructions](tools/terminal-unicode/README.md).
-Malformed engine text displays one question mark per invalid sequence.
+The renderer writes each visible UTF-8 run through `Console::write_stdout_bytes`.
+It sends a cursor position or an erase command in a single write. The system
+provider handles short writes. Malformed engine text displays one question
+mark per invalid sequence.
 Actual glyphs and cursor advances depend on the terminal and font.
 For example, tmux 3.2a can clip the second picture in a joined emoji
 at the right edge even when the application writes the complete sequence.
