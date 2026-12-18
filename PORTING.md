@@ -1223,12 +1223,18 @@ The pinned Rust project open executor calls `rfd` for `--open-file-browser`
 before considering a supplied path or name. In the port the local front
 end handles the dialog. The Linux CLI launches `zenity --file-selection
 --directory` through the same desktop environment as export and tries
-`kdialog --getexistingdirectory` only if Zenity is unavailable. It reads
-one absolute path, removes the final line feed and sends a new path-only
-request. The path must fit the 512-byte request without truncation.
-Cancellation, invalid output and unavailable tools leave the current
-project unchanged. Headless requests with an unresolved browser flag
-fail without opening a dialog. The macOS CLI still requires a path or name.
+`kdialog --getexistingdirectory` only if Zenity is unavailable.
+
+The macOS provider invokes [`choose folder`](https://developer.apple.com/library/archive/documentation/LanguagesUtilities/Conceptual/MacAutomationScriptingGuide/PromptforaFileorFolder.html)
+through `/usr/bin/osascript` with fixed arguments. It returns the folder's
+POSIX path on standard output and maps only [user cancellation](https://developer.apple.com/library/archive/documentation/AppleScript/Conceptual/AppleScriptLangGuide/reference/ASLR_error_codes.html)
+to a separate `0` line. Other dialog errors report the picker as unavailable.
+The CLI removes the final line feed and, on macOS, the folder alias's
+trailing slash except for the root directory. It sends a new path-only
+request if the absolute path fits in 512 bytes. Cancellation, invalid
+output and unavailable tools leave the current project unchanged.
+Headless requests with an unresolved browser flag fail without opening
+a dialog.
 
 Project export writes the full `project_info` and `project_items` records.
 The pinned Rust exporter opens the file, then serde_json rejects the
