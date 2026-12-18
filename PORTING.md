@@ -882,9 +882,22 @@ On Linux, the CLI and TUI load `project_settings.json` at startup and
 register its root with the project manager. Both list commands and the
 name-based create, open and delete commands use that same path. The
 configuration file sits beside the executable. A relative root resolves
-from the working directory. Rust consults the user's Documents directory
-when there is no usable configuration. Linux still uses the upstream
-fallback `./Squalr` without consulting XDG user directories.
+from the working directory. If that file is missing or invalid, both
+front ends look for a `Squalr` folder under XDG Documents.
+
+The pinned `directories` 6.0.0 and `dirs-sys` 0.5.0 read `user-dirs.dirs`
+from an absolute `XDG_CONFIG_HOME` or from `$HOME/.config`. The last
+valid `XDG_DOCUMENTS_DIR` assignment wins. The port accepts double-quoted
+absolute and `$HOME/` paths, treats `$HOME/` alone as disabled and
+decodes backslash escapes without running a shell. It falls back to
+`./Squalr` when there is no usable entry.
+
+Linux reads `HOME` and `XDG_CONFIG_HOME` from `/proc/self/environ` at
+startup. Missing or empty `HOME` and an inaccessible environment also
+select `./Squalr`. Rust can query the user account for a missing home
+directory. The port has no account lookup yet. The configuration file
+path must fit in 4096 bytes including the terminator, and the full
+project root must fit in 512 bytes.
 
 The shared decoder requires both settings and rejects duplicate keys
 for either one, trailing data and a trailing comma. The port also
