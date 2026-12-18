@@ -17,7 +17,6 @@ and upstream.json.
   token limits, symbolic struct bounds and field error length limits.
   Verify command-specific request construction against the pinned definitions.
   Match Rust error details for tagged registry, plugin and settings requests.
-  Support HTTP `Registry::SetProjectSymbols` with the updated catalog.
   Serialize the remaining HTTP results beyond the fixed response buffers
   and carry the opened process icon in plugin replies.
   Lift the 64-task registration and 256-byte task identifier limits.
