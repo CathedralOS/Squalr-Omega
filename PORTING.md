@@ -725,8 +725,11 @@ Middleware and session listeners borrow the response. Replacement and
 suppression release the previous response. The registry still holds up
 to 128 descriptors of each kind. Allocation failure has a distinct case.
 
-The Windows `desktop_check` holds an enabled snapshot while it disables
-plugins and fetches a second snapshot. It passes each response through a
+The Windows `desktop_check` fills all 16 invocation middleware slots and
+verifies that each task and registry command submitted through Output
+gets one invocation ID. The registered kinds currently all continue.
+The check holds an enabled snapshot while it disables plugins and
+fetches a second snapshot. It passes each response through a
 different typed handler first, then checks the original generation and
 both descriptor tables through the metadata handler.
 
@@ -1287,13 +1290,20 @@ Routing session logs directly reduced this to 105,537,456 bytes at
 bytes at `a131d2c`. Publishing structured values in owned pages brought
 it down to 15,647,584 bytes at `32131a7`.
 
-The CLI now passes parsed commands and delivered responses straight to
-their consumers. Both the CLI and the desktop session inspect the dispatch
-plan as it returns. The standalone binding constructs the transport result
-in a separate call after the executor returns, so its temporary storage
-doesn't overlap the executor's stack. With the same compiler, the largest
-reported call path is 14,491,664 bytes. The loader supplies 8 MiB,
-including 64 KiB reserved for loader and host calls.
+The CLI passes parsed commands and delivered responses straight to
+their consumers. The standalone binding constructs the transport result
+after the executor returns. With Omega `bb594c3592ca`, the largest
+reported call path was 14,491,664 bytes on macOS x86-64. At `b7d79bb`
+it was 14,491,632 bytes on ARM64.
+
+The CLI and desktop now own one invocation throughout dispatch. As in
+Rust, each middleware borrows it and returns a decision. Replacement
+changes only the command, so later middleware sees the original source
+and ID. Omega keeps the invocation in the caller and returns the dispatch
+plan separately. The wire passes the response straight to the publisher.
+On macOS ARM64 these changes reduce the largest reported call path by
+680,496 bytes to 13,811,136 bytes. The loader supplies 8 MiB, including
+64 KiB reserved for loader and host calls.
 
 Project item duplication snapshots each source before creating its copy.
 This allows a directory to be copied into itself, as in Rust. Both hosts
@@ -1447,8 +1457,8 @@ directory with a Unicode executable path. The TUI loaded a delay of 17,
 saved 23, and a new CLI process read 23. On macOS, verification covers
 the x86-64 TUI and ARM64 storage check builds and their dyld imports.
 Both still need to run on a Mac. The full ARM64 CLI keeps its startup
-path on the application's pages. Omega `bb594c3592ca` reports a
-14,491,632-byte call path, above the 8 MiB loader stack.
+path on the application's pages. The command dispatch path still exceeds
+the 8 MiB loader stack.
 
 The Windows desktop and TUI use `GetModuleFileNameW` and strict UTF-8
 conversion. A truncated path or invalid encoding leaves storage
