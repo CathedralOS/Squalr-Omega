@@ -703,7 +703,15 @@ The current process providers supply no icons. The Linux `process_icons`
 profile checks this through the standalone dispatcher and verifies pixel
 storage separately with a one-pixel image.
 
-Both the process and registry domains can now own pages. Typed readers
+The Rust read response contains a valued struct with a vector of fields.
+In Omega the materializer keeps its inline value. Publication copies the
+roots and their nested properties into one owned page allocation. The
+response carries its address and success flag inline. If allocation fails,
+the address is retained and the result reports failure. The CLI borrows
+the stored value when formatting a successful response. The existing
+64-field bound still applies.
+
+Process, memory and registry responses can own pages. Typed readers
 return those pages to the next reader on a mismatch. Releasing an unread
 mailbox or a discarded command response frees its allocation.
 
@@ -1271,7 +1279,8 @@ registry snapshots to pages reduced the largest reported CLI call path
 from 654,831,904 bytes at `5227a3d` to 119,703,056 bytes at `b34d163`.
 Routing session logs directly reduced this to 105,537,456 bytes at
 `4df5ffb`. Moving process icon entries to pages reduced it to 23,451,856
-bytes.
+bytes at `a131d2c`. Publishing structured values in owned pages brought
+it down to 15,647,584 bytes.
 The loader supplies 8 MiB, including 64 KiB reserved for loader and host
 calls.
 

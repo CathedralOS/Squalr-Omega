@@ -132,7 +132,9 @@ and symbol registry updates on Linux without starting the scan workers,
 run the storage profile. It saves an item with four 4096-byte Unicode
 fields and reloads it both directly and through the nested project tree.
 It also reloads a 256-path manifest larger than 128 KiB and rejects
-trailing data beyond that boundary. The test requires a fresh
+trailing data beyond that boundary. A nested property test publishes a
+structured value, reuses the source, and checks the original bytes after
+two unrelated typed readers return the response. The test requires a fresh
 `/tmp/squalr_portable_project_info_dir` and refuses to reuse an existing path.
 
 ```bash
