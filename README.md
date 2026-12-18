@@ -135,7 +135,8 @@ named and positional fields, omitted options, false and zero values,
 duplicate fields, overflow, escaped metadata and plugin ordering.
 The error checks compare full HTTP 400 bodies for missing or repeated
 fields, wrong types, unknown variants, malformed syntax and extra tags.
-They cover multiline and UTF-8 positions as well as escaped strings.
+They cover multiline and UTF-8 positions, escaped strings, signed zero,
+integer overflow, binary64 rounding and the switch to scientific notation.
 The order tests include a registered plugin after 65 unknown IDs.
 The native entry registers two tasks and checks that cancellation removes
 only the exact ID. A 257-byte request leaves its 256-byte prefix registered.
