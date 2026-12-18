@@ -1304,8 +1304,10 @@ plan separately. The wire passes the response straight to the publisher.
 On macOS ARM64 this reduced the largest reported call path by 680,496
 bytes to 13,811,136 bytes at `e8ae7f2`. The typed HTTP decoder brought
 the reported size to 13,811,120 bytes. With plugin IDs borrowed through
-dispatch, Omega `bb594c3592ca` reports 13,811,648 bytes. The loader supplies
-8 MiB, including 64 KiB reserved for loader and host calls.
+dispatch, Omega `bb594c3592ca` reported 13,811,648 bytes. With the registry
+executor returning the updated catalog directly to HTTP, it reports
+13,811,632 bytes. The loader supplies 8 MiB, including 64 KiB reserved for
+loader and host calls.
 
 Project item duplication snapshots each source before creating its copy.
 This allows a directory to be copied into itself, as in Rust. Both hosts
@@ -1328,10 +1330,10 @@ the sources in order and keep completed copies if another source fails.
 ## HTTP command JSON
 
 The CLI decodes the pinned Rust `PrivilegedCommand` tags for registry
-`GetMetadata`, plugin `List`, `SetEnabled` and `SetOrder`, and `List` and
-`Set` in the general, memory and scan settings scopes. These requests
-enter the engine as typed commands. The text command form remains a
-port extension.
+`GetMetadata` and `SetProjectSymbols`, plugin `List`, `SetEnabled` and
+`SetOrder`, and `List` and `Set` in the general, memory and scan settings
+scopes. These requests enter the engine as typed commands. The text
+command form remains a port extension.
 
 The decoder accepts objects in any field order and sequences in declaration
 order. It records field positions in the body, ignores unknown object
@@ -1371,6 +1373,19 @@ and the result's `privileged_registry_catalog`. Both carry the same
 generation and sorted lists of enabled descriptors. Layouts use the same
 JSON writer as saved projects. If capture fails, the server returns HTTP
 500 instead of publishing an empty registry.
+
+`Registry::SetProjectSymbols` takes `registry_set_project_symbols_request`
+with a required `project_symbol_catalog`. The handler decodes all four
+lists into pages owned by the request. The shared project reader rejects
+missing required fields, duplicate known fields and null lists. Omitted
+lists default to empty, so sending `{}` as the catalog clears project
+symbols. Malformed input returns HTTP 400 before changing the registry.
+
+The session installs project layouts as in the pinned engine. The HTTP
+handler keeps the full command result through serialization so the reply
+includes the success flag and the updated `privileged_registry_catalog`.
+It releases both the input and snapshot before writing to the socket.
+The 8 KiB HTTP request buffer and project catalog limits still apply.
 
 The JSON writer measures escaped bytes before encoding. Replies of up to
 4 KiB use the CLI's existing body buffer. Larger registry, plugin and
