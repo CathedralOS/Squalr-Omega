@@ -1,3 +1,4 @@
+use {system}/virtual_memory.omg as vm;
 use {omega}/language/core/math/nat.omg;
 use {squalr_engine_projects}/src/project/serialization/project_serialization.omg;
 use {omega}/language/core/numeric/numeric_policy.omg;
@@ -1758,7 +1759,7 @@ public machine engine_unprivileged_state_prepare_command_invocation<'catalog>(
         // plan returns whole, so its payload is left in place.
         transition plan {
             CommandDispatchPlan::Dispatch { invocation } -> next(this, invocation, position),
-            CommandDispatchPlan::Respond { invocation, response } -> (CommandDispatchPlan::Respond { invocation: invocation, response: response }),
+            CommandDispatchPlan::Respond { invocation, response } -> (CommandDispatchPlan::Respond { invocation: invocation, response: move response }),
             CommandDispatchPlan::Reject { invocation, reason, reason_len } ->
                 (CommandDispatchPlan::Reject { invocation: invocation, reason: reason, reason_len: reason_len })
         }
@@ -1790,23 +1791,19 @@ public machine engine_unprivileged_state_run_invocation_middleware<'catalog>(
     (CommandDispatchPlan::Dispatch { invocation: command_invocation })
 }
 
-// Upstream `publish_command_response` — response middleware may replace or
-// suppress; listeners observe the accepted outcome before it reaches the
-// caller's callback. `ResponseMiddlewareStep` is the port-local carrier
-// replacing upstream's middleware union inside the walk (the api's
-// `CommandResponseDecision` stays the wire shape for concrete kinds).
-public data ResponseMiddlewareStep {
-    case Continue(response: |command_invocation|::EngineCommandResponse);
-    case Suppressed(reason: [u8; 256], reason_len: u64);
-}
-
+// Middleware borrows the current response. Publication retains ownership
+// until the final delivery or the decision that replaces or suppresses it.
 public machine engine_unprivileged_state_publish_command_response<'catalog>(
     this: @mutable EngineUnprivilegedState,
     command_invocation: @|command_invocation|::CommandInvocation<'catalog>,
     response: |command_invocation|::EngineCommandResponse
-) -> CommandPublicationResult {
+) -> CommandPublicationResult
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
+{
     transition {
-        _ -> walk_middleware(this, command_invocation, response, 0)
+        _ -> walk_middleware(this, command_invocation, move response, 0)
     }
     machine walk_middleware(
         this: @mutable EngineUnprivilegedState,
@@ -1814,22 +1811,27 @@ public machine engine_unprivileged_state_publish_command_response<'catalog>(
         response: |command_invocation|::EngineCommandResponse,
         position: u64
     ) -> CommandPublicationResult
+        crashes? Abort
+        crashes? Trap
         terminates by (position, 16u64) -> |nat|::Nat::BoundedDistance
     {
         transition position < this.response_middleware_count && position < 16 {
-            true -> run_at(this, command_invocation, response, position),
-            false -> deliver(this, command_invocation, response)
+            true -> run_at(this, command_invocation, move response, position),
+            false -> deliver(this, command_invocation, move response)
         }
     }
     machine deliver(
         this: @mutable EngineUnprivilegedState,
         command_invocation: @|command_invocation|::CommandInvocation<'catalog>,
         response: |command_invocation|::EngineCommandResponse
-    ) -> CommandPublicationResult {
+    ) -> CommandPublicationResult
+        crashes? Abort
+        crashes? Trap
+    {
         // Upstream runs response listeners over the accepted outcome before
         // returning it — observers see (&invocation, &response).
         engine_unprivileged_state_run_response_listeners(this, command_invocation, @response);
-        (CommandPublicationResult::Delivered { response: response })
+        (CommandPublicationResult::Delivered { response: move response })
     }
     machine run_at(
         this: @mutable EngineUnprivilegedState,
@@ -1837,15 +1839,29 @@ public machine engine_unprivileged_state_publish_command_response<'catalog>(
         response: |command_invocation|::EngineCommandResponse,
         position: u64
     ) -> CommandPublicationResult
+        crashes? Abort
+        crashes? Trap
         requires position < this.response_middleware_count && position < 16
         terminates by (position, 16u64) -> |nat|::Nat::BoundedDistance
     {
         let middleware_kind: u64 = this.response_middleware_kinds[position];
-        let step: ResponseMiddlewareStep = engine_unprivileged_state_run_response_middleware(this, middleware_kind, command_invocation, response);
-        transition step {
-            ResponseMiddlewareStep::Continue { response as next_response } -> next_middleware(this, command_invocation, next_response, position),
-            ResponseMiddlewareStep::Suppressed { reason, reason_len } -> suppress(this, reason, reason_len),
-            _ -> suppress_empty(this)
+        let decision: |command_invocation|::CommandResponseDecision = engine_unprivileged_state_run_response_middleware(
+            this,
+            middleware_kind,
+            command_invocation,
+            @response
+        );
+        transition decision {
+            |command_invocation|::CommandResponseDecision::Continue -> next_middleware(this, command_invocation, move response, position),
+            |command_invocation|::CommandResponseDecision::ReplaceResponse { response as replacement } -> {
+                |command_invocation|::release_response(move response);
+                next_middleware(this, command_invocation, move replacement, position)
+            },
+            |command_invocation|::CommandResponseDecision::Suppress { reason, reason_len } -> {
+                |command_invocation|::release_response(move response);
+                log_suppression(this);
+                CommandPublicationResult::Suppressed { reason: reason, reason_len: reason_len }
+            }
         }
     }
     machine next_middleware(
@@ -1854,57 +1870,46 @@ public machine engine_unprivileged_state_publish_command_response<'catalog>(
         response: |command_invocation|::EngineCommandResponse,
         position: u64
     ) -> CommandPublicationResult
+        crashes? Abort
+        crashes? Trap
         requires position < this.response_middleware_count && position < 16
         terminates by (position, 16u64) -> |nat|::Nat::BoundedDistance
     {
         let next_position: u64 = position + 1;
         transition {
-            _ -> walk_middleware(this, command_invocation, response, next_position)
+            _ -> walk_middleware(this, command_invocation, move response, next_position)
         }
-    }
-    // The middleware consumed the response; upstream returns None here, so
-    // only the reason travels on.
-    machine suppress(
-        this: @mutable EngineUnprivilegedState,
-        reason: [u8; 256],
-        reason_len: u64
-    ) -> CommandPublicationResult {
-        // Upstream logs a warn on suppression before returning None.
-        mutable record: |log_recorded_event|::LogRecordedEvent = |log_recorded_event|::log_recorded_event_default();
-        _ = |log_dispatcher|::log_dispatcher_log(
-            @mutable this.log_dispatcher,
-            |log_level|::LogLevel::Warn,
-            "squalr::unprivileged",
-            "command response suppressed",
-            @mutable record
-        );
-        let recorded: |log_recorded_event|::LogRecordedEvent = |log_recorded_event|::log_recorded_event_clone(@record);
-        let engine_event: |engine_event|::EngineEvent = |engine_event|::EngineEvent::Logging {
-            event: |logging_event|::LoggingEvent::LogRecorded { log_recorded_event: recorded }
-        };
-        |event_subscriber_table|::event_subscriber_table_route_engine_event(@mutable this.event_subscribers, @engine_event);
-        (CommandPublicationResult::Suppressed { reason: reason, reason_len: reason_len })
-    }
-    machine suppress_empty(
-        this: @mutable EngineUnprivilegedState
-    ) -> CommandPublicationResult {
-        mutable reason: [u8; 256];
-        _ = zero_reason(@mutable reason);
-        (CommandPublicationResult::Suppressed { reason: reason, reason_len: 0 })
     }
 }
 
-// Kind-tag response-middleware dispatch — sees the invocation + response by
-// ref, hands the (possibly replaced) response back by value. No concrete
-// kinds yet: everything continues, same as upstream middleware returning
-// `Continue`.
+// The suppressed response was released before logging. Only its reason
+// travels back to the dispatcher.
+machine log_suppression(
+    this: @mutable EngineUnprivilegedState
+) {
+    mutable record: |log_recorded_event|::LogRecordedEvent = |log_recorded_event|::log_recorded_event_default();
+    _ = |log_dispatcher|::log_dispatcher_log(
+        @mutable this.log_dispatcher,
+        |log_level|::LogLevel::Warn,
+        "squalr::unprivileged",
+        "command response suppressed",
+        @mutable record
+    );
+    let recorded: |log_recorded_event|::LogRecordedEvent = |log_recorded_event|::log_recorded_event_clone(@record);
+    let engine_event: |engine_event|::EngineEvent = |engine_event|::EngineEvent::Logging {
+        event: |logging_event|::LoggingEvent::LogRecorded { log_recorded_event: recorded }
+    };
+    |event_subscriber_table|::event_subscriber_table_route_engine_event(@mutable this.event_subscribers, @engine_event);
+}
+
+// No concrete middleware is registered yet.
 public machine engine_unprivileged_state_run_response_middleware<'catalog>(
     this: @EngineUnprivilegedState,
     middleware_kind: u64,
     command_invocation: @|command_invocation|::CommandInvocation<'catalog>,
-    response: |command_invocation|::EngineCommandResponse
-) -> ResponseMiddlewareStep {
-    (ResponseMiddlewareStep::Continue { response: response })
+    response: @|command_invocation|::EngineCommandResponse
+) -> |command_invocation|::CommandResponseDecision {
+    |command_invocation|::CommandResponseDecision::Continue
 }
 
 // Upstream's listener fan-out — kind-tagged listeners observe refs; the
@@ -2375,40 +2380,6 @@ machine copy_results(
         let next_position: u64 = position + 1;
         transition {
             _ -> walk(source_results, out_results, next_position)
-        }
-    }
-}
-
-// Zero-fills a suppression reason — uninit-then-element-write is the
-// definite-init idiom the checker accepts for bounded arrays.
-machine zero_reason(
-    out: @mutable [u8; 256]
-) -> bool {
-    transition {
-        _ -> walk(out, 0)
-    }
-    machine walk(
-        out: @mutable [u8; 256],
-        position: u64
-    ) -> bool
-        terminates by (position, 256u64) -> |nat|::Nat::BoundedDistance
-    {
-        transition position < 256 {
-            true -> write(out, position),
-            false -> (true)
-        }
-    }
-    machine write(
-        out: @mutable [u8; 256],
-        position: u64
-    ) -> bool
-        requires position < 256
-        terminates by (position, 256u64) -> |nat|::Nat::BoundedDistance
-    {
-        out[position] = 0;
-        let next_position: u64 = position + 1;
-        transition {
-            _ -> walk(out, next_position)
         }
     }
 }

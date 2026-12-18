@@ -684,6 +684,21 @@ that snapshot. The closed case has neither. Failed allocation has its
 own diagnostic. A native Linux x86-64 measurement put the inline size of
 `ProjectSymbolsListResponse` at 32 bytes, down from 29,989,000.
 
+The privileged registry builds each snapshot directly in owned pages.
+It sorts the live descriptors there and filters disabled plugins in place.
+As in the pinned standalone binding, a registry command also attaches a
+catalog to the command result. Consuming the result releases that
+attachment before publishing the response. A metadata response retains
+its own independent snapshot until the last consumer releases it.
+Middleware and session listeners borrow the response. Replacement and
+suppression release the previous response. The registry still holds up
+to 128 descriptors of each kind. Allocation failure has a distinct case.
+
+The Windows `desktop_check` holds an enabled snapshot while it disables
+plugins and fetches a second snapshot. It passes each response through a
+different typed handler first, then checks the original generation and
+both descriptor tables through the metadata handler.
+
 Unprivileged dispatch transfers the response to its caller. A typed
 consumer that requested a different response returns the original pages
 to the next consumer. Replacing an unread mailbox releases its contents.
@@ -1227,6 +1242,10 @@ for `0a2a285` with borrowed project symbols. With one catalog per list
 response, Omega `4495bdb15173` reported 789,389,120 bytes. With both list
 snapshots on pages, Omega `1dacdb745b2d` reported 654,831,888 bytes.
 Moving the directory listing to pages left this maximum unchanged.
+
+With Omega `bb594c3592ca` targeting `macos_x86_64`, moving the privileged
+registry snapshots to pages reduced the largest reported CLI call path
+from 654,831,904 bytes at `5227a3d` to 119,703,056 bytes.
 The loader supplies 8 MiB, including 64 KiB reserved for loader and host
 calls.
 

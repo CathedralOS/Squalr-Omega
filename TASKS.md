@@ -16,6 +16,8 @@ and upstream.json.
   on stdin, HTTP resolution and bind failures. Lift remaining command-specific
   token limits, symbolic struct bounds and field error length limits.
   Verify command-specific request construction against the pinned definitions.
+  Serialize complete HTTP command results, including registry metadata and
+  the optional registry catalog, beyond the fixed response buffers.
   Lift the 64-task registration and 256-byte task identifier limits.
 - **PROJECT-STORAGE.** Move the remaining large project and command
   temporaries off the native stack. Lift the path, request path count,
