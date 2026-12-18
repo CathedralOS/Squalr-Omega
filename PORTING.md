@@ -1306,9 +1306,10 @@ On macOS ARM64 this reduced the largest reported call path by 680,496
 bytes to 13,811,136 bytes at `e8ae7f2`. The typed HTTP decoder brought
 the reported size to 13,811,120 bytes. With plugin IDs borrowed through
 dispatch, Omega `bb594c3592ca` reported 13,811,648 bytes. With the registry
-executor returning the updated catalog directly to HTTP, it reports
-13,811,632 bytes. The loader supplies 8 MiB, including 64 KiB reserved for
-loader and host calls.
+executor returning the updated catalog directly to HTTP, it reported
+13,811,632 bytes. With HTTP event polling it reports 13,811,936 bytes.
+The loader supplies 8 MiB, including 64 KiB reserved for loader and host
+calls.
 
 Project item duplication snapshots each source before creating its copy.
 This allows a directory to be copied into itself, as in Rust. Both hosts
@@ -1412,6 +1413,32 @@ by `builtin.symbols.binary`. Both servers placed that plugin first.
 A non-string entry after the first 64 IDs still rejects the entire update.
 The terminal prints each plugin's capability labels in metadata order,
 joined with commas, for list, enablement and priority responses.
+
+## HTTP event polling
+
+`GET /events` returns registry and plugin changes in publication order.
+A plugin toggle that takes effect publishes a registry change followed
+by a plugin change. Both carry the same registry generation. An unchanged
+toggle sends neither. A project symbol update publishes a registry change.
+
+Event IDs start at 1. Polling leaves the history intact. Send the previous
+`latest_event_id` as `GET /events?after=2` to receive only newer events.
+As in the pinned server, the last `after=` value wins. Missing, invalid
+and overflowing values select zero. A client behind the 4,096-event
+retention window receives all retained events. Even an empty poll
+includes the latest ID.
+
+The standalone CLI consumes the session queue after each connection.
+Rust runs a separate collector thread. Omega records the generation at
+emission and keeps compact notifications in the server's page-backed
+state. Larger polls use the same measured response pages as commands.
+Other event families are still omitted. The session queue can hold up to
+64 events between drains.
+
+On Linux x86-64, 43 commands and 24 polls matched the pinned Rust
+status codes and response bytes. The native HTTP test also publishes
+4,099 events and checks both ends of the retained history in the
+578,388-byte reply.
 
 ## Module root layouts
 

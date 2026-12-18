@@ -1,0 +1,162 @@
+use {omega}/language/core/math/nat.omg;
+use {squalr_engine_api}/src/commands/command_line/args_utils.omg as args;
+use {squalr_engine_api}/src/utils/json_codec.omg as json;
+use {squalr_engine_session}/src/pending_engine_events.omg as pending;
+
+// Rust's MAX_RETAINED_EVENTS. The server lives in the CLI's page-backed
+// application state. Event IDs start at one and determine the ring slot.
+public data EventStore {
+    entries: [|pending|::RegistryNotice; 4096];
+    latest_event_id: u64;
+}
+
+public machine collect(
+    store: @mutable EventStore,
+    queue: @mutable |pending|::PendingEngineEvents
+) {
+    let count: u64 = |pending|::pending_engine_events_get_count(queue);
+    append(store, queue, count, 0);
+    |pending|::pending_engine_events_clear(queue);
+
+    machine append(
+        store: @mutable EventStore,
+        queue: @|pending|::PendingEngineEvents,
+        count: u64,
+        index: u64
+    )
+        terminates by (index, count) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < count {
+            true -> {
+                let notice: |pending|::RegistryNotice = |pending|::registry_notice(queue, index);
+                let previous: u64 = store.latest_event_id;
+                match {
+                    notice in |pending|::RegistryNotice::Other -> {},
+                    previous < 18446744073709551615u64 -> {
+                        store.entries[previous % 4096] = notice;
+                        store.latest_event_id = previous + 1;
+                    },
+                    _ -> {}
+                };
+                append(store, queue, count, index + 1)
+            },
+            false -> {}
+        }
+    }
+}
+
+// The upstream query map keeps the last key with an equals sign. It does
+// not URL-decode or discard an invalid value in favor of an earlier one.
+public machine after(
+    query: @[u8]
+) -> u64 {
+    parameters(query, 0, 0, 0)
+
+    machine parameters(
+        query: @[u8],
+        first: u64,
+        position: u64,
+        previous: u64
+    ) -> u64
+        requires first <= position && position <= query.length
+        terminates by (position, query.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition {
+            position == query.length -> parameter(@query[first..position], previous),
+            query[position] == 38 -> {
+                let value: u64 = parameter(@query[first..position], previous);
+                parameters(query, position + 1, position + 1, value)
+            },
+            _ -> parameters(query, first, position + 1, previous)
+        }
+    }
+
+    machine parameter(
+        pair: @[u8],
+        previous: u64
+    ) -> u64 {
+        transition pair.length >= 6 && |args|::arg_starts_with(pair, "after=") {
+            true -> {
+                let parsed: |args|::ParsedU64 = |args|::arg_parse_decimal_u64(@pair[6..pair.length]);
+                transition parsed.ok {
+                    true -> parsed.value,
+                    false -> 0
+                }
+            },
+            false -> previous
+        }
+    }
+}
+
+public machine write(
+    store: @EventStore,
+    cursor: u64,
+    writer: @mutable |json|::JsonWriter,
+    out: @mutable [u8]
+) {
+    let latest: u64 = store.latest_event_id;
+    let discarded: u64 = match latest > 4096 {
+        true -> latest - 4096,
+        false -> 0
+    };
+    let start: u64 = match cursor > discarded {
+        true -> cursor,
+        false -> discarded
+    };
+    |json|::json_writer_write_raw(writer, out, "{\"success\":true,\"events\":[");
+    match start < latest {
+        true -> entries(store, start, latest, true, writer, out),
+        false -> {}
+    };
+    |json|::json_writer_write_raw(writer, out, "],\"latest_event_id\":");
+    |json|::json_writer_write_u64(writer, out, latest);
+    |json|::json_writer_write_raw(writer, out, "}");
+
+    machine entries(
+        store: @EventStore,
+        position: u64,
+        latest: u64,
+        first: bool,
+        writer: @mutable |json|::JsonWriter,
+        out: @mutable [u8]
+    )
+        terminates by (position, latest) -> |nat|::Nat::BoundedDistance
+    {
+        transition position < latest && |json|::json_writer_ok(writer) {
+            true -> {
+                match first {
+                    true -> {},
+                    false -> |json|::json_writer_write_raw(writer, out, ",")
+                };
+                |json|::json_writer_write_raw(writer, out, "{\"event_id\":");
+                |json|::json_writer_write_u64(writer, out, position + 1);
+                |json|::json_writer_write_raw(writer, out, ",\"event\":{\"registry_generation\":");
+                write_notice(store.entries[position % 4096], writer, out);
+                entries(store, position + 1, latest, false, writer, out)
+            },
+            false -> {}
+        }
+    }
+}
+
+machine write_notice(
+    notice: |pending|::RegistryNotice,
+    writer: @mutable |json|::JsonWriter,
+    out: @mutable [u8]
+) {
+    transition notice {
+        |pending|::RegistryNotice::Changed { generation } -> {
+            |json|::json_writer_write_u64(writer, out, generation);
+            |json|::json_writer_write_raw(writer, out, ",\"engine_event\":{\"Registry\":{\"Changed\":{\"registry_changed_event\":{\"generation\":");
+            |json|::json_writer_write_u64(writer, out, generation);
+            |json|::json_writer_write_raw(writer, out, "}}}}}}");
+        },
+        |pending|::RegistryNotice::PluginsChanged { generation } -> {
+            |json|::json_writer_write_u64(writer, out, generation);
+            |json|::json_writer_write_raw(writer, out, ",\"engine_event\":{\"Plugins\":{\"PluginsChanged\":{\"plugins_changed_event\":{}}}}}}");
+        },
+        |pending|::RegistryNotice::Other -> {
+            writer.overflowed = true;
+        }
+    }
+}
