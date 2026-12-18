@@ -129,12 +129,14 @@ and export. They run without opening a dialog on Windows and POSIX hosts.
 omega build --profile launch_options --compare-tests squalr-cli/build.omg
 ```
 
-The HTTP result tests cover registry reads and project symbol updates,
-plugins and settings. They check named and positional fields, omitted
-options, false and zero values, duplicate fields, overflow, escaped
+The HTTP result tests cover task listing and cancellation, registry reads
+and project symbol updates, plugins and settings. They check named and
+positional fields, omitted options, false and zero values, duplicate fields, overflow, escaped
 metadata and plugin ordering.
 The order tests include a registered plugin after 65 unknown IDs.
-The native entry checks project catalog decoding, including incomplete
+The native entry registers two tasks and checks that cancellation removes
+only the exact ID. A 257-byte request leaves its 256-byte prefix registered.
+It checks project catalog decoding, including incomplete
 layouts and duplicate lists. It also verifies that registry replies and
 a 9,739-byte plugin reply outlive their source pages and that a failed
 snapshot stops serialization.
