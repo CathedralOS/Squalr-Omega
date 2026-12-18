@@ -1308,7 +1308,14 @@ the reported size to 13,811,120 bytes. With plugin IDs borrowed through
 dispatch, Omega `bb594c3592ca` reported 13,811,648 bytes. With the registry
 executor returning the updated catalog directly to HTTP, it reported
 13,811,632 bytes. With HTTP event polling it reported 13,811,936 bytes.
-The HTTP reader with page-backed IDs brings that to 13,811,968 bytes.
+The HTTP reader with page-backed IDs brought that to 13,811,968 bytes.
+
+Pointer validation now borrows its scratch space and replacement results
+from one temporary page allocation. The previous session stays available
+until commit and survives allocation failure. Start and validation pass
+only the populated part of the address buffer, matching the length of
+Rust's vector. Otherwise the unused slots count as zero addresses.
+The largest reported macOS ARM64 call path is now 13,667,664 bytes.
 The loader supplies 8 MiB, including 64 KiB reserved for loader and host
 calls.
 

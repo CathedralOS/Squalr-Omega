@@ -178,6 +178,16 @@ omega build --profile project_storage --build-dir build/project-storage squalr-t
 ./build/project-storage/omega-program
 ```
 
+The Linux command storage profile supplies eight zero bytes to a standalone
+engine. It checks that unused buffer slots contribute no results and that
+two successive validations preserve the session after each call releases
+its temporary pages.
+
+```bash
+omega build --profile command_storage --target linux_x86_64 --build-dir build/command-storage squalr-tests/build.omg
+./build/command-storage/omega-program
+```
+
 The Linux process icon profile sends requests through a standalone session.
 It checks deduplication, missing icons, empty and oversized requests, and
 the transfer of an owned response through unrelated typed handlers. A
