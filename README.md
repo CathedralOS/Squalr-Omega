@@ -100,11 +100,25 @@ the launched compiler's scratch directory. Run the binary separately to
 verify its behavior.
 
 The path tests check project root protection, settings decoding, XDG
-Documents lookup, full path lengths and generated folder names on
-native code and Psi.
+Documents lookup, full paths, generated folder names, the macOS executable
+path buffer and platform-specific file flags on native code and Psi.
 
 ```bash
 omega build --profile project_paths --compare-tests squalr-tests/build.omg
+```
+
+The `settings_storage` profile is a native filesystem check for Linux
+and macOS. It reads a fixture next to its executable, creates a new
+`general_settings.json` and verifies that a second attempt to migrate
+the setting leaves the first value intact. Run it from a different
+working directory. Use a fresh directory for each run.
+
+```bash
+omega build --profile settings_storage --build-dir build/settings-storage squalr-cli/build.omg
+scratch=$(mktemp -d)
+cp build/settings-storage/omega-program "$scratch/"
+printf '%s\n' '{"debug_engine_request_delay_ms":17}' > "$scratch/settings-storage-check.json"
+"$scratch/omega-program"
 ```
 
 The CLI launch tests cover command arguments, session controls,
@@ -1000,9 +1014,8 @@ toggles a switch, `+` and `-` step a number, and `<` and `>` cycle choices.
 You can also type a decimal or `0x` number and press Enter. Backspace edits
 the number, Ctrl+U clears it and Escape cancels. Press `r` to refresh all
 categories from the engine or Ctrl+R to reset just the selected category.
-On Linux and Windows the TUI saves settings beside its executable. Programs
-in the same directory share [the settings files](PORTING.md#settings-files).
-On macOS edits last for the current session.
+On Linux, Windows and macOS the TUI saves settings beside its executable.
+Programs in the same directory share [the settings files](PORTING.md#settings-files).
 
 Press F5 to list the engine's plugins. Use Up, Down, Home and End to select
 a plugin, Space or Enter to change enablement and `r` to refresh. The list

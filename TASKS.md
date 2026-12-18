@@ -40,9 +40,10 @@ and upstream.json.
 - **SQUALR-TESTS-NATIVE-PSI-AGREEMENT.** Compare the full headless
   application on native Linux and Psi after the host and synchronization
   checks below pass.
-- **CROSS-HOST-NATIVE-TARGETS.** Add the Windows CLI entry leg
-  and executable-relative settings storage on macOS. Port remaining
-  filesystem operations to `WindowsFilesystemHost`. Complete non-Linux
+- **CROSS-HOST-NATIVE-TARGETS.** Add the Windows CLI entry leg.
+  Verify the settings storage profile and TUI persistence on native macOS.
+  Resolve the macOS Documents folder for the default projects root.
+  Port remaining filesystem operations to `WindowsFilesystemHost`. Complete non-Linux
   live OS process/memory target providers (`macos_*`, `windows_*`) and run
   native host verification across hosted targets.
 - **TUI.** Add IPC launch and engine event refresh. Complete pane commands,

@@ -878,9 +878,8 @@ the CLI's typed list and set executors synchronously. Edits send the full
 selected category. A pending numeric edit grows in page-backed storage.
 The Scan page size follows the pinned u32 input range before clamping to
 1–1024. The engine stores the resolved memory alignment, so the TUI starts
-at the effective value when a file omits alignment. Linux and Windows
-load and save the executable-relative files. On macOS the TUI applies edits
-to the live session.
+at the effective value when a file omits alignment. Linux, Windows
+and macOS load and save the executable-relative files.
 
 Blocks use the pinned workspace split percentages and the TuiTheme palette.
 The terminal renderer rounds cumulative pane boundaries to whole cells.
@@ -1431,9 +1430,29 @@ known.
 ## Settings files
 
 The Linux CLI, IPC shell and TUI locate the executable directory through
-`/proc/self/exe`. The Windows desktop and TUI use `GetModuleFileNameW`
-and strict UTF-8 conversion. A truncated path or invalid encoding leaves
-storage disabled. Windows reads reject reparse points. The writer creates
+`/proc/self/exe`. On macOS they call [`_NSGetExecutablePath`](https://github.com/apple-oss-distributions/dyld/blob/main/include/mach-o/dyld.h)
+at startup. The directory comes from the returned C string, preserving
+the spelling supplied by dyld as in [Rust's Apple implementation](https://github.com/rust-lang/rust/blob/1.93.0/library/std/src/sys/pal/unix/os.rs#L387-L405).
+A failed lookup, relative path or missing terminator disables storage.
+The macOS CLI uses a separate entry point so Linux startup needs only
+filesystem metadata access to locate its settings.
+
+The settings reader and exclusive writer use the [Darwin open flags](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/fcntl.h)
+on both Mac architectures. If `project_settings.json` is unavailable,
+the Mac CLI falls back to `./Squalr`. The user's Documents folder still
+needs to be resolved on macOS.
+
+The native Linux x86-64 storage check ran in a separate working
+directory with a Unicode executable path. The TUI loaded a delay of 17,
+saved 23, and a new CLI process read 23. On macOS, verification covers
+the x86-64 TUI and ARM64 storage check builds and their dyld imports.
+Both still need to run on a Mac. The full ARM64 CLI keeps its startup
+path on the application's pages. Omega `bb594c3592ca` reports a
+14,491,632-byte call path, above the 8 MiB loader stack.
+
+The Windows desktop and TUI use `GetModuleFileNameW` and strict UTF-8
+conversion. A truncated path or invalid encoding leaves storage
+disabled. Windows reads reject reparse points. The writer creates
 a new sibling with exclusive access, then moves it into place after a
 complete write and close. A pre-existing temporary file is left alone.
 
