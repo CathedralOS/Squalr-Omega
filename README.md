@@ -140,6 +140,16 @@ omega build --profile project_storage --build-dir build/project-storage squalr-t
 ./build/project-storage/omega-program
 ```
 
+The Linux process icon profile sends requests through a standalone session.
+It checks deduplication, missing icons, empty and oversized requests, and
+the transfer of an owned response through unrelated typed handlers. A
+separate check copies RGBA pixels into the same response storage.
+
+```bash
+omega build --profile process_icons --build-dir build/process-icons squalr-tests/build.omg
+./build/process-icons/omega-program
+```
+
 ### Compare saved projects
 
 Run the same commands in two fresh projects using the pinned Rust and Omega
