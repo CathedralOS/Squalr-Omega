@@ -1327,10 +1327,11 @@ the sources in order and keep completed copies if another source fails.
 
 ## HTTP command JSON
 
-The CLI decodes the pinned Rust `PrivilegedCommand` tags for plugin
-`List`, `SetEnabled` and `SetOrder` and for `List` and `Set` in the general,
-memory and scan settings scopes. These requests enter the engine as typed
-commands. The text command form remains a port extension.
+The CLI decodes the pinned Rust `PrivilegedCommand` tags for registry
+`GetMetadata`, plugin `List`, `SetEnabled` and `SetOrder`, and `List` and
+`Set` in the general, memory and scan settings scopes. These requests
+enter the engine as typed commands. The text command form remains a
+port extension.
 
 The decoder accepts objects in any field order and sequences in declaration
 order. It records field positions in the body, ignores unknown object
@@ -1362,9 +1363,18 @@ declared variant names in the sorted capability and permission sets.
 When a process is open, the port's `OpenedProcessInfo` lacks an embedded
 icon, so the reply contains a null `icon`.
 
+Send `{"Registry":{"GetMetadata":{"registry_get_metadata_request":{}}}}`
+to `POST /command` for the current registry. The standalone binding
+releases its transport attachment before delivering the response. The
+HTTP writer uses the response's own snapshot for both the nested catalog
+and the result's `privileged_registry_catalog`. Both carry the same
+generation and sorted lists of enabled descriptors. Layouts use the same
+JSON writer as saved projects. If capture fails, the server returns HTTP
+500 instead of publishing an empty registry.
+
 The JSON writer measures escaped bytes before encoding. Replies of up to
-4 KiB use the CLI's existing body buffer. Larger plugin and settings
-replies own pages until the socket write finishes. The server releases
+4 KiB use the CLI's existing body buffer. Larger registry, plugin and
+settings replies own pages until the socket write finishes. The server releases
 the mailbox after encoding and sends headers separately from the body,
 as in the pinned Rust `write_json`. A failed allocation or encoding returns
 HTTP 500 before sending a success header.
