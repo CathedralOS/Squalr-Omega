@@ -19,6 +19,8 @@ and upstream.json.
   Match Rust error details for tagged task, registry, plugin and settings requests.
   Serialize the remaining HTTP results beyond the fixed response buffers
   and carry the opened process icon in plugin replies.
+  Forward the remaining engine event families through `GET /events` and
+  support asynchronous delivery beyond the session's 64-event queue.
   Lift the manager's 64-task limit and 256-byte registered ID limit.
 - **PROJECT-STORAGE.** Move the remaining large project and command
   temporaries off the native stack. Lift the path, request path count,

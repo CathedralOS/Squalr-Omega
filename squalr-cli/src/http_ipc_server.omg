@@ -1,3 +1,5 @@
+use src/http_ipc/event_store.omg;
+use {squalr_engine_session}/src/engine_privileged_state.omg as privileged;
 use {squalr_engine_api}/src/structures/projects/project_symbol_catalog.omg as project_symbols;
 use {squalr_engine_api}/src/commands/registry/set_project_symbols/registry_set_project_symbols_request.omg as symbols_request;
 use {squalr_engine}/src/command_executors/registry/set_project_symbols/project_symbol_input.omg as symbol_input;
@@ -53,13 +55,13 @@ public data HttpIpcServer {
     req_buf: [u8; 8192];
     body_buf: [u8; 4096];
     cmd_buf: [u8; 512];
-    latest_event_id: u64;
+    events: |event_store|::EventStore;
 }
 
 public machine http_ipc_server_init(
     this: @mutable HttpIpcServer
 ) {
-    this.latest_event_id = 0;
+    this.events.latest_event_id = 0;
 }
 
 data ParsedBindAddr [copy] {
@@ -74,6 +76,7 @@ data ParsedHttpRequest [copy] {
     ok: bool;
     method_kind: u64; // 1 = GET, 2 = POST, 0 = other
     route_kind: u64; // 1 = /health, 2 = /command, 3 = /events, 0 = other
+    after_event_id: u64;
     body_start: u64;
     body_len: u64;
 }
@@ -567,7 +570,7 @@ machine parse_http_request(
     let sp1: u64 = find_space(buf, header_end, 0);
     transition sp1 > 0 && header_end >= 2 && sp1 <= header_end - 2 {
         true -> parse_path(buf, total_len, header_end, sp1),
-        false -> (ParsedHttpRequest { ok: false, method_kind: 0, route_kind: 0, body_start: 0, body_len: 0 })
+        false -> (ParsedHttpRequest { ok: false,.. })
     }
 
     machine find_space(
@@ -685,7 +688,7 @@ machine parse_http_request(
         let sp2: u64 = find_space(buf, header_end, path_start);
         transition sp2 > path_start && sp2 <= header_end {
             true -> finish_req(buf, total_len, header_end, method_kind, path_start, sp2),
-            false -> (ParsedHttpRequest { ok: false, method_kind: 0, route_kind: 0, body_start: 0, body_len: 0 })
+            false -> (ParsedHttpRequest { ok: false,.. })
         }
     }
 
@@ -701,7 +704,18 @@ machine parse_http_request(
     {
         let path_end: u64 = find_qmark(buf, path_start, sp2);
         let route_kind: u64 = classify_route(@buf[path_start..path_end]);
-        (ParsedHttpRequest { ok: true, method_kind: method_kind, route_kind: route_kind, body_start: header_end, body_len: total_len - header_end })
+        let after: u64 = match route_kind == 3 && path_end < sp2 {
+            true -> |event_store|::after(@buf[path_end + 1..sp2]),
+            false -> 0
+        };
+        ParsedHttpRequest {
+            ok: true,
+            method_kind: method_kind,
+            route_kind: route_kind,
+            after_event_id: after,
+            body_start: header_end,
+            body_len: total_len - header_end
+        }
     }
 }
 
@@ -2251,22 +2265,22 @@ machine handle_http_connection(
         crashes? Trap
     {
         transition req.method_kind == 1 && req.route_kind == 3 {
-            true -> blocks? serve_events(this, flow),
+            true -> blocks? serve_events(this, flow, req.after_event_id),
             false -> blocks? check_command(this, engine, flow, req)
         }
     }
 
     machine serve_events(
         this: @mutable HttpIpcServer,
-        flow: @|net|::ConnectedFlow
+        flow: @|net|::ConnectedFlow,
+        after: u64
     )
-        reaches |net_auth|::NetworkSend
         blocks?
+        crashes? Abort
+        crashes? Trap
     {
-        let p0: u64 = buf_append_bytes(@mutable this.body_buf[..], 0, "{\"success\":true,\"events\":[],\"latest_event_id\":");
-        let p1: u64 = buf_append_u64(@mutable this.body_buf[..], p0, this.latest_event_id);
-        let len: u64 = buf_append_bytes(@mutable this.body_buf[..], p1, "}");
-        _ = blocks? write_http_json_response(flow, 200, @this.body_buf[0..len]);
+        let reply: |command_result|::Body = |command_result|::render_events(@this.events, after, @mutable this.body_buf[..]);
+        blocks? send_reply(flow, @this.body_buf[..], move reply)
     }
 
     machine check_command(
@@ -2652,6 +2666,10 @@ machine http_ipc_serve_one(
     crashes? Trap
 {
     blocks? handle_http_connection(this, engine, @flow);
+    // This standalone server owns its session and executes one connection
+    // at a time. Drain after every request so polling never consumes history.
+    let state: @mutable |privileged|::EnginePrivilegedState = |squalr_engine|::squalr_engine_borrow_privileged_state_mut(engine);
+    |event_store|::collect(@mutable this.events, @mutable state.pending_engine_events);
     _ = blocks? |net|::NetworkService::close_flow(flow);
     transition {
         _ -> blocks? http_ipc_accept_loop(this, engine, listener)
