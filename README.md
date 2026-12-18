@@ -115,9 +115,10 @@ omega build --profile launch_options --compare-tests squalr-cli/build.omg
 
 The project property tests clone, rename, save and reload an item that
 contains a union and an empty struct. They also cover escaped Unicode
-names, missing and duplicate fields, extra metadata and the 64-field
-limit. The details tests cover typed edits, display preferences and
-selection of the requested property.
+names, missing and duplicate fields, and the 64-field limit. They load
+items with up to 1,537 nested containers in unknown metadata and reject
+mismatched delimiters. The details tests cover typed edits, display
+preferences and selection of the requested property.
 
 ```bash
 omega build --profile project_properties --compare-tests squalr-tests/build.omg

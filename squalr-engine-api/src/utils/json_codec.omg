@@ -5,7 +5,7 @@ use src/utils/utf8.omg;
 
 // Reusable zero-allocation streaming JSON writer and reader over caller-owned
 // byte slices (`@[u8]` / `@mutable [u8]`). Works identically on heap `Run`
-// buffers, stack buffers, and network buffers without inline scratch arrays.
+// buffers, stack buffers, and network buffers.
 //
 // Shared by `squalr-engine-projects` (`project.json`, `project_items/**/*.json`,
 // `project_settings.json`), settings configs, and `squalr-cli` HTTP IPC.
@@ -1282,16 +1282,22 @@ public machine json_reader_read_string_into(
     }
 }
 
+// Keep the two most recent groups of open containers. At a group boundary
+// the first opening byte is a bookmark into the immutable, validated prefix.
+data JsonDelimiterBlock {
+    group: u64;
+    start: u64;
+    closers: [u8; 256];
+}
+
 // Consume a complete value without building a tree. Skipped extension
 // members must obey the same JSON syntax as fields we deserialize.
 public machine json_reader_skip_value(
     reader: @mutable JsonReader,
     input: @[u8]
 ) {
-    // Each open container needs only its closing delimiter. This covers
-    // the wrappers and arrays of even a 64-level stored property tree.
-    mutable closers: [u8; 512];
-    let ok: bool = scan(reader, input, @mutable closers, 0, false, input.length);
+    mutable stack: [JsonDelimiterBlock; 2];
+    let ok: bool = scan(reader, input, @mutable stack, 0, false, input.length);
     match !ok {
         true -> {
             reader.failed = true;
@@ -1302,44 +1308,138 @@ public machine json_reader_skip_value(
     machine scan(
         reader: @mutable JsonReader,
         input: @[u8],
-        closers: @mutable [u8; 512],
+        stack: @mutable [JsonDelimiterBlock; 2],
         depth: u64,
         complete: bool,
         remaining: u64
     ) -> bool
-        requires depth <= 512
         terminates by remaining
     {
+        let parent: u8 = match depth > 0 {
+            true -> closer(stack, input, depth - 1),
+            false -> 0
+        };
         transition {
-            reader.failed -> false,
+            reader.failed || (depth > 0 && parent == 0) -> false,
             complete && depth == 0 -> true,
             remaining == 0 -> false,
-            complete && depth > 0 && json_reader_try_consume_byte(reader, input, closers[depth - 1]) ->
-                scan(reader, input, closers, depth - 1, true, remaining - 1),
+            complete && depth > 0 && json_reader_try_consume_byte(reader, input, parent) -> scan(reader, input, stack, depth - 1, true, remaining - 1),
             complete && !json_reader_expect_byte(reader, input, 44) -> false,
-            depth > 0 && closers[depth - 1] == 125 && (!string(reader, input) || !json_reader_expect_byte(reader, input, 58)) -> false,
+            parent == 125 && (!string(reader, input) || !json_reader_expect_byte(reader, input, 58)) -> false,
             _ -> {
                 let byte: u8 = json_reader_peek_byte(reader, input);
                 transition {
                     byte == 91 || byte == 123 -> {
+                        let start: u64 = reader.cursor;
                         let close: u8 = match byte == 91 {
                             true -> 93,
                             false -> 125
                         };
                         transition {
                             !json_reader_expect_byte(reader, input, byte) -> false,
-                            json_reader_try_consume_byte(reader, input, close) -> scan(reader, input, closers, depth, true, remaining - 1),
-                            depth < 512 -> {
-                                closers[depth] = close;
-                                scan(reader, input, closers, depth + 1, false, remaining - 1)
+                            json_reader_try_consume_byte(reader, input, close) -> scan(reader, input, stack, depth, true, remaining - 1),
+                            depth < input.length -> {
+                                let group: u64 = depth / 256;
+                                let slot: u64 = group % 2;
+                                let index: u64 = depth % 256;
+                                match index == 0 {
+                                    true -> {
+                                        stack[slot].group = group;
+                                        stack[slot].start = start;
+                                    },
+                                    false -> {}
+                                };
+                                stack[slot].closers[index] = close;
+                                scan(reader, input, stack, depth + 1, false, remaining - 1)
                             },
                             _ -> false
                         }
                     },
-                    scalar(reader, input, byte) -> scan(reader, input, closers, depth, true, remaining - 1),
+                    scalar(reader, input, byte) -> scan(reader, input, stack, depth, true, remaining - 1),
                     _ -> false
                 }
             }
+        }
+    }
+
+    // A miss can only occur when popping back into a full older block.
+    // Rebuild it from the start of its child, never from the end of the
+    // skipped value. A deep chain therefore needs no repeated prefix walks.
+    machine closer(
+        stack: @mutable [JsonDelimiterBlock; 2],
+        input: @[u8],
+        level: u64
+    ) -> u8 {
+        let group: u64 = level / 256;
+        let slot: u64 = group % 2;
+        let index: u64 = level % 256;
+        transition stack[slot].group == group {
+            true -> stack[slot].closers[index],
+            false -> {
+                let end: u64 = stack[1 - slot].start;
+                transition index == 255 && restore(@mutable stack[slot], input, end, index, 0, false) {
+                    true -> {
+                        stack[slot].group = group;
+                        stack[slot].closers[index]
+                    },
+                    false -> 0
+                }
+            }
+        }
+    }
+
+    // Walk backwards over complete siblings. Only unmatched opening bytes
+    // belong to ancestors. Ignore all brackets inside JSON strings.
+    machine restore(
+        block: @mutable JsonDelimiterBlock,
+        input: @[u8],
+        end: u64,
+        index: u64,
+        closed: u64,
+        quoted: bool
+    ) -> bool
+        requires index < 256
+        terminates by end
+    {
+        transition end > 0 && end <= input.length {
+            true -> {
+                let at: u64 = end - 1;
+                let byte: u8 = input[at];
+                transition {
+                    byte == 34 && !escaped(input, at, false) -> restore(block, input, at, index, closed, !quoted),
+                    quoted -> restore(block, input, at, index, closed, true),
+                    (byte == 93 || byte == 125) && closed < input.length -> restore(block, input, at, index, closed + 1, false),
+                    byte != 91 && byte != 123 -> restore(block, input, at, index, closed, false),
+                    closed > 0 -> restore(block, input, at, index, closed - 1, false),
+                    _ -> {
+                        block.closers[index] = match byte == 91 {
+                            true -> 93,
+                            false -> 125
+                        };
+                        transition index > 0 {
+                            true -> restore(block, input, at, index - 1, 0, false),
+                            false -> {
+                                block.start = at;
+                                true
+                            }
+                        }
+                    }
+                }
+            },
+            false -> false
+        }
+    }
+
+    machine escaped(
+        input: @[u8],
+        end: u64,
+        odd: bool
+    ) -> bool
+        terminates by end
+    {
+        transition end > 0 && end <= input.length && input[end - 1] == 92 {
+            true -> escaped(input, end - 1, !odd),
+            false -> odd
         }
     }
 
