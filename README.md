@@ -835,8 +835,9 @@ To test the terminal project selector's row storage, run
 the resulting executable. The check allocates the same rows as the TUI,
 first for a new list and then for at least 65 entries. It filters down to
 the last allocated row, verifies that the first project path remains intact
-and releases the allocation. It needs no saved projects. Exit code 0 means
-both checks passed.
+and releases the allocation. It also checks Struct Viewer display formats
+after a refresh, a field reorder and a change of field type. It needs no
+saved projects. Exit code 0 means all checks passed.
 
 To check the Windows project selector and tree without a console, build with
 `omega build --profile project_list_check squalr-tui/build.omg`. Run
@@ -913,10 +914,15 @@ which is currently available only on Linux via F4.
 
 With an item selected, press Tab to inspect its fields
 in Struct Viewer. Up and Down wrap through fields. Use `[` and `]` to cycle
-integer, floating-point and Boolean display formats. For Booleans, `]`
-cycles from words to binary, decimal, hexadecimal and back. All three
-numeric views show `1` or `0`. Boolean lists are read-only. Shift+Tab
-returns to the tree. A `string_utf8{null_terminated}` property displays
+integer, floating-point and Boolean display formats. When space permits,
+the `[FMT]` line shows the current format, its position in the cycle and
+whether you can edit the field. Refreshing with `r` or switching items
+preserves the position for each exact field name, including case. Clearing
+the selection resets these choices.
+
+For Booleans, `]` cycles from words to binary, decimal, hexadecimal and
+back. All three numeric views show `1` or `0`. Boolean lists are read-only.
+Shift+Tab returns to the tree. A `string_utf8{null_terminated}` property displays
 only the text before its first zero byte. Saving it replaces the entire
 value with the new text.
 

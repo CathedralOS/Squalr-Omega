@@ -81,6 +81,9 @@ and upstream.json.
     --psi-work-budget 100000000 squalr-tui/build.omg` for `windows_x86_64`
     and `linux_x86_64`. Resolve tag 38, fact 252 at synchronization
     admission and recheck typed runs for fact 253.
+  - Recheck `Vec::push` with a record containing an inline `[u8; 256]`
+    name and two `u64` fields backed by a page resource. Resolve the
+    `ForeignIdentity` run placement validation failure for `linux_x86_64`.
   - Resolve the native synchronization refusal for callback applications
     (machine 0, tag 152) when building `squalr-tests` for `linux_x86_64`.
     Recheck the earlier `VerifiedValueMissing(ValueId(8))` after admission.
