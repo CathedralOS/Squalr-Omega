@@ -1286,9 +1286,15 @@ from 654,831,904 bytes at `5227a3d` to 119,703,056 bytes at `b34d163`.
 Routing session logs directly reduced this to 105,537,456 bytes at
 `4df5ffb`. Moving process icon entries to pages reduced it to 23,451,856
 bytes at `a131d2c`. Publishing structured values in owned pages brought
-it down to 15,647,584 bytes.
-The loader supplies 8 MiB, including 64 KiB reserved for loader and host
-calls.
+it down to 15,647,584 bytes at `32131a7`.
+
+The CLI now passes parsed commands and delivered responses straight to
+their consumers. Both the CLI and the desktop session inspect the dispatch
+plan as it returns. The standalone binding constructs the transport result
+in a separate call after the executor returns, so its temporary storage
+doesn't overlap the executor's stack. With the same compiler, the largest
+reported call path is 14,491,664 bytes. The loader supplies 8 MiB,
+including 64 KiB reserved for loader and host calls.
 
 Project item duplication snapshots each source before creating its copy.
 This allows a directory to be copied into itself, as in Rust. Both hosts
