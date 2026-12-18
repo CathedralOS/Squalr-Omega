@@ -23,7 +23,9 @@ remains available if the desktop cannot open the folder.
 The Linux CLI and TUI read `project_settings.json` beside the executable
 at startup. For example, set
 `{"projects_root":"/home/alex/Projects","project_update_interval_ms":200}`.
-The default is `./Squalr`. Relative roots start in the working directory.
+If the file is missing or invalid, Squalr uses the `Squalr` folder in
+your XDG Documents directory. Without a usable Documents directory,
+it falls back to `./Squalr`. Relative roots start in the working directory.
 Use `project create -n Archive` to create a folder there and
 `project open -n Archive` to open it. Without a name, `project create`
 chooses the first free folder among `New Project`, `New Project (1)`
@@ -89,8 +91,9 @@ under `squalr-tests/src/`. Native verification builds the executable in
 the launched compiler's scratch directory. Run the binary separately to
 verify its behavior.
 
-The path tests check project root protection, settings decoding, full
-path lengths and generated folder names on native code and Psi.
+The path tests check project root protection, settings decoding, XDG
+Documents lookup, full path lengths and generated folder names on
+native code and Psi.
 
 ```bash
 omega build --profile project_paths --compare-tests squalr-tests/build.omg

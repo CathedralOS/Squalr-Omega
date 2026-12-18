@@ -1,0 +1,212 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/memory/run.omg;
+use {system}/filesystem_host.omg as paths;
+use {system}/families/posix/filesystem_host.omg as posix;
+use {system}/virtual_memory.omg as vm;
+use {squalr_engine_api}/src/structures/settings/project_settings.omg as settings;
+use {squalr_engine_api}/src/utils/edit_buffer.omg as buffer;
+use src/project/serialization/project_document.omg as document;
+use src/project/serialization/project_json_codec.omg as io;
+use src/settings/xdg_user_dirs.omg as xdg;
+
+// ProjectSettingsConfig::default_projects_root consults UserDirs only if
+// the executable has no valid project settings. Keep ./Squalr on failure.
+public machine default_project_settings(
+) -> |settings|::ProjectSettings
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
+{
+    mutable options: |settings|::ProjectSettings = |settings|::project_settings_default();
+    mutable home: [u8; 4096];
+    let length: u64 = environment_path("HOME=", @mutable home[..]);
+    match length > 0 && length < 4096 {
+        true -> locate(@home[0..length], @mutable options),
+        false -> {}
+    };
+    options
+
+    machine locate(
+        home: @[u8],
+        options: @mutable |settings|::ProjectSettings
+    )
+        crashes? Abort
+        crashes? Trap
+    {
+        mutable config: [u8; 4096];
+        let length: u64 = environment_path("XDG_CONFIG_HOME=", @mutable config[..]);
+        transition length < 4096 {
+            true -> {
+                mutable path: [u8; 4096];
+                let size: u64 = |xdg|::user_dirs_file(home, @config[0..length], @mutable path[..]);
+                transition size > 0 && size < 4096 {
+                    true -> read(home, @path[0..size], options),
+                    false -> {}
+                }
+            },
+            false -> {}
+        }
+    }
+
+    machine read(
+        home: @[u8],
+        path: @[u8],
+        options: @mutable |settings|::ProjectSettings
+    )
+        crashes? Abort
+        crashes? Trap
+    {
+        transition |bytes|::no_nul(path) {
+            true -> open(home, path, options),
+            false -> {}
+        }
+    }
+
+    machine open(
+        home: @[u8],
+        path: @[u8],
+        options: @mutable |settings|::ProjectSettings
+    )
+        requires |bytes|::no_nul(path)
+        crashes? Abort
+        crashes? Trap
+    {
+        // As in dirs-sys, user-dirs.dirs can be a symlink. O_NONBLOCK
+        // also lets the seek check reject a FIFO without waiting for a writer.
+        let fd: i32 = |posix|::PosixFilesystemHost::open(path as + |paths|::Path, 2048);
+        transition fd >= 0 {
+            true -> {
+                let end: i64 = |posix|::PosixFilesystemHost::seek(fd, 0, 2);
+                transition end > 0 && |posix|::PosixFilesystemHost::seek(fd, 0, 0) == 0 {
+                    true -> decode(fd, end, home, options),
+                    false -> {
+                        _ = |posix|::PosixFilesystemHost::close(fd);
+                    }
+                }
+            },
+            false -> {}
+        }
+    }
+
+    machine decode(
+        fd: i32,
+        size: i64,
+        home: @[u8],
+        options: @mutable |settings|::ProjectSettings
+    )
+        crashes? Abort
+        crashes? Trap
+    {
+        let contents: |document|::Document = |document|::read_descriptor(fd, size);
+        let closed: bool = |posix|::PosixFilesystemHost::close(fd) == 0;
+        transition contents {
+            |document|::Document::Buffer { storage, length } -> {
+                let input: @[u8] = |run|::Run::as_slice(@storage.bytes);
+                match closed && length <= input.length {
+                    true -> {
+                        _ = |xdg|::apply_documents_root(home, @input[0..length], options);
+                    },
+                    false -> {}
+                };
+                |buffer|::close(move storage);
+            },
+            |document|::Document::Failed -> {}
+        }
+    }
+}
+
+// /proc/self/environ is a sequence of NUL-terminated entries with no
+// usable file size. Keep just the requested value across read boundaries.
+data Lookup {
+    matched: u64;
+    used: u64;
+    skip: bool;
+    found: bool;
+}
+
+machine environment_path(
+    prefix: @[u8],
+    out: @mutable [u8]
+) -> u64
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+{
+    let fd: i32 = |posix|::PosixFilesystemHost::open("/proc/self/environ" as + |paths|::Path, 0);
+    transition fd >= 0 {
+        true -> {
+            mutable chunk: [u8; 4096];
+            mutable lookup: Lookup;
+            read_pages(fd, prefix, @mutable lookup, @mutable chunk, out, 9223372036854775807);
+            let closed: bool = |posix|::PosixFilesystemHost::close(fd) == 0;
+            transition closed && lookup.found {
+                true -> lookup.used,
+                false -> 0
+            }
+        },
+        false -> 0
+    }
+
+    machine read_pages(
+        fd: i32,
+        prefix: @[u8],
+        lookup: @mutable Lookup,
+        chunk: @mutable [u8; 4096],
+        out: @mutable [u8],
+        remaining: u64
+    )
+        terminates by remaining
+    {
+        let count: u64 = |io|::project_fd_read_all(fd, @mutable chunk[..]);
+        transition count > 0 && count <= 4096 && count <= remaining {
+            true -> {
+                consume(prefix, lookup, @chunk[0..count], out, 0);
+                transition !lookup.found && count == 4096 {
+                    true -> read_pages(fd, prefix, lookup, chunk, out, remaining - count),
+                    false -> {}
+                }
+            },
+            false -> {}
+        }
+    }
+
+    machine consume(
+        prefix: @[u8],
+        lookup: @mutable Lookup,
+        input: @[u8],
+        out: @mutable [u8],
+        index: u64
+    )
+        terminates by (index, input.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < input.length && !lookup.found {
+            true -> {
+                let byte: u8 = input[index];
+                let matched: u64 = lookup.matched;
+                let used: u64 = lookup.used;
+                match {
+                    byte == 0 -> {
+                        lookup.found = !lookup.skip && matched == prefix.length;
+                        lookup.matched = 0;
+                        lookup.skip = false;
+                    },
+                    lookup.skip -> {},
+                    matched < prefix.length && prefix[matched] == byte -> {
+                        lookup.matched = matched + 1;
+                    },
+                    matched < prefix.length -> {
+                        lookup.skip = true;
+                    },
+                    used < out.length -> {
+                        out[used] = byte;
+                        lookup.used = used + 1;
+                    },
+                    _ -> {}
+                };
+                consume(prefix, lookup, input, out, index + 1)
+            },
+            false -> {}
+        }
+    }
+}
