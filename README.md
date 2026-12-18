@@ -143,11 +143,13 @@ only the exact ID. A 257-byte request leaves its 256-byte prefix registered.
 It compares complete error bodies for nested project modules, layout
 fields, resolver nodes, claim locators and metadata. Valid requests include
 positional fields, tagged layout kinds and extra resolver properties.
-It also verifies that registry replies and
-a 9,739-byte plugin reply outlive their source pages and that a failed
-snapshot stops serialization. Event checks cover duplicate and invalid
-`after` values, replay, registry generations and eviction after 4,096
-retained events. Header tests split the blank line across reads and check
+The native entry also decodes layouts and compares the serialized bytes
+with Rust, including resolver IDs with surrounding spaces, independent
+storage and display counts, and tagged container and format values.
+It verifies that registry replies and a 9,739-byte plugin reply outlive
+their source pages and that a failed snapshot stops serialization.
+Event checks cover duplicate and invalid `after` values, replay, registry
+generations and eviction after 4,096 retained events. Header tests split the blank line across reads and check
 the 1 MiB request body limit, header name matching and repeated lengths.
 A larger request crosses 8 KiB, overrides the length and splits the blank
 line at 16 KiB, with the first body bytes in the final read.

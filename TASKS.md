@@ -18,9 +18,9 @@ and upstream.json.
   Verify command-specific request construction against the pinned definitions.
   Support concurrent HTTP clients and the pinned server's 30-second read
   timeout.
-  Finish catalog diagnostics for field resolutions, container variants,
-  compound resolver nodes and chains. Match serde_json error priority
-  for malformed or multiply invalid requests.
+  Finish catalog diagnostics for compound resolver nodes and chains.
+  Match serde_json error priority for malformed or multiply invalid
+  requests.
   Serialize the remaining HTTP results beyond the fixed response buffers
   and carry the opened process icon in plugin replies.
   Forward the remaining engine event families through `GET /events` and

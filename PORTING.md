@@ -1422,10 +1422,23 @@ or missing field. For internally tagged layout fields, an unknown kind
 points at the tag. Rust buffers the payload and reports errors within it
 at the next sequence delimiter. The Omega decoder follows that convention.
 
-Some payload errors in field resolutions, compound resolvers, pointer
-chains and container variants still get a generic message. Storage limits
-can also produce this fallback. Syntax errors and requests with several
-problems can differ in which error the two readers report first.
+The field kind determines which payload keys matter. A padding field
+reads only its size, so repeated keys for a defined field are ignored.
+A defined field decodes the type, container, storage count, display
+count, offset, activation condition and format independently. Stored
+resolver IDs retain every byte, including surrounding whitespace and
+empty strings. The constructor for an authored reference trims the ID.
+
+Inside a buffered field, a unit variant accepts its name as a string or
+as a single key with a null or empty object payload. Fixed pointer arrays
+require two elements in order, the pointer size and the array length.
+Surplus elements count toward the reported length. The writer uses the
+canonical strings and tuples when saving the layout.
+
+Some payload errors in compound resolvers and chains still get a
+generic message. Storage limits can also produce this fallback. Syntax
+errors and requests with several problems can differ in which error
+the two readers report first.
 
 Plugin and settings replies carry the pinned response tags, nested fields
 and an explicit null `privileged_registry_catalog`. Settings preserve
