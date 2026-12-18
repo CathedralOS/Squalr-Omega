@@ -1392,8 +1392,19 @@ plugin or task body exceeds 8 KiB, the decoder also borrows page-backed
 space for IDs until dispatch finishes. The server releases both allocations
 before accepting another connection.
 
-The server rejects malformed updates before dispatch. HTTP 400 still has
-a generic message. Rust includes the deserialization error and location.
+The server rejects malformed updates before dispatch. For the tagged
+commands above it reports missing and duplicate fields, wrong types,
+invalid integer values, unknown variants, short sequences and extra tags.
+The diagnostic uses byte columns within each line, as in serde_json.
+Only the schema label is copied. The reader retains offsets into the
+body for user input, so even an unknown tag longer than 4 KiB reaches
+the same measured response writer as a successful command.
+
+The current diagnostic prints the supplied number token for floating-point
+values. Rust parses the number as binary64 and prints its shortest decimal
+representation. Errors within a nested project catalog still use a generic
+message. Syntax errors and requests with several errors can differ in
+which problem the two readers report first.
 
 Plugin and settings replies carry the pinned response tags, nested fields
 and an explicit null `privileged_registry_catalog`. Settings preserve
