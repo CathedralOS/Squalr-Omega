@@ -1596,6 +1596,15 @@ a command's destination buffer. For example, deleting a 280-byte key
 with an extra byte reports an unrecognized command. Rust accepts the
 longer string and reports zero matches. Both leave the claim intact.
 
+The CLI and desktop Output parse resolver options in the shared shell
+word buffer. The desktop releases this buffer before executing a queued
+project command, so the request owns the decoded JSON. It holds up to
+16 KiB, which fits within the space the command union already needs for
+a layout field list. Separate and attached options use the same length
+check. The parser rejects longer definitions and IDs over 256 bytes
+before dispatch. Rust accepts longer strings. The argument limit does
+not apply to project files or registry JSON.
+
 Deletion matches trimmed, case-sensitive locator keys and removes all matching
 claims. As in Rust, the CLI exposes keys and module names. Engine requests
 can also shift byte ranges left or clear them to unassigned space. Shifts
