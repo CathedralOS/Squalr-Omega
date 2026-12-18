@@ -1314,6 +1314,41 @@ Linux also falls back to the root for a target containing a parent
 traversal below the root. Windows rejects that target. Both hosts try
 the sources in order and keep completed copies if another source fails.
 
+## HTTP command JSON
+
+The CLI accepts the pinned Rust `PrivilegedCommand` list requests for
+plugins and the general, memory and scan settings scopes. It reads their
+nested tags before translating the request to the existing command
+parser. This keeps `Settings.Memory` and `Settings.Scan` distinct from the
+top-level domains with the same names. The text command form remains a
+port extension.
+
+As in Serde, a struct in these requests can be an object or a sequence
+of its field values. The decoder skips unknown struct fields, rejects
+duplicate required fields and accepts exactly one tag per enum. Malformed
+list requests return HTTP 400 with a generic message. Rust includes the
+deserialization error, line and column.
+
+Plugin and settings replies carry the pinned response tags, nested fields
+and an explicit null `privileged_registry_catalog`. Settings preserve
+the `Ok`, `Err` and `ReadFailure` variants. Plugin metadata uses the
+declared variant names in the sorted capability and permission sets.
+When a process is open, the port's `OpenedProcessInfo` lacks an embedded
+icon, so the reply contains a null `icon`.
+
+The JSON writer measures escaped bytes before encoding. Replies of up to
+4 KiB use the CLI's existing body buffer. Larger plugin and settings
+replies own pages until the socket write finishes. The server releases
+the mailbox after encoding and sends headers separately from the body,
+as in the pinned Rust `write_json`. A failed allocation or encoding returns
+HTTP 500 before sending a success header.
+
+On Linux x86-64, the CLI and the pinned Rust build returned identical
+JSON bytes for 17 successful requests across fresh and saved settings.
+The comparison included sequence and object forms, extra fields, and
+the saved integer `18014398509481987`. Both builds returned HTTP 400
+for eight malformed requests.
+
 ## Module root layouts
 
 Module creation and resizing materialize the matching root layout before

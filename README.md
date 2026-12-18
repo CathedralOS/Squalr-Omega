@@ -115,6 +115,18 @@ opening a dialog on Windows and POSIX hosts.
 omega build --profile launch_options --compare-tests squalr-cli/build.omg
 ```
 
+The HTTP result tests cover tagged plugin and settings requests, unknown
+and duplicate fields, escaped metadata, ordering and settings errors.
+Run the native entry as well to check that a 9,739-byte reply survives
+release of the original response.
+
+```bash
+omega build --profile http_results --compare-tests --build-dir build/http-results squalr-cli/build.omg
+./build/http-results/omega-program
+```
+
+On Windows run `build/http-results/omega-program.exe`.
+
 The project property tests clone, rename, save and reload an item that
 contains a union and an empty struct. They also cover escaped Unicode
 names, missing and duplicate fields, and the 64-field limit. They load
