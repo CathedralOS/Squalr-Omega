@@ -1418,6 +1418,7 @@ machine materialize_decoded_field(
 machine read_string_member(
     reader: @mutable |json_codec|::JsonReader,
     input: @[u8],
+    buffered: bool,
     name: @[u8],
     shape: @[u8],
     bytes: @mutable [u8],
@@ -1426,9 +1427,23 @@ machine read_string_member(
 ) -> bool {
     let names: [@[u8]; 1] = [name];
     mutable members: [|fields|::Field; 1];
-    let boundary: |errors|::RecordEnd = |errors|::collect(reader, input, @names[..], @mutable members[..], 1);
+    let sequence: bool = buffered && |json_codec|::json_reader_peek_byte(reader, input) == 91;
+    let count: u64 = match sequence {
+        true -> |fields|::read_sequence(reader, input, @mutable members[..]),
+        false -> 0
+    };
+    let boundary: |errors|::RecordEnd = match sequence {
+        true -> |errors|::RecordEnd {
+                complete: true,
+                offset: reader.cursor,
+                problem: |fields|::ReadProblem::None
+            },
+        false -> |errors|::collect(reader, input, @names[..], @mutable members[..], 1)
+    };
     transition {
         members[0].end != 0 && !|errors|::name(input, members[0], bytes, length, error) -> false,
+        sequence && count == 0 -> |errors|::invalid_length(error, reader.cursor, 0, 1, shape),
+        sequence && count > 1 -> |errors|::extra_elements(error, count, "1 element in sequence"),
         _ -> |errors|::finish(boundary, input, @names[..], @members[..], 1, shape, error)
     }
 }
@@ -1436,14 +1451,15 @@ machine read_string_member(
 machine decode_type(
     reader: @mutable |json_codec|::JsonReader,
     input: @[u8],
+    buffered: bool,
     reference: @mutable |data_type_ref|::DataTypeRef,
     error: @mutable |errors|::Diagnostic
 ) -> bool {
     mutable bytes: [u8; 32];
     mutable length: u64 = 0;
     transition {
-        !read_string_member(reader, input, "data_type_id", "struct DataTypeRef", @mutable bytes[..], @mutable length, error) -> false,
-        length == 0 || length > 32 -> false,
+        !read_string_member(reader, input, buffered, "data_type_id", "struct DataTypeRef", @mutable bytes[..], @mutable length, error) -> false,
+        length > 32 -> false,
         _ -> {
             $reference = |data_type_ref|::data_type_ref_new(@bytes[0..length]);
             true
@@ -1457,42 +1473,46 @@ machine decode_one_symbolic_field(
     out: @mutable |symbolic_field_definition|::SymbolicFieldDefinition,
     error: @mutable |errors|::Diagnostic
 ) -> bool {
-    let names: [@[u8]; 10] = [
-        "kind",
-        "size_in_bytes",
-        "field_name",
-        "data_type_ref",
-        "container_type",
-        "count_resolution",
-        "display_count_resolution",
-        "offset_resolution",
-        "active_when_resolver",
-        "display_format"
-    ];
+    // Read the discriminant before interpreting the buffered payload. The
+    // variants ignore different names, including repeated unknown keys.
+    let names: [@[u8]; 1] = ["kind"];
     let positional: bool = |json_codec|::json_reader_peek_byte(reader, input) == 91;
-    mutable members: [|fields|::Field; 10];
-    let boundary: |errors|::RecordEnd = |errors|::collect(reader, input, @names[..], @mutable members[..], 0);
-    mutable tag: [u8; 16];
+    let start: u64 = reader.cursor;
+    mutable items: [|fields|::Field; 9];
+    let count: u64 = match positional {
+        true -> |fields|::read_sequence(reader, input, @mutable items[..]),
+        false -> 0
+    };
+    let boundary: |errors|::RecordEnd = match positional {
+        true -> |errors|::RecordEnd {
+                complete: !reader.failed,
+                offset: reader.cursor,
+                problem: |fields|::ReadProblem::None
+            },
+        false -> |errors|::collect(reader, input, @names[..], @mutable items[0..1], 0)
+    };
+    let tag: |fields|::Field = items[0];
+    mutable bytes: [u8; 16];
     mutable length: u64 = 0;
     transition {
-        !|errors|::finish(boundary, input, @names[..], @members[..], 1, "internally tagged enum SymbolicFieldDefinition", error) -> false,
-        members[0].start < input.length && input[members[0].start] != 34 -> |errors|::invalid(error, input, members[0].start, "variant identifier"),
-        !|fields|::name(input, members[0], @mutable tag[..], @mutable length) || length > 16 -> {
-            |errors|::unknown(error, input, members[0].start, "`field` or `unassigned`");
+        tag.end == 0 -> |errors|::finish(boundary, input, @names[..], @items[0..1], 1, "internally tagged enum SymbolicFieldDefinition", error),
+        tag.start < input.length && input[tag.start] != 34 -> |errors|::invalid(error, input, tag.start, "variant identifier"),
+        !|fields|::name(input, tag, @mutable bytes[..], @mutable length) || length > 16 -> {
+            |errors|::unknown(error, input, tag.start, "`field` or `unassigned`");
             false
         },
         _ -> {
-            let unassigned: bool = |json_codec|::json_bytes_equal(@tag[0..length], "unassigned");
+            let unassigned: bool = |json_codec|::json_bytes_equal(@bytes[0..length], "unassigned");
             transition {
-                !unassigned && !|json_codec|::json_bytes_equal(@tag[0..length], "field") -> {
-                    |errors|::unknown(error, input, members[0].start, "`field` or `unassigned`");
+                !unassigned && !|json_codec|::json_bytes_equal(@bytes[0..length], "field") -> {
+                    |errors|::unknown(error, input, tag.start, "`field` or `unassigned`");
                     false
                 },
-                (!positional || arrange_sequence(@mutable members, unassigned, error)) && decode_contents(input, @names, @members, unassigned, out, error) ->
-                    true,
+                !|errors|::finish(boundary, input, @names[..], @items[0..1], 1, "internally tagged enum SymbolicFieldDefinition", error) -> false,
+                decode_contents(input, start, positional, count -| 1, @mutable items, unassigned, out, error) -> true,
                 _ -> {
-                    // Serde buffers the contents of an internally tagged field.
-                    // Payload errors surface when the sequence reads its delimiter.
+                    // Serde surfaces buffered payload errors at the following
+                    // sequence delimiter, while tag errors point to the tag.
                     |json_codec|::json_reader_skip_ws(reader, input);
                     error.offset = reader.cursor +| 1;
                     false
@@ -1500,61 +1520,14 @@ machine decode_one_symbolic_field(
             }
         }
     }
-    // The sequence starts with the discriminant. The two variants have
-    // separate payloads, so only unassigned carries a size in slot one.
-    machine arrange_sequence(
-        members: @mutable [|fields|::Field; 10],
-        unassigned: bool,
-        error: @mutable |errors|::Diagnostic
-    ) -> bool {
-        let count: u64 = supplied(members, 1) -| 1;
-        transition {
-            unassigned && count == 0 -> |errors|::invalid_length(error, 0, 0, 1, "struct SymbolicUnassignedField"),
-            unassigned && count > 1 -> |errors|::extra_elements(error, count, "1 element in sequence"),
-            unassigned -> true,
-            count < 2 -> |errors|::invalid_length(error, 0, 1, 8, "struct SymbolicDefinedField"),
-            count == 2 -> |errors|::invalid_length(error, 0, 2, 8, "struct SymbolicDefinedField"),
-            count > 8 -> |errors|::extra_elements(error, count, "8 elements in sequence"),
-            _ -> {
-                shift(members, 9);
-                true
-            }
-        }
-    }
-
-    machine supplied(
-        members: @[|fields|::Field; 10],
-        index: u64
-    ) -> u64
-        terminates by (index, 10u64) -> |nat|::Nat::BoundedDistance
-    {
-        transition {
-            index >= 10 -> 10,
-            members[index].end == 0 -> index,
-            _ -> supplied(members, index + 1)
-        }
-    }
-
-    machine shift(
-        members: @mutable [|fields|::Field; 10],
-        index: u64
-    )
-        terminates by index
-    {
-        transition index > 1 && index < 10 {
-            true -> {
-                members[index] = members[index - 1];
-                shift(members, index - 1)
-            },
-            false -> {}
-        }
-    }
 }
 
 machine decode_contents(
     input: @[u8],
-    names: @[@[u8]; 10],
-    members: @[|fields|::Field; 10],
+    start: u64,
+    positional: bool,
+    count: u64,
+    items: @mutable [|fields|::Field; 9],
     unassigned: bool,
     out: @mutable |symbolic_field_definition|::SymbolicFieldDefinition,
     error: @mutable |errors|::Diagnostic
@@ -1574,311 +1547,182 @@ machine decode_contents(
         display_format: |anonymous_value_string_format|::AnonymousValueStringFormat::String,
         ..
     };
-    mutable data_type: |json_codec|::JsonReader = |errors|::at(members[3]);
-    mutable container: |json_codec|::JsonReader = |errors|::at(members[4]);
-    mutable count: |json_codec|::JsonReader = |fields|::reader_for(members[5]);
-    mutable display_count: |json_codec|::JsonReader = |fields|::reader_for(members[6]);
-    mutable offset: |json_codec|::JsonReader = |fields|::reader_for(members[7]);
-    mutable active: |json_codec|::JsonReader = |fields|::reader_for(members[8]);
-    mutable display: |json_codec|::JsonReader = |fields|::reader_for(members[9]);
+    let field_names: [@[u8]; 8] = [
+        "field_name",
+        "data_type_ref",
+        "container_type",
+        "count_resolution",
+        "display_count_resolution",
+        "offset_resolution",
+        "active_when_resolver",
+        "display_format"
+    ];
+    let padding_names: [@[u8]; 1] = ["size_in_bytes"];
+    let names: @[@[u8]] = match unassigned {
+        true -> @padding_names[..],
+        false -> @field_names[..]
+    };
+    mutable payload: |json_codec|::JsonReader = |json_codec|::JsonReader { cursor: start, .. };
+    let boundary: |errors|::RecordEnd = match {
+        positional -> |errors|::RecordEnd {
+                complete: true,
+                offset: start,
+                problem: |fields|::ReadProblem::None
+            },
+        unassigned -> |errors|::collect(@mutable payload, input, names, @mutable items[1..2], 1),
+        _ -> |errors|::collect(@mutable payload, input, names, @mutable items[1..9], 3)
+    };
+    acc.is_unassigned = unassigned;
     transition {
         unassigned -> {
-            acc.is_unassigned = true;
-            |errors|::required(members[1], names[1], 0, error) && |errors|::number(input, members[1], @mutable acc.unassigned_size, error) && materialize_decoded_field(
-                @acc,
-                out
-            )
+            transition {
+                items[1].end != 0 && !|errors|::number(input, items[1], @mutable acc.unassigned_size, error) -> false,
+                positional && count == 0 -> |errors|::invalid_length(error, start, 0, 1, "struct SymbolicUnassignedField"),
+                positional && count > 1 -> |errors|::extra_elements(error, count, "1 element in sequence"),
+                _ -> |errors|::finish(boundary, input, names, @items[1..2], 1, "struct SymbolicUnassignedField", error) && materialize_decoded_field(@acc, out)
+            }
         },
-        members[2].end != 0 && !|errors|::name(input, members[2], @mutable acc.field_name[..], @mutable acc.field_name_len, error) -> false,
-        !|errors|::required(members[3], names[3], 0, error) -> false,
-        !decode_type(@mutable data_type, input, @mutable acc.data_type_ref, error) -> false,
-        !|errors|::required(members[4], names[4], 0, error) -> false,
-        !decode_container(@mutable container, input, @mutable acc, error) -> false,
-        members[5].end != 0 && (!members[5].present || !decode_count_res(@mutable count, input, @mutable acc.count_resolution)) -> false,
-        members[6].end != 0 && (!members[6].present || !decode_count_res(@mutable display_count, input, @mutable acc.display_count_resolution)) -> false,
-        members[7].end != 0 && (!members[7].present || !decode_offset_res(@mutable offset, input, @mutable acc.offset_resolution)) -> false,
-        members[8].present && !decode_active_when(@mutable active, input, @mutable acc) -> false,
-        members[9].present && !decode_dfmt(@mutable display, input, @mutable acc) -> false,
+        !decode_members(input, @items[1..9], @mutable acc, error, 0, 8) -> false,
+        positional && count < 2 -> |errors|::invalid_length(error, start, 1, 8, "struct SymbolicDefinedField"),
+        positional && count == 2 -> |errors|::invalid_length(error, start, 2, 8, "struct SymbolicDefinedField"),
+        positional && count > 8 -> |errors|::extra_elements(error, count, "8 elements in sequence"),
+        !|errors|::finish(boundary, input, names, @items[1..9], 0, "struct SymbolicDefinedField", error) -> false,
+        !|errors|::required(items[2], field_names[1], start, error) -> false,
+        !|errors|::required(items[3], field_names[2], start, error) -> false,
         _ -> materialize_decoded_field(@acc, out)
     }
 
-    machine decode_container(
-        reader: @mutable |json_codec|::JsonReader,
+    // After reading the tag, serde visits the supplied values in source
+    // order. A malformed value precedes a missing required field.
+    machine decode_members(
         input: @[u8],
+        members: @[|fields|::Field],
         acc: @mutable DecodedFieldAccum,
-        error: @mutable |errors|::Diagnostic
-    ) -> bool {
-        let start: u64 = reader.cursor;
-        let byte: u8 = |json_codec|::json_reader_peek_byte(reader, input);
+        error: @mutable |errors|::Diagnostic,
+        after: u64,
+        remaining: u64
+    ) -> bool
+        terminates by remaining
+    {
+        let index: u64 = |errors|::next(members, after);
         transition {
-            byte != 34 && byte != 123 -> |errors|::invalid(error, input, start, "string or map"),
-            |value_json|::decode_container_type_json(reader, input, @mutable acc.container_type) -> true,
+            index >= members.length -> true,
+            remaining == 0 -> false,
             _ -> {
-                mutable variant: |json_codec|::JsonReader = |json_codec|::JsonReader { cursor: start, .. };
-                let tagged: bool = |json_codec|::json_reader_try_consume_byte(@mutable variant, input, 123);
-                mutable key: [u8; 32];
-                let length: u64 = |json_codec|::json_reader_read_string_into(@mutable variant, input, @mutable key[..]);
-                transition {
-                    length > 32 || variant.failed -> false,
-                    _ -> {
-                        let name: @[u8] = @key[0..length];
-                        let fixed: bool = |json_codec|::json_bytes_equal(name, "ArrayFixed");
-                        let pointer: bool = |json_codec|::json_bytes_equal(name, "Pointer") || |json_codec|::json_bytes_equal(name, "PointerArray");
-                        transition {
-                            !tagged && (fixed || pointer) -> {
-                                |errors|::message(error, start, "invalid type: unit variant, expected newtype variant");
-                                false
-                            },
-                            tagged && fixed && |json_codec|::json_reader_expect_byte(@mutable variant, input, 58) ->
-                                |errors|::invalid(error, input, variant.cursor, "u64"),
-                            fixed || pointer || |json_codec|::json_bytes_equal(name, "None") || |json_codec|::json_bytes_equal(name, "Array") || |json_codec|::json_bytes_equal(name, "PointerArrayFixed") ->
-                                false,
-                            _ -> {
-                                |errors|::unknown(error, input, start, "one of `None`, `Array`, `ArrayFixed`, `Pointer`, `PointerArray`, `PointerArrayFixed`");
-                                false
-                            }
-                        }
-                    }
+                let slot: |fields|::Field = members[index];
+                mutable child: |json_codec|::JsonReader = |errors|::at(slot);
+                let accepted: bool = match index {
+                    0 -> |errors|::name(input, slot, @mutable acc.field_name[..], @mutable acc.field_name_len, error),
+                    1 -> decode_type(@mutable child, input, true, @mutable acc.data_type_ref, error),
+                    2 -> |value_json|::decode_container(@mutable child, input, @mutable acc.container_type, error),
+                    3 -> decode_count_resolution(@mutable child, input, @mutable acc.count_resolution, error),
+                    4 -> decode_count_resolution(@mutable child, input, @mutable acc.display_count_resolution, error),
+                    5 -> decode_offset_resolution(@mutable child, input, @mutable acc.offset_resolution, error),
+                    6 -> {
+                        // Deserialization preserves the stored resolver ID. The
+                        // constructor for authored references trims whitespace.
+                        acc.has_active_when = slot.present;
+                        !slot.present || read_string_member(
+                            @mutable child,
+                            input,
+                            true,
+                            "resolver_id",
+                            "struct SymbolicResolverRef",
+                            @mutable acc.active_when.resolver_id[..],
+                            @mutable acc.active_when.resolver_id_len,
+                            error
+                        )
+                    },
+                    7 -> {
+                        acc.has_display_format = slot.present;
+                        !slot.present || |value_json|::decode_display_format(@mutable child, input, @mutable acc.display_format, error)
+                    },
+                    _ -> false
+                };
+                transition accepted {
+                    true -> decode_members(input, members, acc, error, slot.end, remaining - 1),
+                    false -> false
                 }
             }
         }
     }
+}
 
-    machine decode_active_when(
-        reader: @mutable |json_codec|::JsonReader,
-        input: @[u8],
-        acc: @mutable DecodedFieldAccum
-    ) -> bool {
-        mutable value: |json_codec|::JsonReader = |fields|::single(reader, input, "resolver_id");
-        mutable bytes: [u8; 257];
-        let length: u64 = |json_codec|::json_reader_read_string_into(@mutable value, input, @mutable bytes[..]);
-        transition !value.failed && length <= 256 {
-            true -> {
-                let reference: |symbolic_resolver_ref|::SymbolicResolverRefResult = |symbolic_resolver_ref|::symbolic_resolver_ref_new(@bytes[0..length]);
-                acc.has_active_when = reference.found;
-                acc.active_when = reference.resolver_ref;
-                reference.found
-            },
-            false -> false
-        }
-    }
-
-    machine decode_dfmt(
-        reader: @mutable |json_codec|::JsonReader,
-        input: @[u8],
-        acc: @mutable DecodedFieldAccum
-    ) -> bool {
-        mutable bytes: [u8; 32];
-        let length: u64 = |json_codec|::json_reader_read_string_into(reader, input, @mutable bytes[..]);
-        transition !reader.failed && length < 32 {
-            true -> {
-                let parsed: |value_json|::ParsedDisplayFmt = |value_json|::parse_display_format_serde(@bytes[0..length]);
-                acc.has_display_format = parsed.ok;
-                acc.display_format = parsed.value;
-                parsed.ok
-            },
-            false -> false
+machine decode_count_resolution(
+    reader: @mutable |json_codec|::JsonReader,
+    input: @[u8],
+    out: @mutable |symbolic_field_definition|::SymbolicFieldCountResolution,
+    error: @mutable |errors|::Diagnostic
+) -> bool {
+    mutable variant: |errors|::Variant = |errors|::Variant { .. };
+    transition |errors|::read_variant(reader, input, @mutable variant, error) {
+        false -> false,
+        true -> {
+            let name: @[u8] = |errors|::variant_name(@variant);
+            transition {
+                |json_codec|::json_bytes_equal(name, "Inferred") -> {
+                    $out = |symbolic_field_definition|::SymbolicFieldCountResolution::Inferred;
+                    |errors|::unit(input, @variant, error)
+                },
+                |json_codec|::json_bytes_equal(name, "Resolver") -> {
+                    mutable bytes: [u8; 256];
+                    mutable length: u64 = 0;
+                    transition {
+                        !|errors|::newtype(@variant, error) -> false,
+                        !|errors|::name(input, variant.payload, @mutable bytes[..], @mutable length, error) || length > 256 -> false,
+                        _ -> {
+                            $out = |symbolic_field_definition|::symbolic_field_count_resolution_new_resolver(@bytes[0..length]);
+                            true
+                        }
+                    }
+                },
+                _ -> |errors|::unknown_variant(input, @variant, "`Inferred` or `Resolver`", error)
+            }
         }
     }
 }
 
-machine decode_count_res(
+machine decode_offset_resolution(
     reader: @mutable |json_codec|::JsonReader,
     input: @[u8],
-    out: @mutable |symbolic_field_definition|::SymbolicFieldCountResolution
+    out: @mutable |symbolic_field_definition|::SymbolicFieldOffsetResolution,
+    error: @mutable |errors|::Diagnostic
 ) -> bool {
-    let peek: u8 = |json_codec|::json_reader_peek_byte(reader, input);
-    transition peek == 34 {
-        true -> read_inf(reader, input, out),
-        false -> read_res(reader, input, out)
-    }
-
-    machine read_inf(
-        reader: @mutable |json_codec|::JsonReader,
-        input: @[u8],
-        out: @mutable |symbolic_field_definition|::SymbolicFieldCountResolution
-    ) -> bool {
-        mutable sbuf: [u8; 24];
-        let slen: u64 = |json_codec|::json_reader_read_string_into(reader, input, @mutable sbuf[..]);
-        transition |json_codec|::json_reader_ok(reader) && slen <= 24 {
-            true -> check_inf(out, sbuf, slen),
-            false -> (false)
+    mutable variant: |errors|::Variant = |errors|::Variant { .. };
+    transition |errors|::read_variant(reader, input, @mutable variant, error) {
+        false -> false,
+        true -> {
+            let name: @[u8] = |errors|::variant_name(@variant);
+            transition {
+                |json_codec|::json_bytes_equal(name, "Sequential") -> {
+                    $out = |symbolic_field_definition|::SymbolicFieldOffsetResolution::Sequential;
+                    |errors|::unit(input, @variant, error)
+                },
+                |json_codec|::json_bytes_equal(name, "Static") -> {
+                    mutable offset: u64 = 0;
+                    transition |errors|::newtype(@variant, error) && |errors|::number(input, variant.payload, @mutable offset, error) {
+                        true -> {
+                            $out = |symbolic_field_definition|::symbolic_field_offset_resolution_new_static(offset);
+                            true
+                        },
+                        false -> false
+                    }
+                },
+                |json_codec|::json_bytes_equal(name, "Resolver") -> {
+                    mutable bytes: [u8; 256];
+                    mutable length: u64 = 0;
+                    transition {
+                        !|errors|::newtype(@variant, error) -> false,
+                        !|errors|::name(input, variant.payload, @mutable bytes[..], @mutable length, error) || length > 256 -> false,
+                        _ -> {
+                            $out = |symbolic_field_definition|::symbolic_field_offset_resolution_new_resolver(@bytes[0..length]);
+                            true
+                        }
+                    }
+                },
+                _ -> |errors|::unknown_variant(input, @variant, "one of `Sequential`, `Static`, `Resolver`", error)
+            }
         }
-    }
-
-    machine check_inf(
-        out: @mutable |symbolic_field_definition|::SymbolicFieldCountResolution,
-        sbuf: [u8; 24],
-        slen: u64
-    ) -> bool
-        requires slen <= 24
-    {
-        transition |json_codec|::json_bytes_equal(@sbuf[0..slen], "Inferred") {
-            true -> {
-                $out = |symbolic_field_definition|::SymbolicFieldCountResolution::Inferred;
-                (true)
-            },
-            false -> (false)
-        }
-    }
-
-    machine read_res(
-        reader: @mutable |json_codec|::JsonReader,
-        input: @[u8],
-        out: @mutable |symbolic_field_definition|::SymbolicFieldCountResolution
-    ) -> bool {
-        let open_o: bool = |json_codec|::json_reader_expect_byte(reader, input, 123);
-        mutable kbuf: [u8; 24];
-        let klen: u64 = |json_codec|::json_reader_read_string_into(reader, input, @mutable kbuf[..]);
-        let colon: bool = |json_codec|::json_reader_expect_byte(reader, input, 58);
-        mutable vbuf: [u8; 257];
-        let vlen: u64 = |json_codec|::json_reader_read_string_into(reader, input, @mutable vbuf[..]);
-        let close_o: bool = |json_codec|::json_reader_expect_byte(reader, input, 125);
-        transition open_o && colon && close_o && |json_codec|::json_reader_ok(reader) && klen <= 24 && vlen <= 256 {
-            true -> commit_res(out, kbuf, klen, vbuf, vlen),
-            false -> (false)
-        }
-    }
-
-    machine commit_res(
-        out: @mutable |symbolic_field_definition|::SymbolicFieldCountResolution,
-        kbuf: [u8; 24],
-        klen: u64,
-        vbuf: [u8; 257],
-        vlen: u64
-    ) -> bool
-        requires klen <= 24 && vlen <= 256
-    {
-        transition |json_codec|::json_bytes_equal(@kbuf[0..klen], "Resolver") {
-            true -> {
-                $out = |symbolic_field_definition|::symbolic_field_count_resolution_new_resolver(@vbuf[0..vlen]);
-                (true)
-            },
-            false -> (false)
-        }
-    }
-}
-
-machine decode_offset_res(
-    reader: @mutable |json_codec|::JsonReader,
-    input: @[u8],
-    out: @mutable |symbolic_field_definition|::SymbolicFieldOffsetResolution
-) -> bool {
-    let peek: u8 = |json_codec|::json_reader_peek_byte(reader, input);
-    transition peek == 34 {
-        true -> read_seq(reader, input, out),
-        false -> read_obj(reader, input, out)
-    }
-
-    machine read_seq(
-        reader: @mutable |json_codec|::JsonReader,
-        input: @[u8],
-        out: @mutable |symbolic_field_definition|::SymbolicFieldOffsetResolution
-    ) -> bool {
-        mutable sbuf: [u8; 24];
-        let slen: u64 = |json_codec|::json_reader_read_string_into(reader, input, @mutable sbuf[..]);
-        transition |json_codec|::json_reader_ok(reader) && slen <= 24 {
-            true -> check_seq(out, sbuf, slen),
-            false -> (false)
-        }
-    }
-
-    machine check_seq(
-        out: @mutable |symbolic_field_definition|::SymbolicFieldOffsetResolution,
-        sbuf: [u8; 24],
-        slen: u64
-    ) -> bool
-        requires slen <= 24
-    {
-        transition |json_codec|::json_bytes_equal(@sbuf[0..slen], "Sequential") {
-            true -> {
-                $out = |symbolic_field_definition|::SymbolicFieldOffsetResolution::Sequential;
-                (true)
-            },
-            false -> (false)
-        }
-    }
-
-    machine read_obj(
-        reader: @mutable |json_codec|::JsonReader,
-        input: @[u8],
-        out: @mutable |symbolic_field_definition|::SymbolicFieldOffsetResolution
-    ) -> bool {
-        let open_o: bool = |json_codec|::json_reader_expect_byte(reader, input, 123);
-        mutable kbuf: [u8; 24];
-        let klen: u64 = |json_codec|::json_reader_read_string_into(reader, input, @mutable kbuf[..]);
-        let colon: bool = |json_codec|::json_reader_expect_byte(reader, input, 58);
-        transition open_o && colon && klen <= 24 {
-            true -> dispatch(reader, input, out, kbuf, klen),
-            false -> (false)
-        }
-    }
-
-    machine dispatch(
-        reader: @mutable |json_codec|::JsonReader,
-        input: @[u8],
-        out: @mutable |symbolic_field_definition|::SymbolicFieldOffsetResolution,
-        kbuf: [u8; 24],
-        klen: u64
-    ) -> bool
-        requires klen <= 24
-    {
-        let key: @[u8] = @kbuf[0..klen];
-        let ok: bool = apply_key(reader, input, out, key);
-        let closed: bool = |json_codec|::json_reader_expect_byte(reader, input, 125);
-        (ok && closed)
-    }
-
-    machine apply_key(
-        reader: @mutable |json_codec|::JsonReader,
-        input: @[u8],
-        out: @mutable |symbolic_field_definition|::SymbolicFieldOffsetResolution,
-        key: @[u8]
-    ) -> bool {
-        transition |json_codec|::json_bytes_equal(key, "Static") {
-            true -> {
-                let off: u64 = |json_codec|::json_reader_read_u64(reader, input);
-                $out = |symbolic_field_definition|::symbolic_field_offset_resolution_new_static(off);
-                (|json_codec|::json_reader_ok(reader))
-            },
-            false -> check_res(reader, input, out, key)
-        }
-    }
-
-    machine check_res(
-        reader: @mutable |json_codec|::JsonReader,
-        input: @[u8],
-        out: @mutable |symbolic_field_definition|::SymbolicFieldOffsetResolution,
-        key: @[u8]
-    ) -> bool {
-        transition |json_codec|::json_bytes_equal(key, "Resolver") {
-            true -> read_res_str(reader, input, out),
-            false -> (false)
-        }
-    }
-
-    machine read_res_str(
-        reader: @mutable |json_codec|::JsonReader,
-        input: @[u8],
-        out: @mutable |symbolic_field_definition|::SymbolicFieldOffsetResolution
-    ) -> bool {
-        mutable vbuf: [u8; 257];
-        let vlen: u64 = |json_codec|::json_reader_read_string_into(reader, input, @mutable vbuf[..]);
-        transition |json_codec|::json_reader_ok(reader) && vlen <= 256 {
-            true -> commit_res(out, vbuf, vlen),
-            false -> (false)
-        }
-    }
-
-    machine commit_res(
-        out: @mutable |symbolic_field_definition|::SymbolicFieldOffsetResolution,
-        vbuf: [u8; 257],
-        vlen: u64
-    ) -> bool
-        requires vlen <= 256
-    {
-        $out = |symbolic_field_definition|::symbolic_field_offset_resolution_new_resolver(@vbuf[0..vlen]);
-        (true)
     }
 }
 
@@ -2152,7 +1996,7 @@ machine resolver_dec_expect_node(
         mutable name: [u8; 257];
         mutable length: u64 = 0;
         transition {
-            !read_string_member(reader, input, "field_name", "struct variant SymbolicResolverNode::LocalField", @mutable name[..], @mutable length, error) ->
+            !read_string_member(reader, input, false, "field_name", "struct variant SymbolicResolverNode::LocalField", @mutable name[..], @mutable length, error) ->
                 rdec_fail(),
             length > 256 || !|errors|::close_variant(reader, input, error) -> rdec_fail(),
             _ -> {
@@ -2178,7 +2022,7 @@ machine resolver_dec_expect_node(
         mutable child: |json_codec|::JsonReader = |errors|::single(reader, input, "data_type_ref", "struct variant SymbolicResolverNode::TypeSize", error);
         mutable reference: |data_type_ref|::DataTypeRef = |data_type_ref|::data_type_ref_new("");
         transition {
-            child.failed || !decode_type(@mutable child, input, @mutable reference, error) -> rdec_fail(),
+            child.failed || !decode_type(@mutable child, input, false, @mutable reference, error) -> rdec_fail(),
             !|errors|::close_variant(reader, input, error) -> rdec_fail(),
             _ -> {
                 let node_index: u64 = |symbolic_resolver_definition|::symbolic_resolver_definition_add_node(
