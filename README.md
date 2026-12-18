@@ -129,8 +129,9 @@ opening a dialog on Windows and POSIX hosts.
 omega build --profile launch_options --compare-tests squalr-cli/build.omg
 ```
 
-The HTTP result tests cover tagged plugin and settings requests, unknown
-and duplicate fields, escaped metadata, ordering and settings errors.
+The HTTP result tests cover plugin and settings lists and updates. They
+check named and positional fields, omitted options, false and zero values,
+rejected duplicates and overflow, escaped metadata and plugin ordering.
 Run the native entry as well to check that a 9,739-byte reply survives
 release of the original response.
 

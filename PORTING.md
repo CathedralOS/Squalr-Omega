@@ -1301,8 +1301,9 @@ Rust, each middleware borrows it and returns a decision. Replacement
 changes only the command, so later middleware sees the original source
 and ID. Omega keeps the invocation in the caller and returns the dispatch
 plan separately. The wire passes the response straight to the publisher.
-On macOS ARM64 these changes reduce the largest reported call path by
-680,496 bytes to 13,811,136 bytes. The loader supplies 8 MiB, including
+On macOS ARM64 this reduced the largest reported call path by 680,496
+bytes to 13,811,136 bytes at `e8ae7f2`. With the typed HTTP decoder the
+reported size is 13,811,120 bytes. The loader supplies 8 MiB, including
 64 KiB reserved for loader and host calls.
 
 Project item duplication snapshots each source before creating its copy.
@@ -1325,18 +1326,23 @@ the sources in order and keep completed copies if another source fails.
 
 ## HTTP command JSON
 
-The CLI accepts the pinned Rust `PrivilegedCommand` list requests for
-plugins and the general, memory and scan settings scopes. It reads their
-nested tags before translating the request to the existing command
-parser. This keeps `Settings.Memory` and `Settings.Scan` distinct from the
-top-level domains with the same names. The text command form remains a
-port extension.
+The CLI decodes the pinned Rust `PrivilegedCommand` tags for plugin
+`List`, `SetEnabled` and `SetOrder` and for `List` and `Set` in the general,
+memory and scan settings scopes. These requests enter the engine as typed
+commands. The text command form remains a port extension.
 
-As in Serde, a struct in these requests can be an object or a sequence
-of its field values. The decoder skips unknown struct fields, rejects
-duplicate required fields and accepts exactly one tag per enum. Malformed
-list requests return HTTP 400 with a generic message. Rust includes the
-deserialization error, line and column.
+The decoder accepts objects in any field order and sequences in declaration
+order. It records field positions in the body, ignores unknown object
+fields and rejects repeated known fields and extra enum tags. Missing
+and null settings leave values unchanged. `false` and `0` are explicit
+updates. Result page size must fit Rust's `u32`. The decoder preserves the order of
+plugin IDs, including duplicates, spaces, commas and Unicode. The command
+types limit IDs to 256 UTF-8 bytes and order requests to 64 IDs. Longer
+inputs are rejected. Asking a plugin to keep its current state returns
+`false` for `did_update` and skips the registry refresh.
+
+The server rejects malformed updates before dispatch. HTTP 400 still has
+a generic message. Rust includes the deserialization error and location.
 
 Plugin and settings replies carry the pinned response tags, nested fields
 and an explicit null `privileged_registry_catalog`. Settings preserve
@@ -1352,11 +1358,11 @@ the mailbox after encoding and sends headers separately from the body,
 as in the pinned Rust `write_json`. A failed allocation or encoding returns
 HTTP 500 before sending a success header.
 
-On Linux x86-64, the CLI and the pinned Rust build returned identical
-JSON bytes for 17 successful requests across fresh and saved settings.
-The comparison included sequence and object forms, extra fields, and
-the saved integer `18014398509481987`. Both builds returned HTTP 400
-for eight malformed requests.
+On Linux x86-64 the CLI matched the pinned Rust build's status and
+response bytes on 75 successful requests. The comparison included
+updates in all three settings scopes, integers through `18446744073709551615`,
+repeated plugin changes and list requests after rejected updates.
+Both servers returned HTTP 400 for 21 malformed updates.
 
 ## Module root layouts
 
