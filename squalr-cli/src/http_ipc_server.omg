@@ -1,3 +1,5 @@
+use src/http_ipc/request_reader.omg;
+use src/http_ipc/request_headers.omg;
 use src/http_ipc/event_store.omg;
 use {squalr_engine_session}/src/engine_privileged_state.omg as privileged;
 use {squalr_engine_api}/src/structures/projects/project_symbol_catalog.omg as project_symbols;
@@ -52,7 +54,12 @@ use {squalr_engine}/src/squalr_engine.omg;
 // (`NetworkService`). Serves `GET /health`, `POST /command`, and `GET /events`
 // over HTTP/1.1 TCP sockets.
 public data HttpIpcServer {
-    req_buf: [u8; 8192];
+    request: [u8; 8192];
+    decoded_ids: [u8; 8192];
+    handler: RequestHandler;
+}
+
+data RequestHandler {
     body_buf: [u8; 4096];
     cmd_buf: [u8; 512];
     events: |event_store|::EventStore;
@@ -61,7 +68,7 @@ public data HttpIpcServer {
 public machine http_ipc_server_init(
     this: @mutable HttpIpcServer
 ) {
-    this.events.latest_event_id = 0;
+    this.handler.events.latest_event_id = 0;
 }
 
 data ParsedBindAddr [copy] {
@@ -77,8 +84,6 @@ data ParsedHttpRequest [copy] {
     method_kind: u64; // 1 = GET, 2 = POST, 0 = other
     route_kind: u64; // 1 = /health, 2 = /command, 3 = /events, 0 = other
     after_event_id: u64;
-    body_start: u64;
-    body_len: u64;
 }
 
 machine slice_eq(
@@ -116,15 +121,6 @@ machine slice_eq(
             true -> walk(left_bytes, right_bytes, byte_index + 1),
             false -> (false)
         }
-    }
-}
-
-machine to_lower_ascii(
-    c: u8
-) -> u8 {
-    transition c >= 65 && c <= 90 {
-        true -> ((c + 32) as u8),
-        false -> (c)
     }
 }
 
@@ -397,179 +393,15 @@ machine buf_append_u64(
     }
 }
 
-// Find `\r\n\r\n` header terminator; returns index of first body byte or 0 if absent.
-machine find_header_end(
-    request_bytes: @[u8],
-    received_byte_count: u64
-) -> u64
-    requires received_byte_count <= request_bytes.length
-    ensures result <= received_byte_count
-{
-    scan_for_header_end(request_bytes, received_byte_count, 0)
-
-    machine scan_for_header_end(
-        request_bytes: @[u8],
-        received_byte_count: u64,
-        delimiter_search_index: u64
-    ) -> u64
-        requires received_byte_count <= request_bytes.length && delimiter_search_index <= received_byte_count
-        ensures result <= received_byte_count
-        terminates by (delimiter_search_index, received_byte_count) -> |nat|::Nat::BoundedDistance
-    {
-        transition received_byte_count >= 4 && delimiter_search_index <= received_byte_count - 4 {
-            true -> check_header_delimiter(request_bytes, received_byte_count, delimiter_search_index),
-            false -> (0)
-        }
-    }
-
-    machine check_header_delimiter(
-        request_bytes: @[u8],
-        received_byte_count: u64,
-        delimiter_search_index: u64
-    ) -> u64
-        requires received_byte_count <= request_bytes.length && received_byte_count >= 4 && delimiter_search_index <= received_byte_count - 4
-        ensures result <= received_byte_count
-        terminates by (delimiter_search_index, received_byte_count) -> |nat|::Nat::BoundedDistance
-    {
-        transition request_bytes[delimiter_search_index] == 13 && request_bytes[delimiter_search_index + 1] == 10 && request_bytes[delimiter_search_index + 2] == 13
-                && request_bytes[delimiter_search_index + 3] == 10 {
-            true -> (delimiter_search_index + 4),
-            false -> scan_for_header_end(request_bytes, received_byte_count, delimiter_search_index + 1)
-        }
-    }
-}
-
-// Parse `Content-Length: <n>` from HTTP header bytes `[0..header_end]`.
-// Requires header-line start (`\n` immediately preceding) so custom headers
-// like `X-Content-Length:` or request-line paths cannot match, and parses the
-// trimmed line value strictly as decimal digits (0 on invalid values).
-machine parse_content_length(
-    header_bytes: @[u8],
-    header_end_offset: u64
-) -> u64
-    requires header_end_offset <= header_bytes.length
-{
-    transition header_end_offset >= 16 {
-        true -> scan_header_lines(header_bytes, header_end_offset, 1),
-        false -> (0)
-    }
-
-    machine scan_header_lines(
-        header_bytes: @[u8],
-        header_end_offset: u64,
-        header_byte_index: u64
-    ) -> u64
-        requires header_end_offset <= header_bytes.length && header_byte_index >= 1 && header_byte_index <= header_end_offset
-        terminates by (header_byte_index, header_end_offset) -> |nat|::Nat::BoundedDistance
-    {
-        transition header_end_offset >= 15 && header_byte_index <= header_end_offset - 15 {
-            true -> check_line_start(header_bytes, header_end_offset, header_byte_index),
-            false -> (0)
-        }
-    }
-
-    machine check_line_start(
-        header_bytes: @[u8],
-        header_end_offset: u64,
-        header_byte_index: u64
-    ) -> u64
-        requires header_end_offset <= header_bytes.length && header_end_offset >= 15 && header_byte_index >= 1 && header_byte_index <= header_end_offset - 15
-        terminates by (header_byte_index, header_end_offset) -> |nat|::Nat::BoundedDistance
-    {
-        transition header_bytes[header_byte_index - 1] == 10 {
-            true -> check_prefix(header_bytes, header_end_offset, header_byte_index),
-            false -> scan_header_lines(header_bytes, header_end_offset, header_byte_index + 1)
-        }
-    }
-
-    machine check_prefix(
-        header_bytes: @[u8],
-        header_end_offset: u64,
-        header_byte_index: u64
-    ) -> u64
-        requires header_end_offset <= header_bytes.length && header_end_offset >= 15 && header_byte_index >= 1 && header_byte_index <= header_end_offset - 15
-        terminates by (header_byte_index, header_end_offset) -> |nat|::Nat::BoundedDistance
-    {
-        let matched: bool = to_lower_ascii(header_bytes[header_byte_index]) == 99 && to_lower_ascii(header_bytes[header_byte_index + 1]) == 111
-            && to_lower_ascii(header_bytes[header_byte_index + 2]) == 110 && to_lower_ascii(header_bytes[header_byte_index + 3]) == 116 && to_lower_ascii(header_bytes[header_byte_index + 4]) == 101
-            && to_lower_ascii(header_bytes[header_byte_index + 5]) == 110 && to_lower_ascii(header_bytes[header_byte_index + 6]) == 116 && header_bytes[header_byte_index + 7] == 45
-            && to_lower_ascii(header_bytes[header_byte_index + 8]) == 108 && to_lower_ascii(header_bytes[header_byte_index + 9]) == 101 && to_lower_ascii(header_bytes[header_byte_index + 10]) == 110
-            && to_lower_ascii(header_bytes[header_byte_index + 11]) == 103 && to_lower_ascii(header_bytes[header_byte_index + 12]) == 116 && to_lower_ascii(header_bytes[header_byte_index + 13]) == 104
-            && header_bytes[header_byte_index + 14] == 58;
-        transition matched {
-            true -> skip_value_whitespace(header_bytes, header_end_offset, header_byte_index + 15),
-            false -> scan_header_lines(header_bytes, header_end_offset, header_byte_index + 1)
-        }
-    }
-
-    machine skip_value_whitespace(
-        header_bytes: @[u8],
-        header_end_offset: u64,
-        header_byte_index: u64
-    ) -> u64
-        requires header_end_offset <= header_bytes.length && header_byte_index <= header_end_offset
-        terminates by (header_byte_index, header_end_offset) -> |nat|::Nat::BoundedDistance
-    {
-        transition header_byte_index < header_end_offset && (header_bytes[header_byte_index] == 32 || header_bytes[header_byte_index] == 9) {
-            true -> skip_value_whitespace(header_bytes, header_end_offset, header_byte_index + 1),
-            false -> find_line_end(header_bytes, header_end_offset, header_byte_index, header_byte_index)
-        }
-    }
-
-    machine find_line_end(
-        header_bytes: @[u8],
-        header_end_offset: u64,
-        value_start_offset: u64,
-        header_byte_index: u64
-    ) -> u64
-        requires header_end_offset <= header_bytes.length && value_start_offset <= header_byte_index && header_byte_index <= header_end_offset
-        terminates by (header_byte_index, header_end_offset) -> |nat|::Nat::BoundedDistance
-    {
-        transition header_byte_index < header_end_offset && header_bytes[header_byte_index] != 13 && header_bytes[header_byte_index] != 10 {
-            true -> find_line_end(header_bytes, header_end_offset, value_start_offset, header_byte_index + 1),
-            false -> trim_right(header_bytes, value_start_offset, header_byte_index)
-        }
-    }
-
-    machine trim_right(
-        header_bytes: @[u8],
-        value_start_offset: u64,
-        line_end_offset: u64
-    ) -> u64
-        requires value_start_offset <= line_end_offset && line_end_offset <= header_bytes.length
-        terminates by line_end_offset
-    {
-        transition line_end_offset > value_start_offset && (header_bytes[line_end_offset - 1] == 32 || header_bytes[line_end_offset - 1] == 9) {
-            true -> trim_right(header_bytes, value_start_offset, line_end_offset - 1),
-            false -> read_content_length_value(header_bytes, value_start_offset, line_end_offset)
-        }
-    }
-
-    machine read_content_length_value(
-        header_bytes: @[u8],
-        value_start_offset: u64,
-        line_end_offset: u64
-    ) -> u64
-        requires value_start_offset <= line_end_offset && line_end_offset <= header_bytes.length
-    {
-        let parsed: |args_utils|::ParsedU64 = |args_utils|::arg_parse_decimal_digits(@header_bytes[value_start_offset..line_end_offset]);
-        transition parsed.ok {
-            true -> (parsed.value),
-            false -> (0)
-        }
-    }
-}
-
 machine parse_http_request(
     buf: @[u8],
-    total_len: u64,
     header_end: u64
 ) -> ParsedHttpRequest
-    requires total_len <= buf.length && header_end <= total_len
+    requires header_end <= buf.length
 {
     let sp1: u64 = find_space(buf, header_end, 0);
     transition sp1 > 0 && header_end >= 2 && sp1 <= header_end - 2 {
-        true -> parse_path(buf, total_len, header_end, sp1),
+        true -> parse_path(buf, header_end, sp1),
         false -> (ParsedHttpRequest { ok: false,.. })
     }
 
@@ -677,30 +509,28 @@ machine parse_http_request(
 
     machine parse_path(
         buf: @[u8],
-        total_len: u64,
         header_end: u64,
         sp1: u64
     ) -> ParsedHttpRequest
-        requires total_len <= buf.length && header_end <= total_len && sp1 > 0 && header_end >= 2 && sp1 <= header_end - 2
+        requires header_end <= buf.length && sp1 > 0 && header_end >= 2 && sp1 <= header_end - 2
     {
         let method_kind: u64 = classify_method(@buf[0..sp1]);
         let path_start: u64 = sp1 + 1;
         let sp2: u64 = find_space(buf, header_end, path_start);
         transition sp2 > path_start && sp2 <= header_end {
-            true -> finish_req(buf, total_len, header_end, method_kind, path_start, sp2),
+            true -> finish_req(buf, header_end, method_kind, path_start, sp2),
             false -> (ParsedHttpRequest { ok: false,.. })
         }
     }
 
     machine finish_req(
         buf: @[u8],
-        total_len: u64,
         header_end: u64,
         method_kind: u64,
         path_start: u64,
         sp2: u64
     ) -> ParsedHttpRequest
-        requires total_len <= buf.length && header_end <= total_len && path_start < sp2 && sp2 <= header_end
+        requires header_end <= buf.length && path_start < sp2 && sp2 <= header_end
     {
         let path_end: u64 = find_qmark(buf, path_start, sp2);
         let route_kind: u64 = classify_route(@buf[path_start..path_end]);
@@ -712,9 +542,7 @@ machine parse_http_request(
             ok: true,
             method_kind: method_kind,
             route_kind: route_kind,
-            after_event_id: after,
-            body_start: header_end,
-            body_len: total_len - header_end
+            after_event_id: after
         }
     }
 }
@@ -2004,181 +1832,6 @@ machine write_http_json_response(
     }
 }
 
-machine is_http_request_complete(
-    request_buffer: @[u8; 8192],
-    received_byte_count: u64
-) -> bool
-    requires received_byte_count <= 8192
-{
-    let header_end_offset: u64 = find_header_end(@request_buffer[..], received_byte_count);
-    transition header_end_offset > 0 && header_end_offset <= received_byte_count {
-        true -> check_body(request_buffer, received_byte_count, header_end_offset),
-        false -> (false)
-    }
-
-    machine check_body(
-        request_buffer: @[u8; 8192],
-        received_byte_count: u64,
-        header_end_offset: u64
-    ) -> bool
-        requires received_byte_count <= 8192 && header_end_offset <= received_byte_count
-    {
-        let content_length: u64 = parse_content_length(@request_buffer[..], header_end_offset);
-        (received_byte_count - header_end_offset >= content_length)
-    }
-}
-
-machine copy_chunk_into_request_buffer(
-    request_buffer: @mutable [u8; 8192],
-    received_byte_count: u64,
-    chunk: @[u8; 4096],
-    chunk_byte_count: u64
-)
-    requires received_byte_count <= 8192 && chunk_byte_count <= 8192 - received_byte_count && chunk_byte_count <= 4096
-{
-    copy_chunk_bytes(request_buffer, received_byte_count, chunk, 0, chunk_byte_count)
-
-    machine copy_chunk_bytes(
-        request_buffer: @mutable [u8; 8192],
-        received_byte_count: u64,
-        chunk: @[u8; 4096],
-        chunk_byte_index: u64,
-        chunk_byte_count: u64
-    )
-        requires received_byte_count <= 8192
-            && chunk_byte_count <= 8192 - received_byte_count
-            && chunk_byte_count <= 4096
-            && chunk_byte_index <= chunk_byte_count
-        terminates by (chunk_byte_index, chunk_byte_count) -> |nat|::Nat::BoundedDistance
-    {
-        transition chunk_byte_index < chunk_byte_count {
-            true -> copy_chunk_byte(request_buffer, received_byte_count, chunk, chunk_byte_index, chunk_byte_count),
-            false -> done()
-        }
-    }
-
-    machine copy_chunk_byte(
-        request_buffer: @mutable [u8; 8192],
-        received_byte_count: u64,
-        chunk: @[u8; 4096],
-        chunk_byte_index: u64,
-        chunk_byte_count: u64
-    )
-        requires received_byte_count <= 8192
-            && chunk_byte_count <= 8192 - received_byte_count
-            && chunk_byte_count <= 4096
-            && chunk_byte_index < chunk_byte_count
-        terminates by (chunk_byte_index, chunk_byte_count) -> |nat|::Nat::BoundedDistance
-    {
-        request_buffer[received_byte_count + chunk_byte_index] = chunk[chunk_byte_index];
-        copy_chunk_bytes(request_buffer, received_byte_count, chunk, chunk_byte_index + 1, chunk_byte_count)
-    }
-
-    machine done() {
-    }
-}
-
-machine receive_flow_once(
-    flow: @|net|::ConnectedFlow,
-    request_buffer: @mutable [u8; 8192],
-    received_byte_count: u64
-) -> u64
-    requires received_byte_count < 8192
-    reaches |net_auth|::NetworkReceive
-    blocks?
-    ensures result <= 8192 - received_byte_count
-{
-    let remaining_capacity: u64 = 8192 - received_byte_count;
-    let requested_byte_count: u64 = match remaining_capacity <= 4096 {
-        true -> remaining_capacity,
-        false -> 4096
-    };
-    mutable chunk: [u8; 4096];
-    let receive_outcome: |net|::TransferOutcome = blocks? |net|::NetworkService::receive_flow(flow, @mutable chunk[..], requested_byte_count);
-    transition receive_outcome {
-        |net|::TransferOutcome::Ok { count } -> copy_and_return(request_buffer, received_byte_count, @chunk, count, remaining_capacity),
-        |net|::TransferOutcome::Error { .. } -> (0)
-    }
-
-    machine copy_and_return(
-        request_buffer: @mutable [u8; 8192],
-        received_byte_count: u64,
-        chunk: @[u8; 4096],
-        chunk_byte_count: u64,
-        remaining_capacity: u64
-    ) -> u64
-        requires received_byte_count < 8192 && remaining_capacity == 8192 - received_byte_count
-        ensures result <= remaining_capacity
-    {
-        transition chunk_byte_count <= remaining_capacity && chunk_byte_count <= 4096 {
-            true -> copy_received_chunk(request_buffer, received_byte_count, chunk, chunk_byte_count),
-            false -> (0)
-        }
-    }
-
-    machine copy_received_chunk(
-        request_buffer: @mutable [u8; 8192],
-        received_byte_count: u64,
-        chunk: @[u8; 4096],
-        chunk_byte_count: u64
-    ) -> u64
-        requires received_byte_count < 8192 && chunk_byte_count <= 8192 - received_byte_count && chunk_byte_count <= 4096
-        ensures result == chunk_byte_count && result <= 8192 - received_byte_count
-    {
-        copy_chunk_into_request_buffer(request_buffer, received_byte_count, chunk, chunk_byte_count);
-        (chunk_byte_count)
-    }
-}
-
-machine read_http_request_loop(
-    flow: @|net|::ConnectedFlow,
-    request_buffer: @mutable [u8; 8192],
-    received_byte_count: u64,
-    remaining: u64
-) -> u64
-    requires received_byte_count <= 8192
-    reaches |net_auth|::NetworkReceive
-    blocks?
-    ensures result <= 8192
-    terminates by remaining
-{
-    let done_now: bool = is_http_request_complete(request_buffer, received_byte_count);
-    transition !done_now && received_byte_count < 8192 && remaining > 0 {
-        true -> blocks? read_http_request_step(flow, request_buffer, received_byte_count, remaining),
-        false -> (received_byte_count)
-    }
-}
-
-machine read_http_request_step(
-    flow: @|net|::ConnectedFlow,
-    request_buffer: @mutable [u8; 8192],
-    received_byte_count: u64,
-    remaining: u64
-) -> u64
-    requires received_byte_count < 8192 && remaining > 0
-    reaches |net_auth|::NetworkReceive
-    blocks?
-    ensures result <= 8192
-    terminates by remaining
-{
-    let chunk_byte_count: u64 = blocks? receive_flow_once(flow, request_buffer, received_byte_count);
-    transition chunk_byte_count > 0 {
-        true -> blocks? read_http_request_loop(flow, request_buffer, received_byte_count + chunk_byte_count, remaining - 1),
-        false -> (received_byte_count)
-    }
-}
-
-machine read_http_request_bytes(
-    flow: @|net|::ConnectedFlow,
-    request_buffer: @mutable [u8; 8192]
-) -> u64
-    reaches |net_auth|::NetworkReceive
-    blocks?
-    ensures result <= 8192
-{
-    blocks? read_http_request_loop(flow, request_buffer, 0, 64)
-}
-
 machine handle_http_connection(
     this: @mutable HttpIpcServer,
     engine: @mutable |squalr_engine|::SqualrEngine,
@@ -2190,11 +1843,24 @@ machine handle_http_connection(
     crashes? Abort
     crashes? Trap
 {
-    let request_byte_count: u64 = blocks? read_http_request_bytes(flow, @mutable this.req_buf);
-    let header_end_offset: u64 = find_header_end(@this.req_buf[..], request_byte_count);
-    transition header_end_offset > 0 && header_end_offset <= request_byte_count {
-        true -> blocks? route_request(this, engine, flow, request_byte_count, header_end_offset),
-        false -> blocks? bad_request(flow, "{\"success\":false,\"error\":\"Invalid HTTP IPC request.\"}")
+    let message: |request_reader|::Request = blocks? |request_reader|::read(flow, @mutable this.request[..]);
+    transition message {
+        |request_reader|::Request::Inline { header_end, length } ->
+            blocks? route_request(@mutable this.handler, engine, flow, @this.request[..], header_end, length, @mutable this.decoded_ids[..]),
+        |request_reader|::Request::Large { buffer, header_end, length } -> {
+            blocks? route_request(@mutable this.handler, engine, flow, |run|::Run::as_slice(@buffer.bytes), header_end, length, @mutable this.decoded_ids[..]);
+            |edit_buffer|::close(move buffer);
+        },
+        |request_reader|::Request::Closed -> {},
+        |request_reader|::Request::Unavailable -> blocks? unavailable(flow)
+    }
+
+    machine unavailable(
+        flow: @|net|::ConnectedFlow
+    )
+        blocks?
+    {
+        _ = blocks? write_http_json_response(flow, 500, "{\"success\":false,\"error\":\"Failed to allocate HTTP IPC request.\"}");
     }
 
     machine bad_request(
@@ -2208,39 +1874,31 @@ machine handle_http_connection(
     }
 
     machine route_request(
-        this: @mutable HttpIpcServer,
+        this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
         flow: @|net|::ConnectedFlow,
-        request_byte_count: u64,
-        header_end_offset: u64
-    )
-        requires request_byte_count <= 8192 && header_end_offset <= request_byte_count
-        blocks?
-        terminates?
-        crashes? Abort
-        crashes? Trap
-    {
-        let parsed_request: ParsedHttpRequest = parse_http_request(@this.req_buf[..], request_byte_count, header_end_offset);
-        transition parsed_request.ok {
-            true -> blocks? dispatch_route(this, engine, flow, parsed_request),
-            false -> blocks? bad_request(flow, "{\"success\":false,\"error\":\"Invalid HTTP IPC request line.\"}")
-        }
-    }
-
-    machine dispatch_route(
-        this: @mutable HttpIpcServer,
-        engine: @mutable |squalr_engine|::SqualrEngine,
-        flow: @|net|::ConnectedFlow,
-        parsed_request: ParsedHttpRequest
+        bytes: @[u8],
+        header_end: u64,
+        length: u64,
+        decoded_ids: @mutable [u8]
     )
         blocks?
         terminates?
         crashes? Abort
         crashes? Trap
     {
-        transition parsed_request.method_kind == 1 && parsed_request.route_kind == 1 {
-            true -> blocks? serve_health(flow),
-            false -> blocks? check_events(this, engine, flow, parsed_request)
+        transition header_end <= length && length <= bytes.length {
+            true -> {
+                let request: ParsedHttpRequest = parse_http_request(bytes, header_end);
+                transition {
+                    !request.ok -> {},
+                    request.method_kind == 1 && request.route_kind == 1 -> blocks? serve_health(flow),
+                    request.method_kind == 1 && request.route_kind == 3 -> blocks? serve_events(this, flow, request.after_event_id),
+                    request.method_kind == 2 && request.route_kind == 2 -> blocks? parse_and_exec(this, engine, flow, @bytes[header_end..length], decoded_ids),
+                    _ -> blocks? serve_not_found(flow)
+                }
+            },
+            false -> {}
         }
     }
 
@@ -2253,25 +1911,8 @@ machine handle_http_connection(
         _ = blocks? write_http_json_response(flow, 200, "{\"success\":true,\"service\":\"squalr-http-ipc\"}");
     }
 
-    machine check_events(
-        this: @mutable HttpIpcServer,
-        engine: @mutable |squalr_engine|::SqualrEngine,
-        flow: @|net|::ConnectedFlow,
-        req: ParsedHttpRequest
-    )
-        blocks?
-        terminates?
-        crashes? Abort
-        crashes? Trap
-    {
-        transition req.method_kind == 1 && req.route_kind == 3 {
-            true -> blocks? serve_events(this, flow, req.after_event_id),
-            false -> blocks? check_command(this, engine, flow, req)
-        }
-    }
-
     machine serve_events(
-        this: @mutable HttpIpcServer,
+        this: @mutable RequestHandler,
         flow: @|net|::ConnectedFlow,
         after: u64
     )
@@ -2283,23 +1924,6 @@ machine handle_http_connection(
         blocks? send_reply(flow, @this.body_buf[..], move reply)
     }
 
-    machine check_command(
-        this: @mutable HttpIpcServer,
-        engine: @mutable |squalr_engine|::SqualrEngine,
-        flow: @|net|::ConnectedFlow,
-        req: ParsedHttpRequest
-    )
-        blocks?
-        terminates?
-        crashes? Abort
-        crashes? Trap
-    {
-        transition req.method_kind == 2 && req.route_kind == 2 {
-            true -> blocks? serve_command(this, engine, flow, req),
-            false -> blocks? serve_not_found(flow)
-        }
-    }
-
     machine serve_not_found(
         flow: @|net|::ConnectedFlow
     )
@@ -2309,63 +1933,58 @@ machine handle_http_connection(
         _ = blocks? write_http_json_response(flow, 404, "{\"success\":false,\"error\":\"Unknown HTTP IPC endpoint.\"}");
     }
 
-    machine serve_command(
-        this: @mutable HttpIpcServer,
-        engine: @mutable |squalr_engine|::SqualrEngine,
-        flow: @|net|::ConnectedFlow,
-        req: ParsedHttpRequest
-    )
-        blocks?
-        terminates?
-        crashes? Abort
-        crashes? Trap
-    {
-        transition req.body_start <= 8192 && req.body_len <= 8192 - req.body_start {
-            true -> blocks? parse_and_exec(this, engine, flow, req.body_start, req.body_start + req.body_len),
-            false -> blocks? bad_request(flow, "{\"success\":false,\"error\":\"Invalid HTTP IPC request body.\"}")
-        }
-    }
-
     machine parse_and_exec(
-        this: @mutable HttpIpcServer,
+        this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
         flow: @|net|::ConnectedFlow,
-        b_start: u64,
-        b_end: u64
+        input: @[u8],
+        decoded_ids: @mutable [u8]
     )
-        requires b_start <= b_end && b_end <= 8192
         blocks?
         terminates?
         crashes? Abort
         crashes? Trap
     {
         mutable reader: |json|::JsonReader = |json|::json_reader_new();
-        let selected: |config_requests|::Domain = |config_requests|::domain(@mutable reader, @this.req_buf[b_start..b_end]);
+        let selected: |config_requests|::Domain = |config_requests|::domain(@mutable reader, input);
         transition selected {
-            |config_requests|::Domain::Other -> blocks? parse_other(this, engine, flow, b_start, b_end),
-            _ -> blocks? parse_configuration(this, engine, flow, b_start, b_end, reader, selected)
+            |config_requests|::Domain::Other -> blocks? parse_other(this, engine, flow, input),
+            _ -> {
+                // Decoded IDs and separators fit in the input byte count.
+                let needs_ids: bool = selected in |config_requests|::Domain::Plugins || selected in |config_requests|::Domain::TrackableTasks;
+                transition needs_ids && input.length > decoded_ids.length && input.length <= |request_headers|::MAX_REQUEST_BODY_BYTES {
+                    true -> {
+                        transition |vm|::VirtualMemoryHost::try_allocate(|vm|::page_round_up_4k(input.length)) {
+                            |vm|::VirtualMemoryResult::Ok { extent } -> {
+                                mutable ids: |edit_buffer|::EditBuffer = |edit_buffer|::open(move extent);
+                                blocks? parse_configuration(this, engine, flow, input, reader, selected, |run|::Run::as_mut_slice(@mutable ids.bytes));
+                                |edit_buffer|::close(move ids);
+                            },
+                            |vm|::VirtualMemoryResult::Failed { .. } -> blocks? unavailable(flow)
+                        }
+                    },
+                    false -> blocks? parse_configuration(this, engine, flow, input, reader, selected, decoded_ids)
+                }
+            }
         }
     }
 
     machine parse_configuration(
-        this: @mutable HttpIpcServer,
+        this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
         flow: @|net|::ConnectedFlow,
-        b_start: u64,
-        b_end: u64,
+        input: @[u8],
         start: |json|::JsonReader,
-        selected: |config_requests|::Domain
+        selected: |config_requests|::Domain,
+        storage: @mutable [u8]
     )
-        requires b_start <= b_end && b_end <= 8192
         blocks?
         terminates?
         crashes? Abort
         crashes? Trap
     {
         mutable reader: |json|::JsonReader = start;
-        // Decoded strings and their separators fit in the HTTP input size.
-        mutable storage: [u8; 8192];
-        transition |config_requests|::decode(@mutable reader, @this.req_buf[b_start..b_end], selected, @mutable storage[..]) {
+        transition |config_requests|::decode(@mutable reader, input, selected, storage) {
             |config_requests|::Query::Invalid -> {
                 transition selected {
                     |config_requests|::Domain::TrackableTasks -> blocks? bad_request(flow, "{\"success\":false,\"error\":\"Invalid trackable task request.\"}"),
@@ -2375,7 +1994,7 @@ machine handle_http_connection(
             },
             |config_requests|::Query::ProjectSymbols { payload } -> {
                 mutable catalog: |json|::JsonReader = payload;
-                transition |symbol_input|::decode(@mutable catalog, @this.req_buf[b_start..b_end]) {
+                transition |symbol_input|::decode(@mutable catalog, input) {
                     |symbol_input|::Decoded::Ready { storage as symbols } -> {
                         let reply: |command_result|::Body = update_symbols(engine, |run|::Run::as_slice(@symbols), @mutable this.body_buf[..]);
                         |symbol_input|::release(move symbols);
@@ -2425,7 +2044,7 @@ machine handle_http_connection(
     }
 
     machine dispatch_settings(
-        this: @mutable HttpIpcServer,
+        this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
         flow: @|net|::ConnectedFlow,
         command: |settings_command|::SettingsCommand
@@ -2439,7 +2058,7 @@ machine handle_http_connection(
     }
 
     machine dispatch_plugins<'catalog>(
-        this: @mutable HttpIpcServer,
+        this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
         flow: @|net|::ConnectedFlow,
         command: |plugins_command|::PluginsCommand<'catalog>
@@ -2453,19 +2072,16 @@ machine handle_http_connection(
     }
 
     machine parse_other(
-        this: @mutable HttpIpcServer,
+        this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
         flow: @|net|::ConnectedFlow,
-        b_start: u64,
-        b_end: u64
+        input: @[u8]
     )
-        requires b_start <= b_end && b_end <= 8192
         blocks?
         terminates?
         crashes? Abort
         crashes? Trap
     {
-        let input: @[u8] = @this.req_buf[b_start..b_end];
         mutable selected: |json|::JsonReader = |json|::json_reader_new();
         transition |scan_json|::find_element_scan(@mutable selected, input) {
             true -> {
@@ -2503,26 +2119,24 @@ machine handle_http_connection(
                             false -> blocks? bad_request(flow, "{\"success\":false,\"error\":\"Invalid memory write request.\"}")
                         }
                     },
-                    false -> blocks? parse_text_command(this, engine, flow, b_start, b_end)
+                    false -> blocks? parse_text_command(this, engine, flow, input)
                 }
             }
         }
     }
 
     machine parse_text_command(
-        this: @mutable HttpIpcServer,
+        this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
         flow: @|net|::ConnectedFlow,
-        b_start: u64,
-        b_end: u64
+        input: @[u8]
     )
-        requires b_start <= b_end && b_end <= 8192
         blocks?
         terminates?
         crashes? Abort
         crashes? Trap
     {
-        let cmd_len: u64 = extract_command_text(@this.req_buf[b_start..b_end], @mutable this.cmd_buf);
+        let cmd_len: u64 = extract_command_text(input, @mutable this.cmd_buf);
         transition cmd_len > 0 && cmd_len <= 512 {
             true -> blocks? exec_cmd(this, engine, flow, cmd_len),
             false -> blocks? bad_request(flow, "{\"success\":false,\"error\":\"Missing or empty command in HTTP IPC body.\"}")
@@ -2530,7 +2144,7 @@ machine handle_http_connection(
     }
 
     machine exec_cmd(
-        this: @mutable HttpIpcServer,
+        this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
         flow: @|net|::ConnectedFlow,
         cmd_len: u64
@@ -2549,7 +2163,7 @@ machine handle_http_connection(
     }
 
     machine run_parsed<'catalog>(
-        this: @mutable HttpIpcServer,
+        this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
         flow: @|net|::ConnectedFlow,
         command: |command_line_command|::CommandLineCommand<'catalog>
@@ -2566,7 +2180,7 @@ machine handle_http_connection(
     }
 
     machine dispatch_priv<'catalog>(
-        this: @mutable HttpIpcServer,
+        this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
         flow: @|net|::ConnectedFlow,
         priv_cmd: |privileged_command|::PrivilegedCommand<'catalog>
@@ -2669,7 +2283,7 @@ machine http_ipc_serve_one(
     // This standalone server owns its session and executes one connection
     // at a time. Drain after every request so polling never consumes history.
     let state: @mutable |privileged|::EnginePrivilegedState = |squalr_engine|::squalr_engine_borrow_privileged_state_mut(engine);
-    |event_store|::collect(@mutable this.events, @mutable state.pending_engine_events);
+    |event_store|::collect(@mutable this.handler.events, @mutable state.pending_engine_events);
     _ = blocks? |net|::NetworkService::close_flow(flow);
     transition {
         _ -> blocks? http_ipc_accept_loop(this, engine, listener)
