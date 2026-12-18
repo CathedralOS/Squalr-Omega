@@ -1,0 +1,238 @@
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/float/float.omg;
+use {omega}/language/core/float/float_operations.omg;
+use src/conversions/binary64_decimal.omg as decimal;
+use src/utils/json_codec.omg as json;
+
+public data Number [copy] {
+    bits: u64;
+    overflow_at: u64;
+}
+
+// The caller already validated JSON number syntax. Match serde_json's
+// default conversion order. Retain a u64 significand, count excess whole
+// digits in the decimal exponent, and stop at the first fractional digit
+// that would overflow. Round to binary64 before applying the power of ten.
+public machine parse(
+    token: @[u8]
+) -> Number {
+    let negative: bool = token.length > 0 && token[0] == 45;
+    let start: u64 = match negative {
+        true -> 1,
+        false -> 0
+    };
+    let absolute: Number = digits(token, start, 0, 0, false, false);
+    transition negative {
+        true -> Number {
+                bits: absolute.bits | 0x8000000000000000u64,
+                overflow_at: absolute.overflow_at
+            },
+        false -> absolute
+    }
+
+    machine digits(
+        token: @[u8],
+        index: u64,
+        coefficient: u64,
+        exponent: i64,
+        fractional: bool,
+        full: bool
+    ) -> Number
+        terminates by (index, token.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition {
+            index >= token.length -> scaled(coefficient, exponent, index),
+            token[index] == 46 -> digits(token, index + 1, coefficient, exponent, true, false),
+            token[index] == 101 || token[index] == 69 -> {
+                let after: u64 = index + 1;
+                let descending: bool = after < token.length && token[after] == 45;
+                let signed: bool = descending || (after < token.length && token[after] == 43);
+                let first: u64 = match signed {
+                    true -> after +| 1,
+                    false -> after
+                };
+                power(token, first, coefficient, exponent, descending, 0)
+            },
+            token[index] >= 48 && token[index] <= 57 -> {
+                let digit: u64 = (token[index] - 48) as u64;
+                let excess: bool = full || coefficient > 1844674407370955161 || (coefficient == 1844674407370955161 && digit > 5);
+                let next: u64 = match excess {
+                    true -> coefficient,
+                    false -> coefficient *| 10 +| digit
+                };
+                let scale: i64 = match {
+                    excess && !fractional -> exponent +| 1,
+                    !excess && fractional -> exponent -| 1,
+                    _ -> exponent
+                };
+                digits(token, index + 1, next, scale, fractional, excess)
+            },
+            _ -> Number { overflow_at: index +| 1, .. }
+        }
+    }
+
+    machine power(
+        token: @[u8],
+        index: u64,
+        coefficient: u64,
+        exponent: i64,
+        descending: bool,
+        magnitude: i64
+    ) -> Number
+        terminates by (index, token.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition {
+            index >= token.length -> {
+                let scale: i64 = match descending {
+                    true -> exponent -| magnitude,
+                    false -> exponent +| magnitude
+                };
+                scaled(coefficient, scale, index)
+            },
+            token[index] >= 48 && token[index] <= 57 -> {
+                let next: i64 = magnitude *| 10 +| ((token[index] - 48) as i64);
+                transition {
+                    next <= 2147483647 -> power(token, index + 1, coefficient, exponent, descending, next),
+                    coefficient == 0 || descending -> Number { .. },
+                    _ -> Number { overflow_at: index + 1, .. }
+                }
+            },
+            _ -> Number { overflow_at: index +| 1, .. }
+        }
+    }
+
+    machine scaled(
+        coefficient: u64,
+        exponent: i64,
+        end: u64
+    ) -> Number {
+        // Even u64::MAX times 10^-344 rounds to zero. Below -308 the
+        // pinned reader divides in two steps to avoid an infinite divisor.
+        let number: f64 = |float_operations|::F64::from_u64(coefficient);
+        transition {
+            coefficient == 0 || exponent < -343 -> Number { .. },
+            exponent > 308 -> Number { overflow_at: end, .. },
+            exponent >= 0 -> {
+                let size: u64 = exponent as u64;
+                let bits: u64 = |float|::to_bits(number * |decimal|::power_of_ten(size));
+                transition bits >= 0x7FF0000000000000u64 {
+                    true -> Number { overflow_at: end, .. },
+                    false -> Number { bits: bits, .. }
+                }
+            },
+            _ -> {
+                let size: u64 = (0 - exponent) as u64;
+                transition {
+                    size <= 308 -> Number {
+                            bits: |float|::to_bits(number / |decimal|::power_of_ten(size)),
+                            ..
+                        },
+                    _ -> Number {
+                            bits: |float|::to_bits((number / |decimal|::power_of_ten(308)) / |decimal|::power_of_ten(size - 308)),
+                            ..
+                        }
+                }
+            }
+        }
+    }
+}
+
+// Match the JSON representation used in Serde's floating point
+// diagnostics. Whole values in fixed notation retain a fractional digit.
+public machine write(
+    writer: @mutable |json|::JsonWriter,
+    out: @mutable [u8],
+    bits: u64
+) {
+    let magnitude: u64 = bits & 0x7FFFFFFFFFFFFFFFu64;
+    match bits >> 63 != 0 {
+        true -> |json|::json_writer_write_byte(writer, out, 45),
+        false -> {}
+    };
+    transition {
+        magnitude == 0 -> |json|::json_writer_write_raw(writer, out, "0.0"),
+        magnitude >= 0x7FF0000000000000u64 -> {
+            writer.overflowed = true;
+        },
+        _ -> {
+            let number: |decimal|::Decimal = |decimal|::shortest(magnitude);
+            mutable digits: [u8; 20];
+            mutable buffer: |json|::JsonWriter = |json|::json_writer_new(false);
+            |json|::json_writer_write_u64(@mutable buffer, @mutable digits[..], number.coefficient);
+            let length: u64 = buffer.cursor;
+            transition number.coefficient > 0 && length > 0 && length <= 17 {
+                true -> {
+                    let point: i64 = number.exponent +| (length as i64);
+                    format(writer, out, @digits[0..length], point);
+                },
+                false -> {
+                    writer.overflowed = true;
+                }
+            }
+        }
+    }
+
+    machine format(
+        writer: @mutable |json|::JsonWriter,
+        out: @mutable [u8],
+        digits: @[u8],
+        point: i64
+    )
+        requires digits.length > 0
+    {
+        transition {
+            point < -4 || point > 16 -> {
+                |json|::json_writer_write_byte(writer, out, digits[0]);
+                match digits.length > 1 {
+                    true -> {
+                        |json|::json_writer_write_byte(writer, out, 46);
+                        |json|::json_writer_write_raw(writer, out, @digits[1..digits.length]);
+                    },
+                    false -> {}
+                };
+                |json|::json_writer_write_byte(writer, out, 101);
+                match point > 0 {
+                    true -> |json|::json_writer_write_byte(writer, out, 43),
+                    false -> {}
+                };
+                |json|::json_writer_write_i64(writer, out, point -| 1);
+            },
+            point <= 0 -> {
+                |json|::json_writer_write_raw(writer, out, "0.");
+                zeros(writer, out, (0 - point) as u64);
+                |json|::json_writer_write_raw(writer, out, digits);
+            },
+            _ -> {
+                let split: u64 = point as u64;
+                transition split < digits.length {
+                    true -> {
+                        |json|::json_writer_write_raw(writer, out, @digits[0..split]);
+                        |json|::json_writer_write_byte(writer, out, 46);
+                        |json|::json_writer_write_raw(writer, out, @digits[split..digits.length]);
+                    },
+                    false -> {
+                        |json|::json_writer_write_raw(writer, out, digits);
+                        zeros(writer, out, split - digits.length);
+                        |json|::json_writer_write_raw(writer, out, ".0");
+                    }
+                }
+            }
+        }
+    }
+
+    machine zeros(
+        writer: @mutable |json|::JsonWriter,
+        out: @mutable [u8],
+        remaining: u64
+    )
+        terminates by remaining
+    {
+        transition remaining > 0 {
+            true -> {
+                |json|::json_writer_write_byte(writer, out, 48);
+                zeros(writer, out, remaining - 1)
+            },
+            false -> {}
+        }
+    }
+}

@@ -1400,11 +1400,23 @@ Only the schema label is copied. The reader retains offsets into the
 body for user input, so even an unknown tag longer than 4 KiB reaches
 the same measured response writer as a successful command.
 
-The current diagnostic prints the supplied number token for floating-point
-values. Rust parses the number as binary64 and prints its shortest decimal
-representation. Errors within a nested project catalog still use a generic
-message. Syntax errors and requests with several errors can differ in
-which problem the two readers report first.
+For numeric errors the CLI uses the conversion order of the pinned
+`serde_json` 1.0.149. JSON integer tokens stay exact through `u64::MAX`
+on the positive side and `i64::MIN` on the negative side. Negative zero,
+larger integers, fractions and exponents go through binary64. The reader
+rounds the significand before scaling it. This matters for inputs such
+as `9007199254740993.0`, reported by Rust as `9007199254740994.0`.
+
+The shared decimal converter finds the shortest decimal in the interval
+that rounds to the same binary64 value. It computes exact midpoint bounds
+with integer arithmetic. Their storage is bounded by the binary64 format.
+The JSON writer keeps a fractional digit for whole numbers in fixed
+notation and uses scientific notation for decimal exponents below -5
+or above 15. Out-of-range exponents report the byte that overflowed.
+
+Errors within a nested project catalog still use a generic message.
+Syntax errors and requests with several errors can differ in which
+problem the two readers report first.
 
 Plugin and settings replies carry the pinned response tags, nested fields
 and an explicit null `privileged_registry_catalog`. Settings preserve
