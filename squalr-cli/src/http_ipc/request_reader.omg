@@ -1,0 +1,171 @@
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/memory/run.omg;
+use {omega}/language/core/authority/network_authority.omg as net_auth;
+use {system}/network.omg as net;
+use {system}/virtual_memory.omg as vm;
+use src/http_ipc/request_headers.omg as headers;
+use {squalr_engine_api}/src/utils/edit_buffer.omg;
+
+const MAX_HEADER_BYTES: u64 = 8192;
+
+public data Request {
+    case Inline(header_end: u64, length: u64);
+    case Large(buffer: |edit_buffer|::EditBuffer, header_end: u64, length: u64);
+    case Closed;
+    case Unavailable;
+}
+
+// Reuse the server buffer for ordinary requests. Once the headers are
+// complete we know the exact byte count and never parse a partial body.
+public machine read(
+    flow: @|net|::ConnectedFlow,
+    staging: @mutable [u8]
+) -> Request
+    reaches |net_auth|::NetworkReceive + |vm|::OsPageMemory
+    blocks?
+    crashes? Abort
+    crashes? Trap
+{
+    blocks? read_headers(flow, staging, 0)
+
+    machine read_headers(
+        flow: @|net|::ConnectedFlow,
+        staging: @mutable [u8],
+        used: u64
+    ) -> Request
+        requires used <= staging.length
+        blocks?
+        terminates by (used, staging.length) -> |nat|::Nat::BoundedDistance
+        crashes? Abort
+        crashes? Trap
+    {
+        transition used < staging.length {
+            true -> {
+                let count: u64 = blocks? receive(flow, @mutable staging[used..staging.length]);
+                transition count > 0 && count <= staging.length - used {
+                    true -> {
+                        let received: u64 = used + count;
+                        transition |headers|::inspect(@staging[0..received], used) {
+                            |headers|::Frame::Pending -> blocks? read_headers(flow, staging, received),
+                            |headers|::Frame::Sized { header_end, body_length } -> {
+                                transition header_end <= received && header_end <= MAX_HEADER_BYTES && body_length <= |headers|::MAX_REQUEST_BODY_BYTES {
+                                    true -> blocks? read_body(flow, staging, received, header_end, header_end + body_length),
+                                    false -> Request::Closed
+                                }
+                            },
+                            |headers|::Frame::TooLarge -> Request::Closed
+                        }
+                    },
+                    false -> Request::Closed
+                }
+            },
+            false -> Request::Closed
+        }
+    }
+
+    machine read_body(
+        flow: @|net|::ConnectedFlow,
+        staging: @mutable [u8],
+        received: u64,
+        header_end: u64,
+        length: u64
+    ) -> Request
+        requires received <= staging.length && header_end <= received && header_end <= length && length <= MAX_HEADER_BYTES + |headers|::MAX_REQUEST_BODY_BYTES
+        blocks?
+        crashes? Abort
+        crashes? Trap
+    {
+        transition {
+            length <= received -> Request::Inline { header_end: header_end, length: length },
+            length <= staging.length -> {
+                transition blocks? fill(flow, @mutable staging[0..length], received) {
+                    true -> Request::Inline { header_end: header_end, length: length },
+                    false -> Request::Closed
+                }
+            },
+            _ -> {
+                transition |vm|::VirtualMemoryHost::try_allocate(|vm|::page_round_up_4k(length)) {
+                    |vm|::VirtualMemoryResult::Ok { extent } -> {
+                        mutable buffer: |edit_buffer|::EditBuffer = |edit_buffer|::open(move extent);
+                        let ready: bool = blocks? fill_large(flow, @staging[0..received], |run|::Run::as_mut_slice(@mutable buffer.bytes), length);
+                        transition ready {
+                            true -> Request::Large { buffer: move buffer, header_end: header_end, length: length },
+                            false -> {
+                                |edit_buffer|::close(move buffer);
+                                Request::Closed
+                            }
+                        }
+                    },
+                    |vm|::VirtualMemoryResult::Failed { .. } -> Request::Unavailable
+                }
+            }
+        }
+    }
+
+    machine fill_large(
+        flow: @|net|::ConnectedFlow,
+        prefix: @[u8],
+        bytes: @mutable [u8],
+        length: u64
+    ) -> bool
+        blocks?
+    {
+        transition prefix.length < length && length <= bytes.length {
+            true -> {
+                copy(prefix, bytes, 0);
+                blocks? fill(flow, @mutable bytes[0..length], prefix.length)
+            },
+            false -> false
+        }
+    }
+
+    machine copy(
+        prefix: @[u8],
+        bytes: @mutable [u8],
+        index: u64
+    )
+        requires prefix.length <= bytes.length
+        terminates by (index, prefix.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < prefix.length {
+            true -> {
+                bytes[index] = prefix[index];
+                copy(prefix, bytes, index + 1)
+            },
+            false -> {}
+        }
+    }
+
+    machine fill(
+        flow: @|net|::ConnectedFlow,
+        bytes: @mutable [u8],
+        used: u64
+    ) -> bool
+        requires used <= bytes.length
+        blocks?
+        terminates by (used, bytes.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition used < bytes.length {
+            true -> {
+                let count: u64 = blocks? receive(flow, @mutable bytes[used..bytes.length]);
+                transition count > 0 && count <= bytes.length - used {
+                    true -> blocks? fill(flow, bytes, used + count),
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+
+    machine receive(
+        flow: @|net|::ConnectedFlow,
+        bytes: @mutable [u8]
+    ) -> u64
+        blocks?
+    {
+        transition blocks? |net|::NetworkService::receive_flow(flow, bytes, bytes.length) {
+            |net|::TransferOutcome::Ok { count } -> count,
+            |net|::TransferOutcome::Error { .. } -> 0
+        }
+    }
+}

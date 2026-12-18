@@ -16,6 +16,8 @@ and upstream.json.
   on stdin, HTTP resolution and bind failures. Lift remaining command-specific
   token limits, symbolic struct bounds and field error length limits.
   Verify command-specific request construction against the pinned definitions.
+  Support headers beyond 8 KiB, concurrent HTTP clients and the pinned
+  server's 30-second read timeout.
   Match Rust error details for tagged task, registry, plugin and settings requests.
   Serialize the remaining HTTP results beyond the fixed response buffers
   and carry the opened process icon in plugin replies.

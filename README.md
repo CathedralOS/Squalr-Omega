@@ -141,7 +141,8 @@ layouts and duplicate lists. It also verifies that registry replies and
 a 9,739-byte plugin reply outlive their source pages and that a failed
 snapshot stops serialization. Event checks cover duplicate and invalid
 `after` values, replay, registry generations and eviction after 4,096
-retained events.
+retained events. Header tests split the blank line across reads and check
+the 1 MiB request body limit, header name matching and repeated lengths.
 
 ```bash
 omega build --profile http_results --compare-tests --build-dir build/http-results squalr-cli/build.omg

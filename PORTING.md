@@ -1307,7 +1307,8 @@ bytes to 13,811,136 bytes at `e8ae7f2`. The typed HTTP decoder brought
 the reported size to 13,811,120 bytes. With plugin IDs borrowed through
 dispatch, Omega `bb594c3592ca` reported 13,811,648 bytes. With the registry
 executor returning the updated catalog directly to HTTP, it reported
-13,811,632 bytes. With HTTP event polling it reports 13,811,936 bytes.
+13,811,632 bytes. With HTTP event polling it reported 13,811,936 bytes.
+The HTTP reader with page-backed IDs brings that to 13,811,968 bytes.
 The loader supplies 8 MiB, including 64 KiB reserved for loader and host
 calls.
 
@@ -1352,10 +1353,23 @@ the first occurrence of each known ID and appends missing plugins in
 registration order. A request that keeps the current state returns `false`
 for `did_update` and skips the registry refresh.
 
-Plugin requests have no separate ID size or count limit. The HTTP server
-still accepts up to 8,192 bytes for the entire request and up to 512 bytes
-for the text command extension. Stored project lists, plugin metadata and
-inventory responses retain their own bounds.
+Plugin requests have no separate ID size or count limit. Stored project
+lists, plugin metadata and inventory responses retain their own bounds.
+The text command extension accepts up to 512 bytes.
+
+The HTTP server accepts request bodies up to 1,048,576 bytes, the pinned
+Rust limit. The request line and headers must still fit in 8 KiB. The
+reader uses the last case-insensitive `Content-Length`, treating a missing
+or invalid length as zero. It waits for exactly that many body bytes and
+closes the connection without dispatch on an oversized or interrupted
+request. Rust also sets a 30-second read timeout. The Omega server still
+uses blocking reads and handles one connection at a time.
+
+Small requests stay in the server buffer. Larger requests get pages for
+the headers and declared body. When a plugin or task body exceeds
+8 KiB, the decoder also borrows page-backed space for IDs until dispatch
+finishes. The server releases both allocations before accepting another
+connection.
 
 The server rejects malformed updates before dispatch. HTTP 400 still has
 a generic message. Rust includes the deserialization error and location.
@@ -1393,7 +1407,7 @@ The session installs project layouts as in the pinned engine. The HTTP
 handler keeps the full command result through serialization so the reply
 includes the success flag and the updated `privileged_registry_catalog`.
 It releases both the input and snapshot before writing to the socket.
-The 8 KiB HTTP request buffer and project catalog limits still apply.
+The 1 MiB HTTP body limit and project catalog limits still apply.
 
 The JSON writer measures escaped bytes before encoding. Replies of up to
 4 KiB use the CLI's existing body buffer. Larger registry, plugin and
