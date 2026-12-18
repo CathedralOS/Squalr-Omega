@@ -1322,7 +1322,12 @@ before reusing its slot. Each shift now takes only the table and the slot
 index. As in Rust, the queued session update and the immediate reply
 both include the closed session's descriptor and records. The existing
 limits of 16 sessions and 16 records per session still apply.
-The largest reported macOS ARM64 call path is now 12,942,928 bytes.
+The largest reported macOS ARM64 call path fell to 12,942,928 bytes.
+
+Pause and resume now share the same snapshot logic. They copy the
+populated rows once for each owner. The queue accepts the finished
+event directly and the response takes the service result's rows.
+The macOS ARM64 CLI now reports a peak of 12,253,184 bytes.
 The loader supplies 8 MiB, including 64 KiB reserved for loader and host
 calls.
 
