@@ -16,10 +16,10 @@ and upstream.json.
   on stdin, HTTP resolution and bind failures. Lift remaining command-specific
   token limits, symbolic struct bounds and field error length limits.
   Verify command-specific request construction against the pinned definitions.
-  Match Rust error details for tagged plugin and settings requests.
-  Serialize the remaining HTTP results beyond the fixed response buffers,
-  including registry metadata and the optional catalog. Carry the opened
-  process icon in plugin replies.
+  Match Rust error details for tagged registry, plugin and settings requests.
+  Support HTTP `Registry::SetProjectSymbols` with the updated catalog.
+  Serialize the remaining HTTP results beyond the fixed response buffers
+  and carry the opened process icon in plugin replies.
   Lift the 64-task registration and 256-byte task identifier limits.
 - **PROJECT-STORAGE.** Move the remaining large project and command
   temporaries off the native stack. Lift the path, request path count,

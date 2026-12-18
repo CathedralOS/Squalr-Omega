@@ -129,12 +129,13 @@ and export. They run without opening a dialog on Windows and POSIX hosts.
 omega build --profile launch_options --compare-tests squalr-cli/build.omg
 ```
 
-The HTTP result tests cover plugin and settings lists and updates. They
+The HTTP result tests cover registry metadata, plugins and settings. They
 check named and positional fields, omitted options, false and zero values,
 rejected duplicate fields and overflow, escaped metadata and plugin ordering.
 The order tests include a registered plugin after 65 unknown IDs.
-Run the native entry as well to check that a 9,739-byte reply survives
-release of the original response.
+Run the native entry to check that the registry response and its attached
+catalog survive release of the source pages, that capture failure stops
+serialization and that a 9,739-byte plugin reply outlives its source.
 
 ```bash
 omega build --profile http_results --compare-tests --build-dir build/http-results squalr-cli/build.omg
