@@ -1444,8 +1444,10 @@ compound frames plus the root. The writer reserves one operation per
 node and one per edge so a deep tree can use the same storage as a
 balanced tree.
 
-Some payload errors in resolver paths and chains still get a generic
-message. Storage limits can also produce this fallback. Syntax errors
+Resolver fields, paths and chains also accept named or positional
+records. Each layer reports its own field names and JSON positions.
+Direct pointer size tags accept a name or a one-key object with a null
+value. Storage limits can still produce a generic error. Syntax errors
 and requests with several problems can differ in which error the two
 readers report first.
 
@@ -1563,12 +1565,17 @@ Rust's hash map iteration.
 Resolver JSON represents all nine node variants. Literal values use the
 full signed 128-bit range. Decimal conversion operates on the two 64-bit
 words already used by the evaluator. Relative and global symbol fields
-wrap the same chain as the two pointer variants. A missing link list
-defaults to `[0]`, while an explicit `[]` stays empty. Numeric links
-must fit a signed 64-bit offset. String links keep their stored spelling.
+wrap the same chain as the two pointer variants. A global field's module
+name is independent of the module inside its chain. A missing link list
+defaults to `[0]`, while an explicit `[]` stays empty. Numeric links must
+fit a signed 64-bit offset. Rust treats negative zero and numbers with a
+fraction or exponent as floating point and rejects them as links. String
+links keep their stored spelling.
+
 The current arena holds eight paths per definition, 64 links per chain
 and 256 bytes per module or symbol name. The decoder rejects larger
-values. Invalid JSON still gets a generic diagnostic in the port.
+values. The CLI upsert command still reports a generic parse failure for
+invalid definition JSON.
 
 Layout upserts sort identifiers stably using ASCII case folding. Renames
 and deletions retarget exact type references in claims, module fields and

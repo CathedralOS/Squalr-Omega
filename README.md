@@ -13,6 +13,8 @@ The Linux x86-64 `squalr-tests` entry exercises parallel strip scans, settings,
 virtual-memory storage, project metadata, directory loads and symbol catalog
 round trips, the command driver, snapshot paging and geometry. The catalog
 test decodes and re-encodes a 127-node expression with 42 nested conditions.
+It compares positional resolver paths with Rust's saved records, including
+different outer and inner module names and omitted or empty link lists.
 The final success line is `Squalr geometry: PASS`. The Linux x86-64 CLI runs
 one-shot commands, including `project create`, `project open` and `plugins list`.
 In an interactive CLI session, open a project and enter
@@ -145,7 +147,8 @@ It compares complete error bodies for nested project modules, layout
 fields, resolver nodes, claim locators and metadata. Valid requests include
 positional fields, tagged layout kinds and extra resolver properties.
 The tests check operand and branch order when a conditional contains
-subtraction and its JSON fields arrive out of order.
+subtraction and its JSON fields arrive out of order. They also cover
+nested path errors, invalid links and tagged pointer sizes.
 The native entry also decodes layouts and compares the serialized bytes
 with Rust, including resolver IDs with surrounding spaces, independent
 storage and display counts, and tagged container and format values.
