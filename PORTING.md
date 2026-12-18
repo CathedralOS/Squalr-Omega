@@ -1315,7 +1315,14 @@ from one temporary page allocation. The previous session stays available
 until commit and survives allocation failure. Start and validation pass
 only the populated part of the address buffer, matching the length of
 Rust's vector. Otherwise the unused slots count as zero addresses.
-The largest reported macOS ARM64 call path is now 13,667,664 bytes.
+This brought the largest macOS ARM64 call path to 13,667,664 bytes.
+
+The trace session table copies the removed row into an owned response
+before reusing its slot. Each shift now takes only the table and the slot
+index. As in Rust, the queued session update and the immediate reply
+both include the closed session's descriptor and records. The existing
+limits of 16 sessions and 16 records per session still apply.
+The largest reported macOS ARM64 call path is now 12,942,928 bytes.
 The loader supplies 8 MiB, including 64 KiB reserved for loader and host
 calls.
 
