@@ -693,6 +693,20 @@ that snapshot. The closed case has neither. Failed allocation has its
 own diagnostic. A native Linux x86-64 measurement put the inline size of
 `ProjectSymbolsListResponse` at 32 bytes, down from 29,989,000.
 
+Process icon responses reserve an Omega vector in owned pages for the
+requested IDs. Each distinct ID gets an entry, even when the provider
+finds no process. Rust collects IDs in a hash set. Omega keeps the first
+occurrence of each ID in request order. An empty request needs no pages.
+An invalid count or allocation failure has a distinct result. The request
+still holds at most 64 IDs and each icon holds at most 16,384 RGBA bytes.
+The current process providers supply no icons. The Linux `process_icons`
+profile checks this through the standalone dispatcher and verifies pixel
+storage separately with a one-pixel image.
+
+Both the process and registry domains can now own pages. Typed readers
+return those pages to the next reader on a mismatch. Releasing an unread
+mailbox or a discarded command response frees its allocation.
+
 The privileged registry builds each snapshot directly in owned pages.
 It sorts the live descriptors there and filters disabled plugins in place.
 As in the pinned standalone binding, a registry command also attaches a
@@ -1255,7 +1269,9 @@ Moving the directory listing to pages left this maximum unchanged.
 With Omega `bb594c3592ca` targeting `macos_x86_64`, moving the privileged
 registry snapshots to pages reduced the largest reported CLI call path
 from 654,831,904 bytes at `5227a3d` to 119,703,056 bytes at `b34d163`.
-Routing session logs directly reduced this to 105,537,456 bytes.
+Routing session logs directly reduced this to 105,537,456 bytes at
+`4df5ffb`. Moving process icon entries to pages reduced it to 23,451,856
+bytes.
 The loader supplies 8 MiB, including 64 KiB reserved for loader and host
 calls.
 
