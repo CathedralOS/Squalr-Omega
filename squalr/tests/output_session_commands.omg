@@ -1,3 +1,7 @@
+use {squalr_engine_api}/src/engine/privileged_response_mailbox.omg as mailbox;
+use {omega}/language/core/memory/run.omg;
+use {squalr_engine_api}/src/commands/privileged_command_response.omg as envelope;
+use {squalr_engine_api}/src/commands/registry/get_metadata/registry_get_metadata_response.omg as metadata_response;
 use {omega}/language/core/concurrency/wait_wake.omg;
 use {omega}/language/core/math/nat.omg;
 use {system}/virtual_memory.omg as vm;
@@ -12,7 +16,6 @@ use {squalr_engine_api}/src/registries/symbols/privileged_registry_catalog.omg a
 use {squalr_engine_api}/src/registries/symbols/struct_layout_descriptor.omg;
 use {squalr_engine_api}/src/structures/tasks/trackable_task.omg;
 use {squalr_engine_session}/src/engine_privileged_state.omg as privileged;
-use {squalr_engine_session}/src/engine_unprivileged_state.omg as session;
 use {squalr_engine_session}/src/logging/log_dispatcher.omg as dispatcher;
 use {squalr_engine_session}/src/tasks/trackable_task_manager.omg as tasks;
 use src/views/output/output_command_dispatcher.omg as prompt;
@@ -28,15 +31,11 @@ public machine check(
     // entire prefix. A miss must leave both registrations intact.
     mutable line: [u8; 277];
     fill(@mutable line[..], "tt cancel --task-id=", 0);
-    register(|engine|::squalr_engine_borrow_privileged_state_mut(engine), @line[20..276]) && submit(engine, "tasks list", 2) && submit(
-        engine,
-        "tt cancel -t missing",
-        2
-    ) && submit(engine, @line[..], 2) && submit(engine, @line[0..276], 1) && submit(engine, "trackable-tasks cancel --task-id 'job β'", 0) && submit(
-        engine,
-        "reg get-metadata",
-        0
-    ) && plugin_changes(engine)
+    size_of::<|envelope|::PrivilegedCommandResponse>() < size_of::<|catalog|::PrivilegedRegistryCatalog>() && register(
+        |engine|::squalr_engine_borrow_privileged_state_mut(engine),
+        @line[20..276]
+    ) && submit(engine, "tasks list", 2) && submit(engine, "tt cancel -t missing", 2) && submit(engine, @line[..], 2) && submit(engine, @line[0..276], 1)
+        && submit(engine, "trackable-tasks cancel --task-id 'job β'", 0) && submit(engine, "reg get-metadata", 0) && plugin_changes(engine)
 
     machine fill(
         line: @mutable [u8],
@@ -101,15 +100,21 @@ machine plugin_changes(
     _ = |prompt|::dispatch(engine, "plugins set-enabled --plugin-id builtin.instruction-set.x86-family --enabled");
     _ = |prompt|::dispatch(engine, "plugins set-enabled --plugin-id builtin.data-type.24bit-integers --enabled");
     let enabled_generation: u64 = generation(engine);
-    let enabled: bool = metadata(engine, enabled_generation, true);
+    // Hold the old response across plugin changes and a second capture.
+    let enabled_snapshot: |wire|::SessionDispatch = metadata(engine);
     _ = |prompt|::dispatch(engine, "plugins set-enabled --plugin-id builtin.data-type.24bit-integers");
     _ = |prompt|::dispatch(engine, "plugins set-enabled --plugin-id builtin.instruction-set.x86-family");
     let disabled_generation: u64 = generation(engine);
-    let disabled: bool = metadata(engine, disabled_generation, false);
+    let disabled: bool = published(metadata(engine), disabled_generation, false);
+    let enabled: bool = published(move enabled_snapshot, enabled_generation, true);
     _ = |prompt|::dispatch(engine, "plugins set-enabled --plugin-id builtin.data-type.24bit-integers --enabled");
     _ = |prompt|::dispatch(engine, "plugins set-enabled --plugin-id builtin.instruction-set.x86-family --enabled");
     let restored_generation: u64 = generation(engine);
-    enabled && disabled && disabled_generation > enabled_generation && restored_generation > disabled_generation && metadata(engine, restored_generation, true)
+    enabled && disabled && disabled_generation > enabled_generation && restored_generation > disabled_generation && published(
+        metadata(engine),
+        restored_generation,
+        true
+    )
 }
 
 machine generation(
@@ -120,11 +125,9 @@ machine generation(
 
 // Inspect what listeners receive. The prompt only writes an echo.
 machine metadata(
-    engine: @mutable |engine|::SqualrEngine,
-    expected_generation: u64,
-    enabled: bool
-) -> bool
-    reaches |wait_wake|::WaitWake
+    engine: @mutable |engine|::SqualrEngine
+) -> |wire|::SessionDispatch
+    reaches |vm|::OsPageMemory + |wait_wake|::WaitWake
     crashes? Abort
     crashes? Trap
 {
@@ -132,11 +135,11 @@ machine metadata(
         |parser|::CommandLineParse::Parsed { command } -> {
             transition command {
                 |command_line_command|::CommandLineCommand::Privileged { command as request } ->
-                    published(|wire|::send_in_session(engine, |command_invocation|::CommandInvocationSource::Prompt, request), expected_generation, enabled),
-                _ -> false
+                    |wire|::send_in_session(engine, |command_invocation|::CommandInvocationSource::Prompt, request),
+                _ -> |wire|::SessionDispatch::Unavailable
             }
         },
-        _ -> false
+        _ -> |wire|::SessionDispatch::Unavailable
     }
 }
 
@@ -144,25 +147,91 @@ machine published(
     dispatch: |wire|::SessionDispatch,
     expected_generation: u64,
     enabled: bool
-) -> bool {
+) -> bool
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
+{
     transition dispatch {
-        |wire|::SessionDispatch::Published { result } -> {
-            transition result {
-                |session|::CommandPublicationResult::Delivered { response } -> {
-                    transition response {
-                        |command_invocation|::EngineCommandResponse::Privileged { response as delivered } -> {
-                            transition |typed|::registry_get_metadata_response_from_engine_response(delivered) {
-                                |typed|::RegistryGetMetadataResponseOutcome::Matched { response as metadata } ->
-                                    inspect(@metadata.privileged_registry_catalog, expected_generation, enabled),
-                                _ -> false
-                            }
-                        }
-                    }
-                },
-                _ -> false
-            }
-        },
+        |wire|::SessionDispatch::Published { result } -> check_delivery(|wire|::into_mailbox(move result), expected_generation, enabled),
         _ -> false
+    }
+
+    machine check_delivery(
+        delivery: |mailbox|::PrivilegedResponseMailbox,
+        expected_generation: u64,
+        enabled: bool
+    ) -> bool
+        crashes? Abort
+        crashes? Trap
+    {
+        transition delivery {
+            |mailbox|::PrivilegedResponseMailbox::Delivered { response } -> check_type(move response, expected_generation, enabled),
+            |mailbox|::PrivilegedResponseMailbox::Empty -> false
+        }
+    }
+
+    // Trying a different typed consumer must leave the owned snapshot
+    // intact for the metadata handler.
+    machine check_type(
+        response: |envelope|::PrivilegedCommandResponse,
+        expected_generation: u64,
+        enabled: bool
+    ) -> bool
+        crashes? Abort
+        crashes? Trap
+    {
+        let response_kind: |typed|::RegistrySetProjectSymbolsResponseOutcome = |typed|::registry_set_project_symbols_response_from_engine_response(move response);
+        transition response_kind {
+            |typed|::RegistrySetProjectSymbolsResponseOutcome::Matched { .. } -> false,
+            |typed|::RegistrySetProjectSymbolsResponseOutcome::Unexpected { response as original } ->
+                inspect_response(move original, expected_generation, enabled)
+        }
+    }
+}
+
+machine inspect_response(
+    delivered: |envelope|::PrivilegedCommandResponse,
+    expected_generation: u64,
+    enabled: bool
+) -> bool
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
+{
+    let response_kind: |typed|::RegistryGetMetadataResponseOutcome = |typed|::registry_get_metadata_response_from_engine_response(move delivered);
+    transition response_kind {
+        |typed|::RegistryGetMetadataResponseOutcome::Matched { response as metadata } -> {
+            let valid: bool = captured(@metadata.privileged_registry_catalog, expected_generation, enabled);
+            |metadata_response|::release(move metadata);
+            valid
+        },
+        |typed|::RegistryGetMetadataResponseOutcome::Unexpected { response as other } -> {
+            |envelope|::release(move other);
+            false
+        }
+    }
+}
+
+machine captured(
+    snapshot: @|catalog|::Snapshot,
+    expected_generation: u64,
+    enabled: bool
+) -> bool {
+    transition snapshot {
+        |catalog|::Snapshot::Captured { storage } -> inspect_tables(|run|::Run::as_slice(@storage), expected_generation, enabled),
+        |catalog|::Snapshot::Failed -> false
+    }
+
+    machine inspect_tables(
+        tables: @[|catalog|::PrivilegedRegistryCatalog],
+        expected_generation: u64,
+        enabled: bool
+    ) -> bool {
+        transition tables.length == 1 {
+            true -> inspect(@tables[0], expected_generation, enabled),
+            false -> false
+        }
     }
 }
 

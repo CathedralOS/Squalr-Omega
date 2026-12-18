@@ -4,7 +4,6 @@ use {omega}/language/core/authority/filesystem_authority.omg;
 use {omega}/language/core/concurrency/wait_wake.omg;
 use {squalr_engine_api}/src/commands/command_invocation.omg;
 use {squalr_engine_api}/src/commands/privileged_command.omg;
-use {squalr_engine_api}/src/commands/privileged_command_response.omg;
 use {squalr_engine_api}/src/engine/privileged_response_mailbox.omg;
 use {squalr_engine_session}/src/engine_unprivileged_state.omg;
 use src/squalr_engine.omg;
@@ -20,17 +19,15 @@ use src/engine_bindings/standalone/standalone_engine_api_unprivileged_bindings.o
 // caller-owned `PrivilegedResponseMailbox` — the synchronous bindings
 // record delivers the response inside the dispatch call, so the
 // publisher still wraps the delivery exactly as upstream's callback does.
-// Returns upstream's dispatch-accepted bool: false when middleware
-// rejects, when a synthetic response is type-mismatched, or when the
-// bindings hop itself refuses.
+// The caller takes the published response or an empty mailbox on
+// rejection, unavailable dispatch or middleware suppression.
 public data CommandInvocationWireModule {}
 
 public machine command_invocation_wire_module_send_invocation<'catalog>(
     engine: @mutable |squalr_engine|::SqualrEngine,
     source: |command_invocation|::CommandInvocationSource,
-    privileged_command: |privileged_command|::PrivilegedCommand<'catalog>,
-    out_response: @mutable |privileged_response_mailbox|::PrivilegedResponseMailbox
-) -> bool
+    privileged_command: |privileged_command|::PrivilegedCommand<'catalog>
+) -> |privileged_response_mailbox|::PrivilegedResponseMailbox
     reaches |wait_wake|::WaitWake
     reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation + |vm|::OsPageMemory
     terminates?
@@ -39,153 +36,96 @@ public machine command_invocation_wire_module_send_invocation<'catalog>(
 {
     let plan: |engine_unprivileged_state|::CommandDispatchPlan<'catalog> = prepare(engine, source, privileged_command);
     transition plan {
-        |engine_unprivileged_state|::CommandDispatchPlan::Dispatch { invocation } -> extract(engine, invocation, out_response),
-        |engine_unprivileged_state|::CommandDispatchPlan::Respond { invocation, response } -> respond(engine, invocation, response, out_response),
-        |engine_unprivileged_state|::CommandDispatchPlan::Reject { invocation, reason, reason_len } -> reject(engine, @invocation, reason, reason_len),
-        _ -> (false)
-    }
-
-    // Upstream `Respond` — publish the synthetic response through the
-    // response-middleware walk; a delivered Privileged response reaches the
-    // caller's callback (the mailbox). A non-Privileged synthetic response
-    // is the upstream "mismatched synthetic response" error arm.
-    machine respond(
-        engine: @mutable |squalr_engine|::SqualrEngine,
-        invocation: |command_invocation|::CommandInvocation<'catalog>,
-        response: |command_invocation|::EngineCommandResponse,
-        out_response: @mutable |privileged_response_mailbox|::PrivilegedResponseMailbox
-    ) -> bool
-        crashes? Abort
-        crashes? Trap
-    {
-        transition response {
-            |command_invocation|::EngineCommandResponse::Privileged { response as priv_response } ->
-                publish(engine, @invocation, |command_invocation|::EngineCommandResponse::Privileged { response: priv_response }, out_response),
-            _ -> mismatched(engine, @invocation)
+        |engine_unprivileged_state|::CommandDispatchPlan::Dispatch { invocation } -> invoke(engine, invocation),
+        |engine_unprivileged_state|::CommandDispatchPlan::Respond { invocation, response } -> publish(engine, @invocation, move response),
+        |engine_unprivileged_state|::CommandDispatchPlan::Reject { invocation, reason, reason_len } -> {
+            |engine_unprivileged_state|::engine_unprivileged_state_log_rejected_invocation(
+                @mutable engine.engine_unprivileged_state,
+                @invocation,
+                reason,
+                reason_len
+            );
+            |privileged_response_mailbox|::PrivilegedResponseMailbox::Empty
         }
     }
 
-    // Upstream `Reject` — warn through the session's log surface before
-    // dispatch; the command never reaches the bindings.
-    machine reject(
+    machine invoke(
         engine: @mutable |squalr_engine|::SqualrEngine,
-        invocation: @|command_invocation|::CommandInvocation<'catalog>,
-        reason: [u8; 256],
-        reason_len: u64
-    ) -> bool
-        crashes? Abort
-        crashes? Trap
-    {
-        |engine_unprivileged_state|::engine_unprivileged_state_log_rejected_invocation(
-            @mutable engine.engine_unprivileged_state,
-            invocation,
-            reason,
-            reason_len
-        );
-        (false)
-    }
-
-    machine mismatched(
-        engine: @mutable |squalr_engine|::SqualrEngine,
-        invocation: @|command_invocation|::CommandInvocation<'catalog>
-    ) -> bool
-        crashes? Abort
-        crashes? Trap
-    {
-        |engine_unprivileged_state|::engine_unprivileged_state_log_mismatched_invocation_response(@mutable engine.engine_unprivileged_state, invocation);
-        (false)
-    }
-
-    // Upstream's `let EngineCommand::Privileged(command) =
-    // dispatch_invocation.get_command()` — a middleware that rewrote the
-    // command into a non-privileged one fails here (impossible today:
-    // EngineCommand has only the Privileged case).
-    machine extract(
-        engine: @mutable |squalr_engine|::SqualrEngine,
-        invocation: |command_invocation|::CommandInvocation<'catalog>,
-        out_response: @mutable |privileged_response_mailbox|::PrivilegedResponseMailbox
-    ) -> bool
+        invocation: |command_invocation|::CommandInvocation<'catalog>
+    ) -> |privileged_response_mailbox|::PrivilegedResponseMailbox
         terminates?
         crashes? Abort
         crashes? Trap
     {
         transition @invocation.command {
-            |command_invocation|::EngineCommand::Privileged { command as priv_command } -> dispatch(engine, @invocation, priv_command, out_response)
+            |command_invocation|::EngineCommand::Privileged { command as request } -> dispatch(engine, @invocation, request)
         }
     }
 
-    // Upstream `engine_bindings.dispatch_privileged_command(command,
-    // publisher-callback)` — the standalone bindings record executes
-    // synchronously into the mailbox, then the response publisher runs
-    // (upstream wraps the callback in `command_response_publisher`).
     machine dispatch(
         engine: @mutable |squalr_engine|::SqualrEngine,
         invocation: @|command_invocation|::CommandInvocation<'catalog>,
-        command: @|privileged_command|::PrivilegedCommand<'catalog>,
-        out_response: @mutable |privileged_response_mailbox|::PrivilegedResponseMailbox
-    ) -> bool
+        command: @|privileged_command|::PrivilegedCommand<'catalog>
+    ) -> |privileged_response_mailbox|::PrivilegedResponseMailbox
         terminates?
         crashes? Abort
         crashes? Trap
     {
-        mutable mailbox: |privileged_response_mailbox|::PrivilegedResponseMailbox = |privileged_response_mailbox|::privileged_response_mailbox_default();
-        _ = |standalone_engine_api_unprivileged_bindings|::standalone_engine_api_unprivileged_bindings_dispatch_privileged_command(
+        let mailbox: |privileged_response_mailbox|::PrivilegedResponseMailbox = |standalone_engine_api_unprivileged_bindings|::standalone_engine_api_unprivileged_bindings_dispatch_privileged_command(
             @mutable engine.engine_bindings,
-            command,
-            @mutable mailbox
+            command
         );
-        transition mailbox {
+        publish_mailbox(engine, invocation, move mailbox)
+    }
+
+    machine publish_mailbox(
+        engine: @mutable |squalr_engine|::SqualrEngine,
+        invocation: @|command_invocation|::CommandInvocation<'catalog>,
+        delivery: |privileged_response_mailbox|::PrivilegedResponseMailbox
+    ) -> |privileged_response_mailbox|::PrivilegedResponseMailbox
+        crashes? Abort
+        crashes? Trap
+    {
+        transition delivery {
             |privileged_response_mailbox|::PrivilegedResponseMailbox::Delivered { response } ->
-                publish(engine, invocation, |command_invocation|::EngineCommandResponse::Privileged { response: response }, out_response),
-            |privileged_response_mailbox|::PrivilegedResponseMailbox::Empty -> (false),
-            _ -> (false)
+                publish(engine, invocation, |command_invocation|::EngineCommandResponse::Privileged { response: move response }),
+            |privileged_response_mailbox|::PrivilegedResponseMailbox::Empty -> |privileged_response_mailbox|::PrivilegedResponseMailbox::Empty
         }
     }
 
-    // Upstream `command_response_publisher(invocation, response)` followed
-    // by `callback(response)` — publish may suppress (middleware) or
-    // replace; only a delivered Privileged response reaches the caller.
     machine publish(
         engine: @mutable |squalr_engine|::SqualrEngine,
         invocation: @|command_invocation|::CommandInvocation<'catalog>,
-        response: |command_invocation|::EngineCommandResponse,
-        out_response: @mutable |privileged_response_mailbox|::PrivilegedResponseMailbox
-    ) -> bool
+        response: |command_invocation|::EngineCommandResponse
+    ) -> |privileged_response_mailbox|::PrivilegedResponseMailbox
         crashes? Abort
         crashes? Trap
     {
-        let publication: |engine_unprivileged_state|::CommandPublicationResult = |engine_unprivileged_state|::engine_unprivileged_state_publish_command_response(
+        let result: |engine_unprivileged_state|::CommandPublicationResult = |engine_unprivileged_state|::engine_unprivileged_state_publish_command_response(
             @mutable engine.engine_unprivileged_state,
             invocation,
-            response
+            move response
         );
-        transition publication {
-            |engine_unprivileged_state|::CommandPublicationResult::Delivered { response as delivered_response } -> deliver(delivered_response, out_response),
-            |engine_unprivileged_state|::CommandPublicationResult::Suppressed { reason, reason_len } -> (false),
-            _ -> (false)
-        }
+        into_mailbox(move result)
     }
+}
+
+// The caller receives only a response that passed through the listeners.
+public machine into_mailbox(
+    result: |engine_unprivileged_state|::CommandPublicationResult
+) -> |privileged_response_mailbox|::PrivilegedResponseMailbox {
+    transition result {
+        |engine_unprivileged_state|::CommandPublicationResult::Delivered { response } -> deliver(move response),
+        |engine_unprivileged_state|::CommandPublicationResult::Suppressed { .. } -> |privileged_response_mailbox|::PrivilegedResponseMailbox::Empty
+    }
+
     machine deliver(
-        response: |command_invocation|::EngineCommandResponse,
-        out_response: @mutable |privileged_response_mailbox|::PrivilegedResponseMailbox
-    ) -> bool
-        crashes? Abort
-        crashes? Trap
-    {
+        response: |command_invocation|::EngineCommandResponse
+    ) -> |privileged_response_mailbox|::PrivilegedResponseMailbox {
         transition response {
-            |command_invocation|::EngineCommandResponse::Privileged { response as priv_response } -> store(priv_response, out_response),
-            _ -> (false)
+            |command_invocation|::EngineCommandResponse::Privileged { response as accepted } ->
+                |privileged_response_mailbox|::PrivilegedResponseMailbox::Delivered { response: move accepted }
         }
-    }
-    machine store(
-        response: |privileged_command_response|::PrivilegedCommandResponse,
-        out_response: @mutable |privileged_response_mailbox|::PrivilegedResponseMailbox
-    ) -> bool
-        crashes? Abort
-        crashes? Trap
-    {
-        |privileged_response_mailbox|::privileged_response_mailbox_deliver(out_response, response);
-        (true)
     }
 }
 
@@ -215,17 +155,14 @@ public machine send_in_session<'catalog>(
     source: |command_invocation|::CommandInvocationSource,
     command: |privileged_command|::PrivilegedCommand<'catalog>
 ) -> SessionDispatch
-    reaches |wait_wake|::WaitWake
+    reaches |vm|::OsPageMemory + |wait_wake|::WaitWake
     crashes? Abort
     crashes? Trap
 {
-    transition prepare(engine, source, command) {
-        |engine_unprivileged_state|::CommandDispatchPlan::Dispatch { invocation } -> {
-            transition @invocation.command {
-                |command_invocation|::EngineCommand::Privileged { command as request } -> execute(engine, @invocation, request)
-            }
-        },
-        |engine_unprivileged_state|::CommandDispatchPlan::Respond { invocation, response } -> publish(engine, @invocation, response),
+    let plan: |engine_unprivileged_state|::CommandDispatchPlan<'catalog> = prepare(engine, source, command);
+    transition plan {
+        |engine_unprivileged_state|::CommandDispatchPlan::Dispatch { invocation } -> invoke(engine, invocation),
+        |engine_unprivileged_state|::CommandDispatchPlan::Respond { invocation, response } -> publish(engine, @invocation, move response),
         |engine_unprivileged_state|::CommandDispatchPlan::Reject { invocation, reason, reason_len } -> {
             |engine_unprivileged_state|::engine_unprivileged_state_log_rejected_invocation(
                 @mutable engine.engine_unprivileged_state,
@@ -237,6 +174,18 @@ public machine send_in_session<'catalog>(
         }
     }
 
+    machine invoke(
+        engine: @mutable |squalr_engine|::SqualrEngine,
+        invocation: |command_invocation|::CommandInvocation<'catalog>
+    ) -> SessionDispatch
+        crashes? Abort
+        crashes? Trap
+    {
+        transition @invocation.command {
+            |command_invocation|::EngineCommand::Privileged { command as request } -> execute(engine, @invocation, request)
+        }
+    }
+
     machine execute(
         engine: @mutable |squalr_engine|::SqualrEngine,
         invocation: @|command_invocation|::CommandInvocation<'catalog>,
@@ -245,9 +194,24 @@ public machine send_in_session<'catalog>(
         crashes? Abort
         crashes? Trap
     {
-        transition |executor|::execute_in_session(|squalr_engine|::squalr_engine_borrow_privileged_state_mut(engine), request) {
+        let mailbox: |privileged_response_mailbox|::PrivilegedResponseMailbox = |executor|::execute_in_session(
+            |squalr_engine|::squalr_engine_borrow_privileged_state_mut(engine),
+            request
+        );
+        publish_mailbox(engine, invocation, move mailbox)
+    }
+
+    machine publish_mailbox(
+        engine: @mutable |squalr_engine|::SqualrEngine,
+        invocation: @|command_invocation|::CommandInvocation<'catalog>,
+        delivery: |privileged_response_mailbox|::PrivilegedResponseMailbox
+    ) -> SessionDispatch
+        crashes? Abort
+        crashes? Trap
+    {
+        transition delivery {
             |privileged_response_mailbox|::PrivilegedResponseMailbox::Delivered { response } ->
-                publish(engine, invocation, |command_invocation|::EngineCommandResponse::Privileged { response: response }),
+                publish(engine, invocation, |command_invocation|::EngineCommandResponse::Privileged { response: move response }),
             |privileged_response_mailbox|::PrivilegedResponseMailbox::Empty -> SessionDispatch::Unavailable
         }
     }
@@ -256,12 +220,15 @@ public machine send_in_session<'catalog>(
         engine: @mutable |squalr_engine|::SqualrEngine,
         invocation: @|command_invocation|::CommandInvocation<'catalog>,
         response: |command_invocation|::EngineCommandResponse
-    ) -> SessionDispatch {
+    ) -> SessionDispatch
+        crashes? Abort
+        crashes? Trap
+    {
         let result: |engine_unprivileged_state|::CommandPublicationResult = |engine_unprivileged_state|::engine_unprivileged_state_publish_command_response(
             @mutable engine.engine_unprivileged_state,
             invocation,
-            response
+            move response
         );
-        SessionDispatch::Published { result: result }
+        SessionDispatch::Published { result: move result }
     }
 }
