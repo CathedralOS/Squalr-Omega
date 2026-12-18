@@ -183,7 +183,9 @@ engine. It checks that unused buffer slots contribute no results and that
 two successive validations preserve the session after each call releases
 its temporary pages. The same test supplies two out-of-order sessions and
 three records as metadata. It checks that the list response stays sorted
-and retains its contents after the original slots are reused.
+and retains its contents after the original slots are reused. It then
+removes the first session and checks the returned row, the shifted rows,
+the records in the queued update and a second removal of the same ID.
 
 ```bash
 omega build --profile command_storage --target linux_x86_64 --build-dir build/command-storage squalr-tests/build.omg
