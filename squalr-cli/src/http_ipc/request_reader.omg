@@ -6,8 +6,6 @@ use {system}/virtual_memory.omg as vm;
 use src/http_ipc/request_headers.omg as headers;
 use {squalr_engine_api}/src/utils/edit_buffer.omg;
 
-const MAX_HEADER_BYTES: u64 = 8192;
-
 public data Request {
     case Inline(header_end: u64, length: u64);
     case Large(buffer: |edit_buffer|::EditBuffer, header_end: u64, length: u64);
@@ -15,8 +13,19 @@ public data Request {
     case Unavailable;
 }
 
-// Reuse the server buffer for ordinary requests. Once the headers are
-// complete we know the exact byte count and never parse a partial body.
+// While the header is incomplete, the next receive can still include
+// part of the body. Once sized, read only the remaining declared bytes.
+data Stage [copy] {
+    case Headers;
+    case Body(header_end: u64, length: u64);
+}
+
+data Progress [copy] {
+    case Complete(header_end: u64, length: u64);
+    case Grow(used: u64, stage: Stage);
+    case Closed;
+}
+
 public machine read(
     flow: @|net|::ConnectedFlow,
     staging: @mutable [u8]
@@ -26,96 +35,154 @@ public machine read(
     crashes? Abort
     crashes? Trap
 {
-    blocks? read_headers(flow, staging, 0)
+    transition blocks? read_headers(flow, staging, 0) {
+        Progress::Complete { header_end, length } -> Request::Inline { header_end: header_end, length: length },
+        Progress::Grow { used, stage } -> {
+            let allocation: u64 = capacity(used, stage);
+            transition used <= staging.length && allocation > used {
+                true -> {
+                    transition |vm|::VirtualMemoryHost::try_allocate(allocation) {
+                        |vm|::VirtualMemoryResult::Ok { extent } -> {
+                            mutable buffer: |edit_buffer|::EditBuffer = |edit_buffer|::open(move extent);
+                            copy(@staging[0..used], |run|::Run::as_mut_slice(@mutable buffer.bytes), 0);
+                            blocks? read_pages(flow, move buffer, used, stage)
+                        },
+                        |vm|::VirtualMemoryResult::Failed { .. } -> Request::Unavailable
+                    }
+                },
+                false -> Request::Unavailable
+            }
+        },
+        Progress::Closed -> Request::Closed
+    }
 
-    machine read_headers(
+    // Grow geometrically until the blank line arrives. Reserve the
+    // exact remaining request size once Content-Length is known.
+    machine capacity(
+        used: u64,
+        stage: Stage
+    ) -> u64 {
+        let wanted: u64 = match stage {
+            Stage::Headers -> used *| 2,
+            Stage::Body { length,.. } -> length
+        };
+        |vm|::page_round_up_4k(wanted)
+    }
+
+    machine read_pages(
         flow: @|net|::ConnectedFlow,
-        staging: @mutable [u8],
-        used: u64
+        buffer: |edit_buffer|::EditBuffer,
+        used: u64,
+        stage: Stage
     ) -> Request
-        requires used <= staging.length
         blocks?
-        terminates by (used, staging.length) -> |nat|::Nat::BoundedDistance
+        terminates by (used, 18446744073709551615u64) -> |nat|::Nat::BoundedDistance
         crashes? Abort
         crashes? Trap
     {
-        transition used < staging.length {
-            true -> {
-                let count: u64 = blocks? receive(flow, @mutable staging[used..staging.length]);
-                transition count > 0 && count <= staging.length - used {
+        mutable current: |edit_buffer|::EditBuffer = move buffer;
+        let progress: Progress = blocks? resume(flow, |run|::Run::as_mut_slice(@mutable current.bytes), used, stage);
+        transition progress {
+            Progress::Complete { header_end, length } -> Request::Large { buffer: move current, header_end: header_end, length: length },
+            Progress::Grow { used as received, stage as next } -> {
+                let allocation: u64 = capacity(received, next);
+                transition received > used && allocation > received {
                     true -> {
-                        let received: u64 = used + count;
-                        transition |headers|::inspect(@staging[0..received], used) {
-                            |headers|::Frame::Pending -> blocks? read_headers(flow, staging, received),
-                            |headers|::Frame::Sized { header_end, body_length } -> {
-                                transition header_end <= received && header_end <= MAX_HEADER_BYTES && body_length <= |headers|::MAX_REQUEST_BODY_BYTES {
-                                    true -> blocks? read_body(flow, staging, received, header_end, header_end + body_length),
-                                    false -> Request::Closed
-                                }
-                            },
-                            |headers|::Frame::TooLarge -> Request::Closed
+                        transition |vm|::VirtualMemoryHost::try_allocate(allocation) {
+                            |vm|::VirtualMemoryResult::Ok { extent } -> blocks? read_pages(flow, |edit_buffer|::grow(move current, move extent), received, next),
+                            |vm|::VirtualMemoryResult::Failed { .. } -> {
+                                |edit_buffer|::close(move current);
+                                Request::Unavailable
+                            }
                         }
                     },
-                    false -> Request::Closed
+                    false -> {
+                        |edit_buffer|::close(move current);
+                        Request::Unavailable
+                    }
                 }
             },
-            false -> Request::Closed
+            Progress::Closed -> {
+                |edit_buffer|::close(move current);
+                Request::Closed
+            }
+        }
+    }
+
+    machine resume(
+        flow: @|net|::ConnectedFlow,
+        bytes: @mutable [u8],
+        used: u64,
+        stage: Stage
+    ) -> Progress
+        blocks?
+    {
+        transition used <= bytes.length {
+            true -> {
+                transition stage {
+                    Stage::Headers -> blocks? read_headers(flow, bytes, used),
+                    Stage::Body { header_end, length } -> blocks? read_body(flow, bytes, used, header_end, length)
+                }
+            },
+            false -> Progress::Closed
+        }
+    }
+
+    machine read_headers(
+        flow: @|net|::ConnectedFlow,
+        bytes: @mutable [u8],
+        used: u64
+    ) -> Progress
+        requires used <= bytes.length
+        blocks?
+        terminates by (used, bytes.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition used < bytes.length {
+            true -> {
+                let count: u64 = blocks? receive(flow, @mutable bytes[used..bytes.length]);
+                transition count > 0 && count <= bytes.length - used {
+                    true -> {
+                        let received: u64 = used + count;
+                        transition |headers|::inspect(@bytes[0..received], used) {
+                            |headers|::Frame::Pending -> blocks? read_headers(flow, bytes, received),
+                            |headers|::Frame::Sized { header_end, body_length } -> {
+                                transition header_end <= received && body_length <= 18446744073709551615u64 - header_end {
+                                    true -> blocks? read_body(flow, bytes, received, header_end, header_end + body_length),
+                                    false -> Progress::Closed
+                                }
+                            },
+                            |headers|::Frame::TooLarge -> Progress::Closed
+                        }
+                    },
+                    false -> Progress::Closed
+                }
+            },
+            false -> Progress::Grow { used: used, stage: Stage::Headers }
         }
     }
 
     machine read_body(
         flow: @|net|::ConnectedFlow,
-        staging: @mutable [u8],
+        bytes: @mutable [u8],
         received: u64,
         header_end: u64,
         length: u64
-    ) -> Request
-        requires received <= staging.length && header_end <= received && header_end <= length && length <= MAX_HEADER_BYTES + |headers|::MAX_REQUEST_BODY_BYTES
+    ) -> Progress
+        requires received <= bytes.length
         blocks?
-        crashes? Abort
-        crashes? Trap
     {
         transition {
-            length <= received -> Request::Inline { header_end: header_end, length: length },
-            length <= staging.length -> {
-                transition blocks? fill(flow, @mutable staging[0..length], received) {
-                    true -> Request::Inline { header_end: header_end, length: length },
-                    false -> Request::Closed
-                }
-            },
+            length <= received -> Progress::Complete { header_end: header_end, length: length },
+            length > bytes.length -> Progress::Grow {
+                    used: received,
+                    stage: Stage::Body { header_end: header_end, length: length }
+                },
             _ -> {
-                transition |vm|::VirtualMemoryHost::try_allocate(|vm|::page_round_up_4k(length)) {
-                    |vm|::VirtualMemoryResult::Ok { extent } -> {
-                        mutable buffer: |edit_buffer|::EditBuffer = |edit_buffer|::open(move extent);
-                        let ready: bool = blocks? fill_large(flow, @staging[0..received], |run|::Run::as_mut_slice(@mutable buffer.bytes), length);
-                        transition ready {
-                            true -> Request::Large { buffer: move buffer, header_end: header_end, length: length },
-                            false -> {
-                                |edit_buffer|::close(move buffer);
-                                Request::Closed
-                            }
-                        }
-                    },
-                    |vm|::VirtualMemoryResult::Failed { .. } -> Request::Unavailable
+                transition blocks? fill(flow, @mutable bytes[0..length], received) {
+                    true -> Progress::Complete { header_end: header_end, length: length },
+                    false -> Progress::Closed
                 }
             }
-        }
-    }
-
-    machine fill_large(
-        flow: @|net|::ConnectedFlow,
-        prefix: @[u8],
-        bytes: @mutable [u8],
-        length: u64
-    ) -> bool
-        blocks?
-    {
-        transition prefix.length < length && length <= bytes.length {
-            true -> {
-                copy(prefix, bytes, 0);
-                blocks? fill(flow, @mutable bytes[0..length], prefix.length)
-            },
-            false -> false
         }
     }
 
@@ -124,10 +191,9 @@ public machine read(
         bytes: @mutable [u8],
         index: u64
     )
-        requires prefix.length <= bytes.length
         terminates by (index, prefix.length) -> |nat|::Nat::BoundedDistance
     {
-        transition index < prefix.length {
+        transition index < prefix.length && index < bytes.length {
             true -> {
                 bytes[index] = prefix[index];
                 copy(prefix, bytes, index + 1)

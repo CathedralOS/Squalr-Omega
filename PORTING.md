@@ -1377,18 +1377,20 @@ lists, plugin metadata and inventory responses retain their own bounds.
 The text command extension accepts up to 512 bytes.
 
 The HTTP server accepts request bodies up to 1,048,576 bytes, the pinned
-Rust limit. The request line and headers must still fit in 8 KiB. The
-reader uses the last case-insensitive `Content-Length`, treating a missing
+Rust limit. The request line and headers can span as many reads as needed.
+The reader uses the last case-insensitive `Content-Length`, treating a missing
 or invalid length as zero. It waits for exactly that many body bytes and
 closes the connection without dispatch on an oversized or interrupted
 request. Rust also sets a 30-second read timeout. The Omega server still
 uses blocking reads and handles one connection at a time.
 
-Small requests stay in the server buffer. Larger requests get pages for
-the headers and declared body. When a plugin or task body exceeds
-8 KiB, the decoder also borrows page-backed space for IDs until dispatch
-finishes. The server releases both allocations before accepting another
-connection.
+Requests up to 8 KiB stay in the server buffer. If the headers are still
+incomplete, the reader doubles the space on pages and continues scanning
+at the previous boundary. Once it knows the length, it reserves enough
+space for the whole request and retains body bytes already read. When a
+plugin or task body exceeds 8 KiB, the decoder also borrows page-backed
+space for IDs until dispatch finishes. The server releases both allocations
+before accepting another connection.
 
 The server rejects malformed updates before dispatch. HTTP 400 still has
 a generic message. Rust includes the deserialization error and location.

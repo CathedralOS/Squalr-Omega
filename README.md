@@ -143,6 +143,8 @@ snapshot stops serialization. Event checks cover duplicate and invalid
 `after` values, replay, registry generations and eviction after 4,096
 retained events. Header tests split the blank line across reads and check
 the 1 MiB request body limit, header name matching and repeated lengths.
+A larger request crosses 8 KiB, overrides the length and splits the blank
+line at 16 KiB, with the first body bytes in the final read.
 
 ```bash
 omega build --profile http_results --compare-tests --build-dir build/http-results squalr-cli/build.omg
