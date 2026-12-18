@@ -186,6 +186,9 @@ three records as metadata. It checks that the list response stays sorted
 and retains its contents after the original slots are reused. It then
 removes the first session and checks the returned row, the shifted rows,
 the records in the queued update and a second removal of the same ID.
+It also changes the source rows between pause and resume, verifies both
+replies and both queued snapshots, and compares the exact messages for
+stopped and missing sessions.
 
 ```bash
 omega build --profile command_storage --target linux_x86_64 --build-dir build/command-storage squalr-tests/build.omg
