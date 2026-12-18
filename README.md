@@ -140,8 +140,10 @@ integer overflow, binary64 rounding and the switch to scientific notation.
 The order tests include a registered plugin after 65 unknown IDs.
 The native entry registers two tasks and checks that cancellation removes
 only the exact ID. A 257-byte request leaves its 256-byte prefix registered.
-It checks project catalog decoding, including incomplete
-layouts and duplicate lists. It also verifies that registry replies and
+It compares complete error bodies for nested project modules, layout
+fields, resolver nodes, claim locators and metadata. Valid requests include
+positional fields, tagged layout kinds and extra resolver properties.
+It also verifies that registry replies and
 a 9,739-byte plugin reply outlive their source pages and that a failed
 snapshot stops serialization. Event checks cover duplicate and invalid
 `after` values, replay, registry generations and eviction after 4,096
