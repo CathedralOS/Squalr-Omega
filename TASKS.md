@@ -23,8 +23,8 @@ and upstream.json.
   temporaries off the native stack. Lift the path, request path count,
   project item and total property field limits. Lift the 64-byte item
   type identifier limit.
-  Add the macOS CLI project folder picker. Once the CLI fits the macOS
-  loader stack, verify it alongside export paths and folder opening.
+  Once the CLI fits the macOS loader stack, verify project selection and
+  cancellation in the system dialog, export paths and folder opening.
   Lift address item link and serialized property limits. Support indirect
   item targets and the remaining module, pointer size and offset edits.
   Refresh display values for requested paths in project item list snapshots

@@ -26,9 +26,37 @@ public data Choice {
     case InvalidPath;
 }
 
+public data Dialog {
+    case Linux;
+    case MacOS;
+}
+
+public machine choose_macos(
+) -> Choice
+    reaches |program_launch|::ProgramLaunch
+    blocks?
+{
+    // Only the user-cancel error returns 0. Paths come back through stdout
+    // and no project name or path is interpolated into the command.
+    let arguments: [@[u8]; 10] = [
+        "-e",
+        "try",
+        "-e",
+        "return POSIX path of (choose folder)",
+        "-e",
+        "on error number -128",
+        "-e",
+        "return 0",
+        "-e",
+        "end try"
+    ];
+    let environment: [@[u8]; 0] = [];
+    blocks? run(Dialog::MacOS, @arguments[..], @environment[..])
+}
+
 // Only a missing executable permits trying a second picker. In particular,
 // cancelling the first dialog must never open a second dialog.
-public machine choose(
+public machine choose_linux(
     environment: @[@[u8]]
 ) -> Choice
     reaches |program_launch|::ProgramLaunch
@@ -36,8 +64,8 @@ public machine choose(
 {
     let zenity: [@[u8]; 3] = ["zenity", "--file-selection", "--directory"];
     let kdialog: [@[u8]; 2] = ["kdialog", "--getexistingdirectory"];
-    transition blocks? run(@zenity[..], environment) {
-        Choice::Unavailable -> blocks? run(@kdialog[..], environment),
+    transition blocks? run(Dialog::Linux, @zenity[..], environment) {
+        Choice::Unavailable -> blocks? run(Dialog::Linux, @kdialog[..], environment),
         Choice::Selected { request } -> Choice::Selected { request: request },
         Choice::Cancelled -> Choice::Cancelled,
         Choice::InvalidPath -> Choice::InvalidPath
@@ -45,80 +73,107 @@ public machine choose(
 }
 
 machine run(
+    dialog: Dialog,
     arguments: @[@[u8]],
     environment: @[@[u8]]
 ) -> Choice
     reaches |program_launch|::ProgramLaunch
     blocks?
 {
+    let executable: @[u8] = match dialog {
+        Dialog::MacOS -> "/usr/bin/osascript",
+        Dialog::Linux -> "/usr/bin/env"
+    };
     let streams: |process|::StdioConfig = |process|::StdioConfig {
         stdin: |process|::StreamMode::Null,
         stdout: |process|::StreamMode::Pipe,
         stderr: |process|::StreamMode::Null
     };
-    transition blocks? |process|::ConsoleProcessService::spawn("/usr/bin/env", arguments, "", environment, streams) {
+    transition blocks? |process|::ConsoleProcessService::spawn(executable, arguments, "", environment, streams) {
         |process|::SpawnOutcome::Ok { child } -> {
             _ = |process|::ConsoleProcessService::close_writer(move child.stdin);
             _ = |process|::ConsoleProcessService::close_reader(move child.stderr);
-            // One byte for the final LF and a further byte to detect overflow.
-            mutable output: [u8; 514];
-            let length: u64 = blocks? read_path(@child.stdout, @mutable output, 0);
+            // Allow a directory slash, a line feed and one byte to detect overflow.
+            mutable output: [u8; 515];
+            let length: u64 = blocks? read_path(@child.stdout, @mutable output[..], 0);
             _ = |process|::ConsoleProcessService::close_reader(move child.stdout);
             transition blocks? |process|::ConsoleProcessService::wait(move child.process) {
                 |process|::WaitOutcome::Ok { status } ->
                     match status {
                         |process|::ExitStatus::Exited { code } ->
-                            match length <= 514 {
-                                true -> result(code, @output[0..length]),
+                            match length <= 515 {
+                                true -> result(dialog, code, @output[0..length]),
                                 false -> Choice::InvalidPath
                             },
-                        _ -> Choice::Cancelled
+                        _ -> interrupted(dialog)
                     },
-                _ -> Choice::Cancelled
+                _ -> interrupted(dialog)
             }
         },
         _ -> Choice::Unavailable
     }
 }
 
+machine interrupted(
+    dialog: Dialog
+) -> Choice {
+    transition dialog {
+        Dialog::MacOS -> Choice::Unavailable,
+        Dialog::Linux -> Choice::Cancelled
+    }
+}
+
 machine read_path(
     reader: @|process|::PipeReader,
-    output: @mutable [u8; 514],
+    output: @mutable [u8],
     used: u64
 ) -> u64
     blocks?
-    terminates by (used, 514u64) -> |nat|::Nat::BoundedDistance
+    terminates by (used, output.length) -> |nat|::Nat::BoundedDistance
 {
-    transition used < 514 {
+    transition used < output.length {
         true -> {
-            let transfer: |process|::PipeTransferOutcome = blocks? |process|::ConsoleProcessService::read_pipe(reader, @mutable output[used..514], 514 - used);
+            let transfer: |process|::PipeTransferOutcome = blocks? |process|::ConsoleProcessService::read_pipe(
+                reader,
+                @mutable output[used..output.length],
+                output.length - used
+            );
             transition transfer {
                 |process|::PipeTransferOutcome::Ok { count } -> {
                     transition {
                         count == 0 -> used,
-                        count <= 514 - used -> blocks? read_path(reader, output, used + count),
-                        _ -> 514
+                        count <= output.length - used -> blocks? read_path(reader, output, used + count),
+                        _ -> output.length
                     }
                 },
-                _ -> 514
+                _ -> output.length
             }
         },
-        false -> 514
+        false -> output.length
     }
 }
 
 public machine result(
+    dialog: Dialog,
     code: u32,
     output: @[u8]
 ) -> Choice {
+    let macos: bool = dialog in Dialog::MacOS;
     transition {
-        code == 127 -> Choice::Unavailable,
+        code == 127 || (macos && code != 0) -> Choice::Unavailable,
         code != 0 -> Choice::Cancelled,
-        output.length == 0 || output.length > 513 || output[0] != 47 -> Choice::InvalidPath,
+        macos && output.length == 2 && output[0] == 48 && output[1] == 10 -> Choice::Cancelled,
+        output.length == 0 || output.length > 514 || output[0] != 47 -> Choice::InvalidPath,
+        macos && output[output.length - 1] != 10 -> Choice::InvalidPath,
         _ -> {
-            let length: u64 = match output[output.length - 1] == 10 {
+            let end: u64 = match output[output.length - 1] == 10 {
                 true -> output.length - 1,
                 false -> output.length
+            };
+            // POSIX paths of folder aliases may include a final slash. Keep root.
+            let length: u64 = match macos && end > 1 && end <= output.length && output[end - 1] == 47 {
+                true -> end - 1,
+                false -> end
             };
             transition length > 0 && length <= 512 && length <= output.length && |bytes|::no_nul(@output[0..length]) {
                 true -> {

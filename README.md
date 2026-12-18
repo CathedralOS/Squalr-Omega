@@ -108,8 +108,8 @@ omega build --profile project_paths --compare-tests squalr-tests/build.omg
 ```
 
 The CLI launch tests cover command arguments, session controls,
-project folder selection and export. They run without a desktop session
-on Windows and POSIX hosts.
+Linux and macOS folder picker responses, and export. They run without
+opening a dialog on Windows and POSIX hosts.
 
 ```bash
 omega build --profile launch_options --compare-tests squalr-cli/build.omg
