@@ -1,0 +1,437 @@
+use src/utils/json_float.omg;
+use {omega}/language/core/math/nat.omg;
+use src/utils/json_codec.omg as json;
+use src/utils/json_fields.omg as fields;
+
+// Only schema literals go in label. User-supplied values always refer to
+// spans of the original input, even when the reply needs more than a page.
+public data Kind [copy] {
+    case None;
+    case Message;
+    case Missing;
+    case Duplicate;
+    case Short;
+    case ExtraElements;
+    case Unknown;
+    case WrongType;
+    case FloatingPoint;
+    case OutOfRange;
+}
+
+public data Diagnostic {
+    kind: Kind;
+    offset: u64;
+    start: u64;
+    end: u64;
+    bits: u64;
+    count: u64;
+    required: u64;
+    label: [u8; 256];
+    length: u64;
+}
+
+machine record(
+    error: @mutable Diagnostic,
+    kind: Kind,
+    offset: u64,
+    label: @[u8]
+) {
+    mutable writer: |json|::JsonWriter = |json|::json_writer_new(false);
+    |json|::json_writer_write_raw(@mutable writer, @mutable error.label[..], label);
+    error.length = label.length;
+    error.offset = offset;
+    error.kind = kind;
+}
+
+public machine message(
+    error: @mutable Diagnostic,
+    offset: u64,
+    text: @[u8]
+) {
+    transition error.kind in Kind::None {
+        true -> record(error, Kind::Message, offset, text),
+        false -> {}
+    }
+}
+
+// Enum variants consume one tag. For a second tag serde_json reports
+// the position just before the comma, unlike a missing field value.
+public machine close_variant(
+    reader: @mutable |json|::JsonReader,
+    input: @[u8],
+    error: @mutable Diagnostic
+) -> bool {
+    transition |json|::json_reader_expect_byte(reader, input, 125) {
+        true -> true,
+        false -> {
+            let offset: u64 = reader.cursor;
+            match offset < input.length && input[offset] == 44 {
+                true -> message(error, offset, "expected value"),
+                false -> syntax(error, input, offset)
+            };
+            false
+        }
+    }
+}
+
+public machine syntax(
+    error: @mutable Diagnostic,
+    input: @[u8],
+    position: u64
+) {
+    let previous: u8 = before(input, position);
+    transition {
+        position >= input.length -> message(error, input.length, "EOF while parsing an object"),
+        previous == 44 && (input[position] == 125 || input[position] == 93) -> message(error, position + 1, "trailing comma"),
+        previous == 34 && input[position] != 125 -> message(error, position + 1, "expected `:`"),
+        _ -> message(error, position +| 1, "expected value")
+    }
+
+    machine before(
+        input: @[u8],
+        position: u64
+    ) -> u8
+        terminates by position
+    {
+        transition position > 0 && position <= input.length {
+            true -> {
+                let byte: u8 = input[position - 1];
+                transition byte == 32 || byte == 10 || byte == 13 || byte == 9 {
+                    true -> before(input, position - 1),
+                    false -> byte
+                }
+            },
+            false -> 0
+        }
+    }
+}
+
+public machine unknown(
+    error: @mutable Diagnostic,
+    input: @[u8],
+    position: u64,
+    expected: @[u8]
+) {
+    mutable reader: |json|::JsonReader = |json|::JsonReader { cursor: position, .. };
+    _ = |json|::json_reader_try_consume_byte(@mutable reader, input, 123);
+    let byte: u8 = |json|::json_reader_peek_byte(@mutable reader, input);
+    let start: u64 = reader.cursor;
+    transition {
+        !(error.kind in Kind::None) -> {},
+        byte != 34 -> syntax(error, input, start),
+        _ -> {
+            |json|::json_reader_skip_value(@mutable reader, input);
+            transition reader.failed {
+                true -> syntax(error, input, reader.cursor),
+                false -> {
+                    record(error, Kind::Unknown, reader.cursor, expected);
+                    error.start = start;
+                    error.end = reader.cursor;
+                }
+            }
+        }
+    }
+}
+
+public machine invalid(
+    error: @mutable Diagnostic,
+    input: @[u8],
+    position: u64,
+    expected: @[u8]
+) -> bool {
+    mutable reader: |json|::JsonReader = |json|::JsonReader { cursor: position, .. };
+    let byte: u8 = |json|::json_reader_peek_byte(@mutable reader, input);
+    let start: u64 = reader.cursor;
+    match error.kind in Kind::None {
+        true -> {
+            |json|::json_reader_skip_value(@mutable reader, input);
+            match reader.failed {
+                true -> syntax(error, input, reader.cursor),
+                false -> {
+                    let offset: u64 = match byte == 123 || byte == 91 {
+                        true -> start,
+                        false -> reader.cursor
+                    };
+                    let end: u64 = reader.cursor;
+                    match (byte == 45 || (byte >= 48 && byte <= 57)) && start < end && end <= input.length && !integer(@input[start..end]) {
+                        true -> {
+                            let number: |json_float|::Number = |json_float|::parse(@input[start..end]);
+                            match number.overflow_at > 0 {
+                                true -> message(error, start +| number.overflow_at, "number out of range"),
+                                false -> {
+                                    record(error, Kind::FloatingPoint, offset, expected);
+                                    error.bits = number.bits;
+                                }
+                            };
+                        },
+                        false -> record(error, Kind::WrongType, offset, expected)
+                    };
+                    error.start = start;
+                    error.end = reader.cursor;
+                }
+            };
+        },
+        false -> {}
+    };
+    false
+}
+
+// Collect the original spans before decoding a record. A bad supplied
+// field takes precedence over a short sequence or a later duplicate.
+public data RecordEnd [copy] {
+    complete: bool;
+    offset: u64;
+    problem: |fields|::ReadProblem;
+}
+
+public machine collect(
+    reader: @mutable |json|::JsonReader,
+    input: @[u8],
+    names: @[@[u8]],
+    slots: @mutable [|fields|::Field],
+    minimum: u64
+) -> RecordEnd {
+    mutable problem: |fields|::ReadProblem = |fields|::ReadProblem::None;
+    let complete: bool = |fields|::read_checked(reader, input, names, slots, minimum, @mutable problem);
+    RecordEnd { complete: complete, offset: reader.cursor, problem: problem }
+}
+
+public machine finish(
+    boundary: RecordEnd,
+    input: @[u8],
+    names: @[@[u8]],
+    slots: @[|fields|::Field],
+    required_prefix: u64,
+    shape: @[u8],
+    error: @mutable Diagnostic
+) -> bool {
+    transition {
+        !(error.kind in Kind::None) -> false,
+        !boundary.complete -> report(boundary, input, names, shape, error),
+        _ -> check(names, slots, required_prefix, boundary.offset, 0, error)
+    }
+
+    machine check(
+        names: @[@[u8]],
+        slots: @[|fields|::Field],
+        count: u64,
+        offset: u64,
+        index: u64,
+        error: @mutable Diagnostic
+    ) -> bool
+        terminates by (index, count) -> |nat|::Nat::BoundedDistance
+    {
+        transition {
+            index >= count -> true,
+            index >= names.length || index >= slots.length -> false,
+            !required(slots[index], names[index], offset, error) -> false,
+            _ -> check(names, slots, count, offset, index + 1, error)
+        }
+    }
+}
+
+// Decode present fields in input order while retaining their schema
+// indices. There is one slot per declared field, including nulls.
+public machine next(
+    slots: @[|fields|::Field],
+    after: u64
+) -> u64 {
+    earliest(slots, after, 0, slots.length)
+
+    machine earliest(
+        slots: @[|fields|::Field],
+        after: u64,
+        index: u64,
+        best: u64
+    ) -> u64
+        terminates by (index, slots.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition {
+            index >= slots.length -> best,
+            slots[index].end > after && (best >= slots.length || slots[index].end < slots[best].end) -> earliest(slots, after, index + 1, index),
+            _ -> earliest(slots, after, index + 1, best)
+        }
+    }
+}
+
+public machine read(
+    reader: @mutable |json|::JsonReader,
+    input: @[u8],
+    names: @[@[u8]],
+    slots: @mutable [|fields|::Field],
+    shape: @[u8],
+    error: @mutable Diagnostic
+) -> bool {
+    let count: u64 = slots.length;
+    transition reader.failed || !(error.kind in Kind::None) {
+        true -> false,
+        false -> {
+            let boundary: RecordEnd = collect(reader, input, names, slots, count);
+            transition boundary.complete {
+                true -> true,
+                false -> report(boundary, input, names, shape, error)
+            }
+        }
+    }
+}
+
+public machine invalid_length(
+    error: @mutable Diagnostic,
+    offset: u64,
+    received: u64,
+    required_count: u64,
+    shape: @[u8]
+) -> bool {
+    record(error, Kind::Short, offset, shape);
+    error.count = received;
+    error.required = required_count;
+    false
+}
+
+public machine extra_elements(
+    error: @mutable Diagnostic,
+    received: u64,
+    expected: @[u8]
+) -> bool {
+    record(error, Kind::ExtraElements, 0, expected);
+    error.count = received;
+    false
+}
+
+machine report(
+    boundary: RecordEnd,
+    input: @[u8],
+    names: @[@[u8]],
+    shape: @[u8],
+    error: @mutable Diagnostic
+) -> bool {
+    let offset: u64 = boundary.offset;
+    transition boundary.problem {
+        |fields|::ReadProblem::Duplicate { index, offset as key_end } -> {
+            match index < names.length {
+                true -> record(error, Kind::Duplicate, key_end, names[index]),
+                false -> syntax(error, input, offset)
+            };
+            false
+        },
+        |fields|::ReadProblem::Short { count as received } -> invalid_length(error, offset, received, names.length, shape),
+        |fields|::ReadProblem::Extra -> {
+            message(error, offset +| 1, "trailing characters");
+            false
+        },
+        |fields|::ReadProblem::WrongShape -> invalid(error, input, offset, shape),
+        _ -> {
+            syntax(error, input, offset);
+            false
+        }
+    }
+}
+
+// Required strings and numbers distinguish null from omitted fields.
+// A string that exceeds the destination is a storage limit, not a type error.
+public machine name(
+    input: @[u8],
+    slot: |fields|::Field,
+    bytes: @mutable [u8],
+    length: @mutable u64,
+    error: @mutable Diagnostic
+) -> bool {
+    transition slot.start < input.length && input[slot.start] == 34 {
+        true -> |fields|::name(input, slot, bytes, length),
+        false -> invalid(error, input, slot.start, "a string")
+    }
+}
+
+public machine number(
+    input: @[u8],
+    slot: |fields|::Field,
+    out: @mutable u64,
+    error: @mutable Diagnostic
+) -> bool {
+    transition slot.present {
+        true -> unsigned(input, slot, out, false, error),
+        false -> invalid(error, input, slot.start, "u64")
+    }
+}
+
+// A null occupies its own span. Start a child decoder at that position
+// so the diagnostic names the expected record or collection.
+public machine at(
+    slot: |fields|::Field
+) -> |json|::JsonReader {
+    |json|::JsonReader { cursor: slot.start, failed: slot.end == 0 }
+}
+
+public machine required(
+    slot: |fields|::Field,
+    name: @[u8],
+    offset: u64,
+    error: @mutable Diagnostic
+) -> bool {
+    transition slot.end == 0 {
+        true -> {
+            record(error, Kind::Missing, offset, name);
+            false
+        },
+        false -> true
+    }
+}
+
+public machine single(
+    reader: @mutable |json|::JsonReader,
+    input: @[u8],
+    name: @[u8],
+    shape: @[u8],
+    error: @mutable Diagnostic
+) -> |json|::JsonReader {
+    let names: [@[u8]; 1] = [name];
+    mutable slots: [|fields|::Field; 1];
+    transition read(reader, input, @names[..], @mutable slots[..], shape, error) && required(slots[0], name, reader.cursor, error) {
+        true -> |json|::JsonReader { cursor: slots[0].start, .. },
+        false -> |json|::JsonReader { failed: true, .. }
+    }
+}
+
+public machine boolean(
+    input: @[u8],
+    field: |fields|::Field,
+    out: @mutable bool,
+    error: @mutable Diagnostic
+) -> bool {
+    |fields|::boolean(input, field, out) || invalid(error, input, field.start, "a boolean")
+}
+
+public machine unsigned(
+    input: @[u8],
+    field: |fields|::Field,
+    out: @mutable u64,
+    narrow: bool,
+    error: @mutable Diagnostic
+) -> bool {
+    let expected: @[u8] = match narrow {
+        true -> "u32",
+        false -> "u64"
+    };
+    transition |fields|::unsigned(input, field, out) && (!narrow || $out <= 4294967295) {
+        true -> true,
+        false -> {
+            _ = invalid(error, input, field.start, expected);
+            match field.start < field.end && field.end <= input.length && integer(@input[field.start..field.end]) {
+                true -> {
+                    error.kind = Kind::OutOfRange;
+                },
+                false -> {}
+            };
+            false
+        }
+    }
+}
+
+machine integer(
+    value: @[u8]
+) -> bool {
+    mutable reader: |json|::JsonReader = |json|::json_reader_new();
+    let negative: bool = |json|::json_reader_try_consume_byte(@mutable reader, value, 45);
+    let magnitude: u64 = |json|::json_reader_read_u64(@mutable reader, value);
+    !reader.failed && reader.cursor == value.length && (!negative || (magnitude > 0 && magnitude <= 9223372036854775808u64))
+}

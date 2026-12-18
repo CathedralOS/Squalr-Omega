@@ -1414,9 +1414,18 @@ The JSON writer keeps a fractional digit for whole numbers in fixed
 notation and uses scientific notation for decimal exponents below -5
 or above 15. Out-of-range exponents report the byte that overflowed.
 
-Errors within a nested project catalog still use a generic message.
-Syntax errors and requests with several errors can differ in which
-problem the two readers report first.
+Project files and HTTP requests share the symbol catalog decoder.
+For HTTP requests it retains spans into the original command so the
+position includes the registry envelope. The decoder visits supplied
+members in input order before reporting a later duplicate, short sequence
+or missing field. For internally tagged layout fields, an unknown kind
+points at the tag. Rust buffers the payload and reports errors within it
+at the next sequence delimiter. The Omega decoder follows that convention.
+
+Some payload errors in field resolutions, compound resolvers, pointer
+chains and container variants still get a generic message. Storage limits
+can also produce this fallback. Syntax errors and requests with several
+problems can differ in which error the two readers report first.
 
 Plugin and settings replies carry the pinned response tags, nested fields
 and an explicit null `privileged_registry_catalog`. Settings preserve
