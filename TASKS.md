@@ -18,7 +18,7 @@ and upstream.json.
   Verify command-specific request construction against the pinned definitions.
   Support concurrent HTTP clients and the pinned server's 30-second read
   timeout.
-  Finish catalog diagnostics for compound resolver nodes and chains.
+  Finish catalog diagnostics for resolver paths and chains.
   Match serde_json error priority for malformed or multiply invalid
   requests.
   Serialize the remaining HTTP results beyond the fixed response buffers
