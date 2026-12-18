@@ -404,6 +404,15 @@ boundary. Each piece starts a new display row and counts toward the
 break. If the oldest piece has been evicted, only the retained suffix
 is available.
 
+Session warnings include the invocation number and the middleware's
+verbatim rejection or suppression reason. Stale registry errors include
+the expected generation. The port has only privileged responses, so its
+mismatch diagnostic omits Rust's debug dump of the unexpected response.
+Local diagnostics reach history before the bounded subscriber queue.
+Subscribers share a stored log record and can copy it directly without
+materializing a project catalog. If the queue fills, history still retains
+the diagnostic.
+
 The input uses the rendered font and horizontal scroll offset to locate
 the nearest caret position at a UTF-8 scalar boundary. Mouse selection
 uses window capture. Double clicks and Ctrl-based word editing follow
@@ -1245,7 +1254,8 @@ Moving the directory listing to pages left this maximum unchanged.
 
 With Omega `bb594c3592ca` targeting `macos_x86_64`, moving the privileged
 registry snapshots to pages reduced the largest reported CLI call path
-from 654,831,904 bytes at `5227a3d` to 119,703,056 bytes.
+from 654,831,904 bytes at `5227a3d` to 119,703,056 bytes at `b34d163`.
+Routing session logs directly reduced this to 105,537,456 bytes.
 The loader supplies 8 MiB, including 64 KiB reserved for loader and host
 calls.
 
