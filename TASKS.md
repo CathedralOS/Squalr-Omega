@@ -16,8 +16,7 @@ and upstream.json.
   on stdin, HTTP resolution and bind failures. Lift remaining command-specific
   token limits, symbolic struct bounds and field error length limits.
   Verify command-specific request construction against the pinned definitions.
-  Match Rust error details for tagged plugin and settings requests. Lift
-  the limits of 64 plugins per order request and 256 bytes per plugin ID.
+  Match Rust error details for tagged plugin and settings requests.
   Serialize the remaining HTTP results beyond the fixed response buffers,
   including registry metadata and the optional catalog. Carry the opened
   process icon in plugin replies.

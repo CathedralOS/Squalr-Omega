@@ -121,9 +121,9 @@ printf '%s\n' '{"debug_engine_request_delay_ms":17}' > "$scratch/settings-storag
 "$scratch/omega-program"
 ```
 
-The CLI launch tests cover command arguments, session controls,
-Linux and macOS folder picker responses, and export. They run without
-opening a dialog on Windows and POSIX hosts.
+The CLI launch tests cover command arguments, long quoted plugin IDs,
+priority lists, session controls, Linux and macOS folder picker responses
+and export. They run without opening a dialog on Windows and POSIX hosts.
 
 ```bash
 omega build --profile launch_options --compare-tests squalr-cli/build.omg
@@ -131,7 +131,8 @@ omega build --profile launch_options --compare-tests squalr-cli/build.omg
 
 The HTTP result tests cover plugin and settings lists and updates. They
 check named and positional fields, omitted options, false and zero values,
-rejected duplicates and overflow, escaped metadata and plugin ordering.
+rejected duplicate fields and overflow, escaped metadata and plugin ordering.
+The order tests include a registered plugin after 65 unknown IDs.
 Run the native entry as well to check that a 9,739-byte reply survives
 release of the original response.
 
@@ -697,6 +698,8 @@ commands outside the pane, verifies that two views refresh independently,
 compares text widths and pixels against a UTF-16 reference and measures
 a long label. It sends keyboard actions through the standalone engine,
 checks the focus outline and verifies plugin selection after reordering.
+It also submits a 623-byte priority command through Output and checks
+that the engine moves the requested plugin first and resets to defaults.
 It also checks that local and forwarded log messages share the last
 4096 entries in order and that filtered messages take no space. The
 offscreen check reads back the newest error message's color and checks

@@ -1302,9 +1302,10 @@ changes only the command, so later middleware sees the original source
 and ID. Omega keeps the invocation in the caller and returns the dispatch
 plan separately. The wire passes the response straight to the publisher.
 On macOS ARM64 this reduced the largest reported call path by 680,496
-bytes to 13,811,136 bytes at `e8ae7f2`. With the typed HTTP decoder the
-reported size is 13,811,120 bytes. The loader supplies 8 MiB, including
-64 KiB reserved for loader and host calls.
+bytes to 13,811,136 bytes at `e8ae7f2`. The typed HTTP decoder brought
+the reported size to 13,811,120 bytes. With plugin IDs borrowed through
+dispatch, Omega `bb594c3592ca` reports 13,811,648 bytes. The loader supplies
+8 MiB, including 64 KiB reserved for loader and host calls.
 
 Project item duplication snapshots each source before creating its copy.
 This allows a directory to be copied into itself, as in Rust. Both hosts
@@ -1335,11 +1336,21 @@ The decoder accepts objects in any field order and sequences in declaration
 order. It records field positions in the body, ignores unknown object
 fields and rejects repeated known fields and extra enum tags. Missing
 and null settings leave values unchanged. `false` and `0` are explicit
-updates. Result page size must fit Rust's `u32`. The decoder preserves the order of
-plugin IDs, including duplicates, spaces, commas and Unicode. The command
-types limit IDs to 256 UTF-8 bytes and order requests to 64 IDs. Longer
-inputs are rejected. Asking a plugin to keep its current state returns
-`false` for `did_update` and skips the registry refresh.
+updates. Result page size must fit Rust's `u32`.
+
+The CLI and tagged HTTP requests borrow plugin IDs from the caller's
+workspace through synchronous dispatch. For an order request, each decoded
+UTF-8 string ends with `0xff`, a byte that cannot occur in UTF-8. This
+preserves empty strings, embedded NULs and duplicates. Project settings and
+the plugin pane lend their existing lists of typed IDs. The registry keeps
+the first occurrence of each known ID and appends missing plugins in
+registration order. A request that keeps the current state returns `false`
+for `did_update` and skips the registry refresh.
+
+Plugin requests have no separate ID size or count limit. The HTTP server
+still accepts up to 8,192 bytes for the entire request and up to 512 bytes
+for the text command extension. Stored project lists, plugin metadata and
+inventory responses retain their own bounds.
 
 The server rejects malformed updates before dispatch. HTTP 400 still has
 a generic message. Rust includes the deserialization error and location.
@@ -1363,6 +1374,12 @@ response bytes on 75 successful requests. The comparison included
 updates in all three settings scopes, integers through `18446744073709551615`,
 repeated plugin changes and list requests after rejected updates.
 Both servers returned HTTP 400 for 21 malformed updates.
+
+The plugin request checks also cover a list of 1,550 empty IDs followed
+by `builtin.symbols.binary`. Both servers placed that plugin first.
+A non-string entry after the first 64 IDs still rejects the entire update.
+The terminal prints each plugin's capability labels in metadata order,
+joined with commas, for list, enablement and priority responses.
 
 ## Module root layouts
 
