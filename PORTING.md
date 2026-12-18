@@ -1435,10 +1435,19 @@ require two elements in order, the pointer size and the array length.
 Surplus elements count toward the reported length. The writer uses the
 canonical strings and tuples when saving the layout.
 
-Some payload errors in compound resolvers and chains still get a
-generic message. Storage limits can also produce this fallback. Syntax
-errors and requests with several problems can differ in which error
-the two readers report first.
+Binary and conditional resolver nodes accept named fields or positional
+arrays. The reader visits fields in input order and stores each operand
+or branch by its declared role. The writer emits named fields in Rust
+order. The catalog holds up to 128 nodes per definition. Since each
+compound node has at least two children, the reader needs at most 63
+compound frames plus the root. The writer reserves one operation per
+node and one per edge so a deep tree can use the same storage as a
+balanced tree.
+
+Some payload errors in resolver paths and chains still get a generic
+message. Storage limits can also produce this fallback. Syntax errors
+and requests with several problems can differ in which error the two
+readers report first.
 
 Plugin and settings replies carry the pinned response tags, nested fields
 and an explicit null `privileged_registry_catalog`. Settings preserve
