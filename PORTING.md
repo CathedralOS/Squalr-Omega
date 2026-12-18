@@ -756,18 +756,24 @@ the executor's refusal because its process provider is still missing.
 Struct Viewer borrows one selected item's property list on Linux and Windows. It
 checks the tree path and project slot before reading or changing a field.
 It uses a selection-relative viewport and compresses the pinned summary
-to leave space for fields in small terminals. The editor supports UTF-8
-strings, integers and floats in either byte order, fixed arrays of
-those numbers, and single `bool8` and `bool32` values. The pinned TUI
-submits decimal input with `ContainerType::None`. This port keeps the
-field’s numeric element count as the desktop does, so entering a single
-number cannot collapse an array. Backspace removes one scalar like
-Rust's `String::pop`. The pending line scrolls by grapheme. An edit that
-exceeds the byte limit leaves the whole previous value intact. Decimal
-input uses the engine numeric parser. The TUI cycles Boolean previews
-but always parses Boolean edits in word format. The desktop parses
-each draft in the selected format, including Boolean digits in the
-chosen base.
+to leave space for fields in small terminals. A growable session buffer
+stores each visited field's exact UTF-8 name and display index. On a
+refresh or item change the viewer looks up names again and clamps each
+index to the available formats. Selecting a nested field clears the
+choice for its name. Clearing item focus clears the history. These
+choices leave the project's saved preview settings unchanged.
+
+The editor supports UTF-8 strings, integers and floats in either byte
+order, fixed arrays of those numbers, and single `bool8` and `bool32`
+values. The pinned TUI submits decimal input with `ContainerType::None`.
+This port keeps the field’s numeric element count as the desktop does,
+so entering a single number cannot collapse an array. Backspace removes
+one scalar like Rust's `String::pop`. The pending line scrolls by
+grapheme. An edit that exceeds the byte limit leaves the whole previous
+value intact. Decimal input uses the engine numeric parser. The TUI
+cycles Boolean previews but always parses Boolean edits in word format.
+The desktop parses each draft in the selected format, including Boolean
+digits in the chosen base.
 Read-only, nested and unsupported fields reject input. Linux submits the
 typed details command except for directory names. Windows uses the
 typed value for individual fields and the rename command for both files
