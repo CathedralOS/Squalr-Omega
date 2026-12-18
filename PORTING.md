@@ -384,10 +384,11 @@ types and layouts by the current plugin flags, preserving the generation.
 Only metadata is registered here. Plugin execution is a separate concern.
 
 As in Rust, task list and cancel return empty responses. Cancellation
-removes an exact match and accepts missing keys. Registered task IDs
-are still limited to 256 bytes and the manager holds 64 tasks. The CLI
-and desktop treat longer cancellation keys as misses without truncating
-them to the ID of another task.
+removes an exact match and accepts missing keys. The manager still
+holds 64 tasks with registered IDs of up to 256 bytes. The CLI, HTTP
+and desktop borrow the complete cancellation ID from the parser through
+synchronous dispatch. A longer key cannot cancel a task whose ID is a
+prefix of that key. The CLI omits Rust's debug log for empty task replies.
 
 The desktop and CLI share the engine API's help and error formatter.
 The desktop logs compact help and version messages at Info and parser
@@ -1331,9 +1332,9 @@ the sources in order and keep completed copies if another source fails.
 
 The CLI decodes the pinned Rust `PrivilegedCommand` tags for registry
 `GetMetadata` and `SetProjectSymbols`, plugin `List`, `SetEnabled` and
-`SetOrder`, and `List` and `Set` in the general, memory and scan settings
-scopes. These requests enter the engine as typed commands. The text
-command form remains a port extension.
+`SetOrder`, trackable task `List` and `Cancel`, and `List` and `Set` in
+the general, memory and scan settings scopes. These requests enter the
+engine as typed commands. The text command form remains a port extension.
 
 The decoder accepts objects in any field order and sequences in declaration
 order. It records field positions in the body, ignores unknown object
@@ -1364,6 +1365,12 @@ the `Ok`, `Err` and `ReadFailure` variants. Plugin metadata uses the
 declared variant names in the sorted capability and permission sets.
 When a process is open, the port's `OpenedProcessInfo` lacks an embedded
 icon, so the reply contains a null `icon`.
+
+Send `{"TrackableTasks":{"List":{"trackable_tasks_list_request":{}}}}`
+or `{"TrackableTasks":{"Cancel":{"trackable_tasks_cancel_request":{"task_id":"job β"}}}}`
+to `POST /command`. A successful reply uses the corresponding tagged
+response with an empty object and a null registry catalog. Cancellation
+of a missing task has the same acknowledgment as a hit.
 
 Send `{"Registry":{"GetMetadata":{"registry_get_metadata_request":{}}}}`
 to `POST /command` for the current registry. The standalone binding
