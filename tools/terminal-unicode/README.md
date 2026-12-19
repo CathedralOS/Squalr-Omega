@@ -17,6 +17,7 @@ running the generators.
 | unicode-segmentation 1.12.0, `src/tables.rs` | `e229fbbc93599c5df42c174bdf77602ced0789e1e1c73f7b979a725a56c92da1` |
 | unicode-segmentation 1.12.0, `tests/testdata/mod.rs` | `55fb33f7a58da36923124ac94d06030e573f9083eae95300c4ab2012ca899298` |
 | Rust core, `unicode_data.rs` | `a752707da8595375500e314571d9b69f4ecc9c1ec4e390d583cb5685428b6460` |
+| Rust core, `printable.rs` | `491bb78890521eab319bd4c45c6c33ab4c3eedd6aff4b5de2b8ddfda8abe7d78` |
 
 ## Generate the tables
 
@@ -65,6 +66,27 @@ Each key is a non-ASCII scalar. Each value is an uppercase scalar or
 a Rust expansion index with the 0x400000 bit set. The second table
 contains all 102 expansions, each padded with zeroes to three scalars.
 ASCII letters use the direct mapping in `unicode_properties.omg`.
+
+## Generate string diagnostic tables
+
+Serde quotes unexpected strings using Rust debug formatting. The CLI,
+desktop and HTTP server escape nonprinting scalars and grapheme extenders
+in these strings. Keep the property data in sync with the pinned Rust
+toolchain.
+
+```sh
+omega run --psi-work-budget 2000000000 --profile debug_characters \
+  --run-directories-readonly "$RUST_UNICODE::/rust" \
+  tools/terminal-unicode/build.omg > unicode_debug_tables.omg
+```
+
+After a successful run, put the output in
+`squalr-engine-api/src/utils/unicode_debug_tables.omg`. Format the file
+and run the formatter check. The generator reads the compressed spans
+and singleton tables in `printable.rs` and the Grapheme_Extend offsets in
+`unicode_data.rs`. All three outputs use pairs of six-digit hexadecimal
+endpoints with an exclusive upper bound. The generator verifies both
+interval counts and totals before returning success.
 
 ## Check the word splitter
 

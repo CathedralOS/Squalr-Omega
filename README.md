@@ -671,8 +671,10 @@ as `14`. Renaming the module changes the key. For a custom type, enter
 `ps upsert-layout --id Forecast --field day:u8 --field high:u32`.
 Use `ps upsert-resolver --help` for resolver definitions. The CLI and
 Output accept up to 16 KiB of JSON in `--definition-json`, including
-whitespace inside quotes. Successful edits save the catalog to
-`project.json` and update the session registry.
+whitespace inside quotes. An invalid definition reports the problem and
+its line and byte column. For example, `{}` is missing `root_node` at line
+1, column 2. Successful edits save the catalog to `project.json` and
+update the session registry.
 
 **Catalog deletions run immediately.** Use `ps delete` with a key or
 module, `ps delete-layout` with a type ID or `ps delete-resolver` with

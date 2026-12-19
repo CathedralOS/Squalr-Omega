@@ -81,6 +81,7 @@ public machine syntax(
 ) {
     let previous: u8 = before(input, position);
     transition {
+        position >= input.length && previous == 44 -> message(error, input.length, "EOF while parsing a value"),
         position >= input.length -> message(error, input.length, "EOF while parsing an object"),
         previous == 44 && (input[position] == 125 || input[position] == 93) -> message(error, position + 1, "trailing comma"),
         previous == 34 && input[position] != 125 -> message(error, position + 1, "expected `:`"),
@@ -102,6 +103,82 @@ public machine syntax(
                 }
             },
             false -> 0
+        }
+    }
+}
+
+// On a bad escape the reader stops at its first byte after the slash.
+// Read hex units with the decoder's rules only when forming a diagnostic.
+machine string_error(
+    error: @mutable Diagnostic,
+    input: @[u8],
+    position: u64
+) {
+    transition {
+        position >= input.length -> message(error, input.length, "EOF while parsing a string"),
+        position > 0 && input[position - 1] == 92 && input[position] == 117 -> hex_error(error, input, position + 1),
+        input[position] < 32 -> message(error, position + 1, "control character (\\u0000-\\u001F) found while parsing a string"),
+        _ -> message(error, position + 1, "invalid escape")
+    }
+
+    machine hex_error(
+        error: @mutable Diagnostic,
+        input: @[u8],
+        start: u64
+    ) {
+        let high: u32 = |json|::json_hex_unit(input, start);
+        let slash: u64 = start +| 4;
+        let marker: u64 = slash +| 1;
+        let low: u64 = marker +| 1;
+        transition {
+            start >= input.length || input.length - start < 4 -> message(error, input.length, "EOF while parsing a string"),
+            high > 0xFFFF -> message(error, start + 4, "invalid escape"),
+            high >= 0xDC00 && high <= 0xDFFF -> message(error, start + 4, "lone leading surrogate in hex escape"),
+            slash >= input.length -> message(error, input.length, "EOF while parsing a string"),
+            input[slash] != 92 -> message(error, marker, "unexpected end of hex escape"),
+            marker >= input.length -> message(error, input.length, "EOF while parsing a string"),
+            input[marker] != 117 -> message(error, low, "unexpected end of hex escape"),
+            input.length - start < 10 -> message(error, input.length, "EOF while parsing a string"),
+            |json|::json_hex_unit(input, low) > 0xFFFF -> message(error, start + 10, "invalid escape"),
+            _ -> message(error, start + 10, "lone leading surrogate in hex escape")
+        }
+    }
+}
+
+machine malformed(
+    error: @mutable Diagnostic,
+    input: @[u8],
+    start: u64,
+    position: u64
+) {
+    transition {
+        start >= input.length -> message(error, input.length, "EOF while parsing a value"),
+        input[start] == 34 -> string_error(error, input, position),
+        input[start] == 110 -> keyword(error, input, start, "null", 0),
+        input[start] == 116 -> keyword(error, input, start, "true", 0),
+        input[start] == 102 -> keyword(error, input, start, "false", 0),
+        input[start] == 45 || (input[start] >= 48 && input[start] <= 57) -> {
+            transition position >= input.length {
+                true -> message(error, input.length, "EOF while parsing a value"),
+                false -> message(error, position + 1, "invalid number")
+            }
+        },
+        _ -> syntax(error, input, position)
+    }
+
+    machine keyword(
+        error: @mutable Diagnostic,
+        input: @[u8],
+        index: u64,
+        literal: @[u8],
+        matched: u64
+    )
+        terminates by (matched, literal.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition {
+            index >= input.length -> message(error, input.length, "EOF while parsing a value"),
+            matched >= literal.length || input[index] != literal[matched] -> message(error, index + 1, "expected ident"),
+            _ -> keyword(error, input, index + 1, literal, matched + 1)
         }
     }
 }
@@ -216,16 +293,20 @@ public machine unknown(
     expected: @[u8]
 ) {
     mutable reader: |json|::JsonReader = |json|::JsonReader { cursor: position, .. };
-    _ = |json|::json_reader_try_consume_byte(@mutable reader, input, 123);
+    let tagged: bool = |json|::json_reader_try_consume_byte(@mutable reader, input, 123);
     let byte: u8 = |json|::json_reader_peek_byte(@mutable reader, input);
     let start: u64 = reader.cursor;
     transition {
         !(error.kind in Kind::None) -> {},
+        start >= input.length -> message(error, input.length, "EOF while parsing a value"),
+        // A brace cannot close an array of positional arguments. A
+        // trailing comma in a map is diagnosed while reading its keys.
+        !tagged && byte == 125 -> message(error, start +| 1, "expected value"),
         byte != 34 -> syntax(error, input, start),
         _ -> {
             |json|::json_reader_skip_value(@mutable reader, input);
             transition reader.failed {
-                true -> syntax(error, input, reader.cursor),
+                true -> string_error(error, input, reader.cursor),
                 false -> {
                     record(error, Kind::Unknown, reader.cursor, expected);
                     error.start = start;
@@ -249,7 +330,7 @@ public machine invalid(
         true -> {
             |json|::json_reader_skip_value(@mutable reader, input);
             match reader.failed {
-                true -> syntax(error, input, reader.cursor),
+                true -> malformed(error, input, start, reader.cursor),
                 false -> {
                     let offset: u64 = match byte == 123 || byte == 91 {
                         true -> start,
@@ -419,7 +500,36 @@ machine report(
         },
         |fields|::ReadProblem::Short { count as received } -> invalid_length(error, offset, received, names.length, shape),
         |fields|::ReadProblem::Extra -> {
-            message(error, offset +| 1, "trailing characters");
+            match offset >= input.length || input[offset] == 93 {
+                true -> syntax(error, input, offset),
+                false -> message(error, offset + 1, "trailing characters")
+            };
+            false
+        },
+        |fields|::ReadProblem::Key { start } -> {
+            match {
+                start < input.length && input[start] == 34 -> string_error(error, input, offset),
+                start < input.length && input[start] != 125 -> message(error, start + 1, "key must be a string"),
+                _ -> syntax(error, input, start)
+            };
+            false
+        },
+        |fields|::ReadProblem::Value { start } -> {
+            malformed(error, input, start, offset);
+            false
+        },
+        |fields|::ReadProblem::ObjectEnd -> {
+            match offset < input.length {
+                true -> message(error, offset + 1, "expected `,` or `}`"),
+                false -> message(error, input.length, "EOF while parsing an object")
+            };
+            false
+        },
+        |fields|::ReadProblem::ListEnd -> {
+            match offset < input.length {
+                true -> message(error, offset + 1, "expected `,` or `]`"),
+                false -> message(error, input.length, "EOF while parsing a list")
+            };
             false
         },
         |fields|::ReadProblem::WrongShape -> invalid(error, input, offset, shape),
