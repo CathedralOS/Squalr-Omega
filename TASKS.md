@@ -9,10 +9,10 @@ and upstream.json.
   the 32-offset freeze target limit for project-item activation.
   Lift the 16,384 PID snapshot and 256-row process list response limits.
 - **PROJECT-SYMBOLS.** Lift the module, layout, resolver and field limits,
-  including the 16 KiB resolver command argument, the 32-byte nested
-  type identifier limit and the path, link and name bounds on stored
-  chains. Match Rust's first error for malformed nested JSON and escaped
-  Unicode, including positions for incomplete surrogate pairs.
+  including 256-byte resolver IDs, 32-byte nested type identifiers and
+  the path, link and name bounds on stored chains. Match Rust's first
+  error for malformed nested JSON and escaped Unicode, including positions
+  for incomplete surrogate pairs.
 - **CLI-INPUT-PARITY.** Match Rust error streams and system-specific causes
   on stdin, HTTP resolution and bind failures. Lift remaining command-specific
   token limits, symbolic struct bounds and field error length limits.
