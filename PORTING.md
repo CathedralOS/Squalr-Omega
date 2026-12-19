@@ -1574,8 +1574,21 @@ links keep their stored spelling.
 
 The current arena holds eight paths per definition, 64 links per chain
 and 256 bytes per module or symbol name. The decoder rejects larger
-values. The CLI upsert command still reports a generic parse failure for
-invalid definition JSON.
+values. Resolver upserts trim the ID for storage and echo the supplied
+ID in the command response. The CLI and desktop Output show the decoder's
+first error with its line and byte column in the original JSON argument.
+The HTTP writer escapes the same diagnostic inside its JSON envelope.
+Unexpected strings use the pinned Rust debug character tables, so
+nonprinting characters and combining marks appear as Unicode escapes.
+The generator and input checksums are in `tools/terminal-unicode`.
+
+A failed resolver upsert owns its message until the last consumer
+releases the response. The executor measures JSON diagnostics before
+allocating pages so quoted values can exceed 512 bytes. Successful
+responses allocate no error storage. Allocation failure gets a fixed
+message. If the decoder reaches a storage limit without a diagnostic,
+the command reports a generic parse failure. Malformed nested values
+can still differ from Rust in which syntax error takes precedence.
 
 Layout upserts sort identifiers stably using ASCII case folding. Renames
 and deletions retarget exact type references in claims, module fields and

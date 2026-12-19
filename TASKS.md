@@ -11,7 +11,8 @@ and upstream.json.
 - **PROJECT-SYMBOLS.** Lift the module, layout, resolver and field limits,
   including the 16 KiB resolver command argument, the 32-byte nested
   type identifier limit and the path, link and name bounds on stored
-  chains. Match the pinned JSON parser's error detail.
+  chains. Match Rust's first error for malformed nested JSON and escaped
+  Unicode, including positions for incomplete surrogate pairs.
 - **CLI-INPUT-PARITY.** Match Rust error streams and system-specific causes
   on stdin, HTTP resolution and bind failures. Lift remaining command-specific
   token limits, symbolic struct bounds and field error length limits.

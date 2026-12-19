@@ -1,3 +1,8 @@
+use {omega}/language/core/memory/run.omg;
+use {squalr_engine_api}/src/utils/edit_buffer.omg;
+use {squalr_engine_api}/src/utils/json_codec.omg as json;
+use {squalr_engine_api}/src/utils/json_diagnostic.omg as diagnostic;
+use {squalr_engine_api}/src/utils/json_diagnostic_text.omg as diagnostic_text;
 use {system}/virtual_memory.omg as vm;
 use {squalr_engine_api}/src/utils/error_message.omg as errors;
 use src/services/projects/project_symbol_resolver_mutation.omg as mutations;
@@ -15,8 +20,7 @@ use {squalr_engine_session}/src/projects/project_manager.omg;
 use src/command_executors/project_symbols/project_symbol_catalog_persistence.omg;
 
 // Port of command_executors/project_symbols/upsert_resolver/project_symbols_upsert_resolver_request_executor.rs —
-// parses a JSON SymbolicResolverDefinition (Literal, LocalField, TypeSize,
-// Binary, Conditional), validates rename conflicts, upserts into the opened
+// parses a JSON SymbolicResolverDefinition, validates rename conflicts, upserts into the opened
 // project's symbol catalog, saves to disk, and syncs the privileged registry.
 public data ProjectSymbolsUpsertResolverRequestExecutor {}
 
@@ -35,18 +39,20 @@ public machine project_symbols_upsert_resolver_request_executor_execute(
     let raw_id: @[u8] = |project_symbols_upsert_resolver_request|::project_symbols_upsert_resolver_request_get_resolver_id(request);
     let trimmed_id: @[u8] = |project_symbol_catalog_persistence|::sym_trim_slice(raw_id);
     transition trimmed_id.length > 0 {
-        true -> blocks? parse_and_apply(engine_unprivileged_state, engine_privileged_state, request, trimmed_id),
+        true -> blocks? parse_and_apply(engine_unprivileged_state, engine_privileged_state, request, raw_id),
         false -> fail(raw_id, "Resolver id is required.")
     }
 
     machine fail(
         resolver_id: @[u8],
         msg: @[u8]
-    ) -> |project_symbols_upsert_resolver_response|::ProjectSymbolsUpsertResolverResponse {
-        mutable response: |project_symbols_upsert_resolver_response|::ProjectSymbolsUpsertResolverResponse = |project_symbols_upsert_resolver_response|::project_symbols_upsert_resolver_response_new();
-        |project_symbols_upsert_resolver_response|::project_symbols_upsert_resolver_response_set_resolver_id(@mutable response, resolver_id);
-        |project_symbols_upsert_resolver_response|::project_symbols_upsert_resolver_response_set_error(@mutable response, msg);
-        (response)
+    ) -> |project_symbols_upsert_resolver_response|::ProjectSymbolsUpsertResolverResponse
+        reaches |vm|::OsPageMemory
+        crashes? Abort
+        crashes? Trap
+    {
+        let plain: |diagnostic|::Diagnostic = |diagnostic|::Diagnostic { .. };
+        store_error(resolver_id, msg, @plain, msg.length)
     }
 
     machine succeed(
@@ -55,7 +61,99 @@ public machine project_symbols_upsert_resolver_request_executor_execute(
         mutable response: |project_symbols_upsert_resolver_response|::ProjectSymbolsUpsertResolverResponse = |project_symbols_upsert_resolver_response|::project_symbols_upsert_resolver_response_new();
         |project_symbols_upsert_resolver_response|::project_symbols_upsert_resolver_response_set_success(@mutable response, true);
         |project_symbols_upsert_resolver_response|::project_symbols_upsert_resolver_response_set_resolver_id(@mutable response, resolver_id);
-        (response)
+        move response
+    }
+
+    machine invalid_definition(
+        resolver_id: @[u8],
+        input: @[u8],
+        error: @|diagnostic|::Diagnostic
+    ) -> |project_symbols_upsert_resolver_response|::ProjectSymbolsUpsertResolverResponse
+        reaches |vm|::OsPageMemory
+        crashes? Abort
+        crashes? Trap
+    {
+        mutable measure: |json|::JsonWriter = |json|::json_writer_measure(false);
+        mutable scratch: [u8; 1];
+        write_diagnostic(error, input, @mutable measure, @mutable scratch[..]);
+        transition |json|::json_writer_ok(@measure) {
+            true -> store_error(resolver_id, input, error, |json|::json_writer_len(@measure)),
+            false -> fail(resolver_id, "Failed to parse resolver definition JSON.")
+        }
+    }
+
+    machine store_error(
+        resolver_id: @[u8],
+        input: @[u8],
+        error: @|diagnostic|::Diagnostic,
+        length: u64
+    ) -> |project_symbols_upsert_resolver_response|::ProjectSymbolsUpsertResolverResponse
+        reaches |vm|::OsPageMemory
+        crashes? Abort
+        crashes? Trap
+    {
+        transition length > 0 && length <= 18446744073709547520u64 {
+            true -> {
+                transition |vm|::VirtualMemoryHost::try_allocate(|vm|::page_round_up_4k(length)) {
+                    |vm|::VirtualMemoryResult::Ok { extent } -> {
+                        mutable buffer: |edit_buffer|::EditBuffer = |edit_buffer|::open(move extent);
+                        let valid: bool = encode_error(error, input, |run|::Run::as_mut_slice(@mutable buffer.bytes), length);
+                        transition valid {
+                            true ->
+                                |project_symbols_upsert_resolver_response|::failed(
+                                    resolver_id,
+                                    |project_symbols_upsert_resolver_response|::ResolverError::Text { buffer: move buffer, length: length }
+                                ),
+                            false -> {
+                                |edit_buffer|::close(move buffer);
+                                unavailable(resolver_id)
+                            }
+                        }
+                    },
+                    |vm|::VirtualMemoryResult::Failed { .. } -> unavailable(resolver_id)
+                }
+            },
+            false -> unavailable(resolver_id)
+        }
+    }
+
+    machine unavailable(
+        resolver_id: @[u8]
+    ) -> |project_symbols_upsert_resolver_response|::ProjectSymbolsUpsertResolverResponse {
+        |project_symbols_upsert_resolver_response|::failed(resolver_id, |project_symbols_upsert_resolver_response|::ResolverError::Unavailable)
+    }
+
+    machine encode_error(
+        error: @|diagnostic|::Diagnostic,
+        input: @[u8],
+        out: @mutable [u8],
+        expected: u64
+    ) -> bool {
+        mutable writer: |json|::JsonWriter = |json|::json_writer_new(false);
+        write_error(error, input, @mutable writer, out);
+        |json|::json_writer_ok(@writer) && |json|::json_writer_len(@writer) == expected
+    }
+
+    machine write_error(
+        error: @|diagnostic|::Diagnostic,
+        input: @[u8],
+        writer: @mutable |json|::JsonWriter,
+        out: @mutable [u8]
+    ) {
+        transition error.kind in |diagnostic|::Kind::None {
+            true -> |json|::json_writer_write_raw(writer, out, input),
+            false -> write_diagnostic(error, input, writer, out)
+        }
+    }
+
+    machine write_diagnostic(
+        error: @|diagnostic|::Diagnostic,
+        input: @[u8],
+        writer: @mutable |json|::JsonWriter,
+        out: @mutable [u8]
+    ) {
+        |json|::json_writer_write_raw(writer, out, "Invalid resolver definition JSON: ");
+        |diagnostic_text|::write(error, input, |diagnostic_text|::Encoding::Plain, writer, out);
     }
 
     machine parse_and_apply(
@@ -73,10 +171,11 @@ public machine project_symbols_upsert_resolver_request_executor_execute(
     {
         let json_bytes: @[u8] = |project_symbols_upsert_resolver_request|::project_symbols_upsert_resolver_request_get_resolver_definition_json(request);
         mutable def: |symbolic_resolver_definition|::SymbolicResolverDefinition = |symbolic_resolver_definition|::symbolic_resolver_definition_new_empty();
-        let parsed_definition: bool = |codec|::decode_resolver_json(json_bytes, @mutable def);
+        mutable error: |diagnostic|::Diagnostic = |diagnostic|::Diagnostic { .. };
+        let parsed_definition: bool = |codec|::decode_resolver_json(json_bytes, @mutable def, @mutable error);
         transition parsed_definition {
             true -> blocks? check_project(engine_unprivileged_state, engine_privileged_state, request, resolver_id, @def),
-            false -> fail(resolver_id, "Failed to parse resolver definition JSON.")
+            false -> invalid_definition(resolver_id, json_bytes, @error)
         }
     }
 
@@ -116,7 +215,7 @@ public machine project_symbols_upsert_resolver_request_executor_execute(
         crashes? Trap
     {
         let descriptor: |symbolic_resolver_descriptor|::SymbolicResolverDescriptor = |symbolic_resolver_descriptor|::symbolic_resolver_descriptor_new(
-            resolver_id,
+            |project_symbol_catalog_persistence|::sym_trim_slice(resolver_id),
             def
         );
         let has_orig: bool = |project_symbols_upsert_resolver_request|::project_symbols_upsert_resolver_request_has_original_resolver_id(request);
