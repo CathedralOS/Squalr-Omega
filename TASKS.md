@@ -58,7 +58,9 @@ and upstream.json.
   memory and code viewer commands for items and symbols.
   Connect live item previews to virtual snapshots. Port activation to
   Windows and the project store to macOS. Verify successful item promotion
-  on Windows once a process provider is available.
+  on Windows once process opening is available. Lift the Windows process
+  display name limit, match Unicode case folding in name queries and add
+  process icons.
   Connect plugin changes to process activation.
   Verify interactive terminal modes and resize events on macOS and
   ARM64 hosts.

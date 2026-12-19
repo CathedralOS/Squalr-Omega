@@ -804,7 +804,7 @@ deleting a symbol the TUI checks that the selected row still has the same
 locator. With five or fewer content rows the TUI shortens the header to
 keep the selection visible. Promotion leaves overwrite disabled and
 requires an open process, as in the pinned executor. Windows displays
-the executor's refusal because its process provider is still missing.
+the executor's refusal because it cannot yet open a process.
 
 Struct Viewer borrows one selected item's property list on Linux and Windows. It
 checks the tree path and project slot before reading or changing a field.
@@ -863,19 +863,31 @@ hex or binary preview cannot be parsed as decimal. An unquoted `r`
 refreshes only when there are no unsaved edits. Ctrl+V quotes the next
 printable character.
 
-The Linux Process Selector loads synchronously at startup and on request.
-The standalone engine fills a caller-provided slice through the process
-list executor. The pane holds rows and visible indices in page-backed
-storage for the provider's full 16,384 PID snapshot. It flags partial
-lists and retains selection by PID across refreshes. The CLI response
-still holds 256 rows. The Linux provider reads the name between the
+On Linux and Windows the Process Selector loads synchronously at startup
+and on request. The engine fills a caller-provided slice through the process
+list executor. The pane stores up to 16,384 rows and their visible indices
+in page-backed storage. It flags partial lists and retains selection by PID
+across refreshes. The CLI response still holds 256 rows. The Linux provider reads the name between the
 opening and final closing parentheses in `/proc/<pid>/stat`, preserving
 spaces and parentheses within the name.
 
-The first successful process open focuses Project Explorer. Subsequent
-opens refresh the active tree without moving focus. Symbol promotion
-uses the same opened process in the standalone engine. Windows and
-macOS still lack process providers.
+On Windows, Omega's system library supplies the process IDs and UTF-8
+executable names. The provider grows temporary row and name buffers until
+the snapshot fits, then marks the owners of visible top-level windows.
+It applies the request filters before the row limit. The TUI filters the
+returned rows locally as the search changes.
+
+The pane reports a partial list if the window walk is incomplete, more
+than 16,384 matching rows arrive or a name exceeds the 256-byte display
+field. The displayed prefix ends on a UTF-8 character boundary. The TUI
+uses ASCII case folding like the pinned Rust pane. The provider also uses
+ASCII for case-insensitive requests, where Rust uses Unicode lowercase.
+The provider supplies no icons.
+
+On Linux, the first successful process open focuses Project Explorer.
+Subsequent opens refresh the active tree without moving focus. Symbol
+promotion uses the same opened process in the standalone engine. Windows
+cannot yet open a process. macOS still lacks a process provider.
 
 The TUI reads all three settings categories at standalone startup. F3 uses
 the CLI's typed list and set executors synchronously. Edits send the full

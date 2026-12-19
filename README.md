@@ -930,6 +930,15 @@ and releases the allocation. It also checks Struct Viewer display formats
 after a refresh, a field reorder and a change of field type. It needs no
 saved projects. Exit code 0 means all checks passed.
 
+To check the Windows process selector, build with
+`omega build --profile process_list_check --target windows_x86_64 squalr-tui/build.omg`
+and run `squalr-tui/build/omega-program.exe` under its original name. It
+looks up its own row by PID, filters by name, checks selection after
+refresh, switches to windowed rows and checks the query limits. A
+successful run exits with code 0. Use an Omega build with the [Windows system
+bindings](https://github.com/CathedralOS/Omega/pull/23469) and the
+[borrow lifetime fix](https://github.com/CathedralOS/Omega/pull/23753).
+
 To check the Windows project selector and tree without a console, build with
 `omega build --profile project_list_check squalr-tui/build.omg`. Run
 `squalr-tui/build/omega-program.exe` with `squalr-tui/tests/fixtures/project_list`
@@ -966,14 +975,16 @@ It saves two symbol claims, removes them one at a time with
 `x` and Delete, and reopens the project after each change. It also checks
 the message when promotion requires an open process. The project remains there for inspection.
 
-On Linux, press F4 to select a process. The list starts with all processes.
+On Linux and Windows, press F4 to browse local processes. The list starts
+with all processes.
 Use Up, Down, Home and End to navigate. Press `/` or Up on the first row to
 search by name. Search ignores ASCII case and surrounding spaces. Enter
 or Down keeps the filter, Ctrl+U clears it, and Escape clears it and
 leaves search. Press `r` to refresh or `w` to toggle windowed processes only.
-Enter or `o` opens the selected process. The first successful open takes you
-to Project Explorer. Later opens stay in the selector. An asterisk marks
-the opened process.
+On Linux, Enter or `o` opens the selected process. The first successful
+open takes you to Project Explorer. Later opens stay in the selector. An
+asterisk marks the opened process. Windows supports browsing and selection.
+Trying to open a process there displays an unavailable message.
 
 On Linux and Windows, press F1 to browse saved projects. The list grows
 to fit all valid projects. Use Up, Down, Home and End to select a project

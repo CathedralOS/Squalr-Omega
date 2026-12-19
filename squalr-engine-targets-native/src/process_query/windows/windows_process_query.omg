@@ -1,0 +1,293 @@
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/collections/vec.omg;
+use {omega}/language/core/memory/extent.omg;
+use {omega}/language/core/memory/run.omg;
+use {omega}/language/core/authority/presentation_authority.omg as presentation;
+use {system}/virtual_memory.omg as vm;
+use {system}/process_list.omg as listing;
+use {squalr_engine_api}/src/commands/command_line/args_utils.omg as bytes;
+use {squalr_engine_api}/src/structures/processes/process_info.omg as info;
+use {squalr_engine_targets}/src/process_query/process_query_options.omg as query;
+use {squalr_engine_targets}/src/process_query/process_query_error.omg;
+use {squalr_engine_targets}/src/target_providers.omg as providers;
+
+domain<T> T::ProcessNames;
+
+data Attempt {
+    case Grow;
+    case Listed(count: u64, truncated: bool);
+    case Failed;
+}
+
+// Project each complete OS snapshot into Squalr's filtered process rows.
+// A short scratch allocation must not hide a match late in the snapshot.
+public machine get_processes(
+    options: |query|::ProcessQueryOptions,
+    out: @mutable [|info|::ProcessInfo]
+) -> |providers|::ProcessListOutcome
+    reaches |vm|::OsPageMemory + |listing|::ProcessListHost + |presentation|::WindowManagement
+    crashes? Abort
+    crashes? Trap
+{
+    retry(options, out, 256, 56)
+
+    machine retry(
+        options: |query|::ProcessQueryOptions,
+        out: @mutable [|info|::ProcessInfo],
+        capacity: u64,
+        remaining: u64
+    ) -> |providers|::ProcessListOutcome
+        terminates by remaining
+        crashes? Abort
+        crashes? Trap
+    {
+        transition attempt(options, out, capacity) {
+            Attempt::Listed { count, truncated } -> |providers|::ProcessListOutcome::Listed { count: count, truncated: truncated },
+            Attempt::Grow -> {
+                transition remaining > 0 && capacity <= 9223372036854775807u64 {
+                    true -> retry(options, out, capacity * 2, remaining - 1),
+                    false -> failed()
+                }
+            },
+            Attempt::Failed -> failed()
+        }
+    }
+
+    machine failed(
+    ) -> |providers|::ProcessListOutcome {
+        |providers|::ProcessListOutcome::Failed { error: |process_query_error|::process_query_error_internal() }
+    }
+}
+
+machine attempt(
+    options: |query|::ProcessQueryOptions,
+    out: @mutable [|info|::ProcessInfo],
+    capacity: u64
+) -> Attempt
+    reaches |vm|::OsPageMemory + |listing|::ProcessListHost + |presentation|::WindowManagement
+    crashes? Abort
+    crashes? Trap
+{
+    let row_bytes: u64 = |vm|::page_round_up_4k(capacity *| size_of::<[|listing|::ProcessEntry; 1]>());
+    let name_bytes: u64 = |vm|::page_round_up_4k(capacity *| 64);
+    transition row_bytes > 0 && name_bytes > 0 {
+        true -> {
+            transition |vm|::VirtualMemoryHost::try_allocate(row_bytes) {
+                |vm|::VirtualMemoryResult::Ok { extent } -> {
+                    let rows: |vec|::Vec<|listing|::ProcessEntry> = initialize(|vec|::open::<|listing|::ProcessEntry>(move extent), capacity, 0);
+                    let { live, spare } = move rows;
+                    mutable entries: |run|::Run<|listing|::ProcessEntry in |vec|::VectorPlacement, |listing|::ProcessEntry> in |run|::Run::Live<|listing|::ProcessEntry in |vec|::VectorPlacement, |listing|::ProcessEntry> = move live;
+                    let result: Attempt = with_storage(options, out, |run|::Run::as_mut_slice(@mutable entries), capacity, name_bytes);
+                    let retired: |vec|::Vacant = |run|::Run::retire_plain::<|listing|::ProcessEntry in |vec|::VectorPlacement, |listing|::ProcessEntry>(move entries);
+                    |vm|::VirtualMemoryHost::deallocate(|extent|::merge_vacant_extents(move retired, move spare));
+                    result
+                },
+                |vm|::VirtualMemoryResult::Failed { .. } -> Attempt::Failed
+            }
+        },
+        false -> Attempt::Failed
+    }
+}
+
+machine initialize(
+    rows: |vec|::Vec<|listing|::ProcessEntry>,
+    capacity: u64,
+    index: u64
+) -> |vec|::Vec<|listing|::ProcessEntry>
+    terminates by (index, capacity) -> |nat|::Nat::BoundedDistance
+{
+    let stride: u64 = size_of::<[|listing|::ProcessEntry; 1]>();
+    transition index < capacity && rows.live.count < 18446744073709551615u64 && stride <= rows.spare.length {
+        true -> {
+            let { live, spare } = move rows;
+            let parts: |extent|::VacantExtentParts = |extent|::split_vacant_extent(move spare, stride);
+            let { taken, rest } = move parts;
+            let cell: |run|::Run<|listing|::ProcessEntry in |vec|::VectorPlacement, |listing|::ProcessEntry> in |run|::Run::Live<|listing|::ProcessEntry in |vec|::VectorPlacement, |listing|::ProcessEntry> = |run|::Run::initialize_zeroed::<|listing|::ProcessEntry in |vec|::VectorPlacement, |listing|::ProcessEntry>(move taken);
+            transition cell.count == 1 {
+                true -> {
+                    let more: |vec|::Vec<|listing|::ProcessEntry> = |vec|::Vec {
+                        live: |run|::merge::<|listing|::ProcessEntry in |vec|::VectorPlacement, |listing|::ProcessEntry>(move live, move cell),
+                        spare: move rest
+                    };
+                    initialize(move more, capacity, index + 1)
+                },
+                false -> {
+                    let retired: |vec|::Vacant = |run|::Run::retire_plain::<|listing|::ProcessEntry in |vec|::VectorPlacement, |listing|::ProcessEntry>(move cell);
+                    |vec|::Vec {
+                        live: move live,
+                        spare: |extent|::merge_vacant_extents(move retired, move rest)
+                    }
+                }
+            }
+        },
+        false -> move rows
+    }
+}
+
+machine with_storage(
+    options: |query|::ProcessQueryOptions,
+    out: @mutable [|info|::ProcessInfo],
+    rows: @mutable [|listing|::ProcessEntry],
+    capacity: u64,
+    name_bytes: u64
+) -> Attempt
+    reaches |vm|::OsPageMemory + |listing|::ProcessListHost + |presentation|::WindowManagement
+    crashes? Abort
+    crashes? Trap
+{
+    transition rows.length == capacity {
+        true -> with_rows(options, out, rows, name_bytes),
+        false -> Attempt::Failed
+    }
+}
+
+machine with_rows(
+    options: |query|::ProcessQueryOptions,
+    out: @mutable [|info|::ProcessInfo],
+    rows: @mutable [|listing|::ProcessEntry],
+    name_bytes: u64
+) -> Attempt
+    reaches |vm|::OsPageMemory + |listing|::ProcessListHost + |presentation|::WindowManagement
+    crashes? Abort
+    crashes? Trap
+{
+    transition |vm|::VirtualMemoryHost::try_allocate(name_bytes) {
+        |vm|::VirtualMemoryResult::Ok { extent } -> {
+            mutable names: |run|::Run<u8 in ProcessNames, u8> in |run|::Run::Live<u8 in ProcessNames, u8> = |run|::Run::initialize_zeroed_bytes::<u8 in ProcessNames>(move extent);
+            let result: Attempt = snapshot(options, out, rows, |run|::Run::as_mut_slice(@mutable names));
+            |vm|::VirtualMemoryHost::deallocate(|run|::Run::retire_byte_run(move names));
+            result
+        },
+        |vm|::VirtualMemoryResult::Failed { .. } -> Attempt::Failed
+    }
+}
+
+machine snapshot(
+    options: |query|::ProcessQueryOptions,
+    out: @mutable [|info|::ProcessInfo],
+    rows: @mutable [|listing|::ProcessEntry],
+    names: @mutable [u8]
+) -> Attempt
+    reaches |listing|::ProcessListHost + |presentation|::WindowManagement
+{
+    transition |listing|::ProcessListHost::read(rows, names) {
+        |listing|::ProcessListResult::InsufficientStorage { .. } -> Attempt::Grow,
+        |listing|::ProcessListResult::Error { .. } -> Attempt::Failed,
+        |listing|::ProcessListResult::Complete { count, bytes } -> {
+            transition count <= rows.length && bytes <= names.length {
+                true -> project(@options, out, @mutable rows[0..count], @names[0..bytes]),
+                false -> Attempt::Failed
+            }
+        }
+    }
+}
+
+machine project(
+    options: @|query|::ProcessQueryOptions,
+    out: @mutable [|info|::ProcessInfo],
+    rows: @mutable [|listing|::ProcessEntry],
+    names: @[u8]
+) -> Attempt
+    reaches |presentation|::WindowManagement
+{
+    let limit: u64 = match options.limit {
+        |query|::ProcessQueryLimit::Limited { limit as requested } -> requested,
+        |query|::ProcessQueryLimit::Unlimited -> 18446744073709551615u64
+    };
+    let complete: bool = |listing|::ProcessWindowHost::mark_visible(rows, 65536);
+    collect(options, out, @rows[..], names, limit, 0, 0, !complete)
+}
+
+machine collect(
+    options: @|query|::ProcessQueryOptions,
+    out: @mutable [|info|::ProcessInfo],
+    rows: @[|listing|::ProcessEntry],
+    names: @[u8],
+    limit: u64,
+    index: u64,
+    count: u64,
+    truncated: bool
+) -> Attempt
+    terminates by (index, rows.length) -> |nat|::Nat::BoundedDistance
+{
+    transition index < rows.length && count < limit {
+        true -> {
+            let row: |listing|::ProcessEntry = rows[index];
+            let name: @[u8] = |listing|::name(row, names);
+            transition {
+                !matches(options, row, name) -> collect(options, out, rows, names, limit, index + 1, count, truncated),
+                count >= out.length -> Attempt::Listed { count: count, truncated: true },
+                _ -> {
+                    let length: u64 = prefix(name, 256);
+                    out[count] = |info|::process_info_new_named(row.process_id, name, length, row.has_visible_window);
+                    collect(options, out, rows, names, limit, index + 1, count + 1, truncated || length < name.length)
+                }
+            }
+        },
+        false -> Attempt::Listed { count: count, truncated: truncated }
+    }
+}
+
+// Keep the existing ProcessInfo width without splitting a UTF-8 scalar.
+machine prefix(
+    name: @[u8],
+    end: u64
+) -> u64
+    terminates by end
+{
+    transition {
+        end >= name.length -> name.length,
+        end == 0 || (name[end] & 192u8) != 128u8 -> end,
+        _ -> prefix(name, end - 1)
+    }
+}
+
+machine matches(
+    options: @|query|::ProcessQueryOptions,
+    row: |listing|::ProcessEntry,
+    name: @[u8]
+) -> bool {
+    let id_matches: bool = match options.required_process_id {
+        |query|::RequiredProcessId::Any -> true,
+        |query|::RequiredProcessId::Required { process_id } -> row.process_id == process_id
+    };
+    transition id_matches && (!options.require_windowed || row.has_visible_window) {
+        true -> {
+            transition options.search_name {
+                |query|::ProcessNameSearch::Any -> true,
+                |query|::ProcessNameSearch::Named { name as term, name_len } -> {
+                    transition name_len <= 256 {
+                        true -> contains (name, @term[0..name_len], options.match_case, 0),
+                        false -> false
+                    }
+                }
+            }
+        },
+        false -> false
+    }
+
+    machine contains(
+        name: @[u8],
+        term: @[u8],
+        match_case: bool,
+        start: u64
+    ) -> bool
+        terminates by (start, name.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition {
+            term.length == 0 -> true,
+            start >= name.length || term.length > name.length - start -> false,
+            _ -> {
+                let candidate: @[u8] = @name[start..start + term.length];
+                let equal: bool = match match_case {
+                    true -> |bytes|::arg_bytes_equal(candidate, term),
+                    false -> |bytes|::arg_bytes_equal_ignore_ascii_case(candidate, term)
+                };
+                transition equal {
+                    true -> true,
+                    false -> contains (name, term, match_case, start + 1)
+                }
+            }
+        }
+    }
+}
