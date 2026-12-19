@@ -670,11 +670,11 @@ The offset in a key is hexadecimal. The decimal offset 20 above appears
 as `14`. Renaming the module changes the key. For a custom type, enter
 `ps upsert-layout --id Forecast --field day:u8 --field high:u32`.
 Use `ps upsert-resolver --help` for resolver definitions. The CLI and
-Output accept up to 16 KiB of JSON in `--definition-json`, including
-whitespace inside quotes. An invalid definition reports the problem and
-its line and byte column. For example, `{}` is missing `root_node` at line
-1, column 2. Successful edits save the catalog to `project.json` and
-update the session registry.
+Output accept `--definition-json` values longer than 16 KiB and preserve
+whitespace inside quotes. Resolver IDs still have a 256-byte limit.
+An invalid definition reports its line and byte column. For example,
+`{}` is missing `root_node` at line 1, column 2. Successful edits save
+the catalog to `project.json` and update the session registry.
 
 **Catalog deletions run immediately.** Use `ps delete` with a key or
 module, `ps delete-layout` with a type ID or `ps delete-resolver` with
@@ -792,9 +792,9 @@ the opening brace. The same project edits should pass.
 The check requires that root. It lists the empty directory, creates
 a project at the root and opens it with no arguments. It edits a module
 and a standalone symbol, adds a layout and a resolver with a definition
-longer than 2 KiB, checks the registry and reopens the project to verify
-the saved catalog. It removes those
-entries and checks the empty catalog after another reopen. It sets and
+longer than 32 KiB, checks the registry and reopens the project to verify
+the saved catalog. It removes those entries and checks the empty catalog
+after another reopen. It sets and
 clears properties, grows a file past 64 KiB, checks that selection follows
 a batch rename with colliding filenames and forces a failed save. It
 reopens the files to verify the text and the previous value of the
