@@ -415,6 +415,11 @@ outside the port.
 
 ### Graphical desktop
 
+For Windows desktop builds, use an Omega compiler that includes the
+[native buffer access fix](https://github.com/CathedralOS/Omega/pull/24702).
+Earlier versions can reject the writable buffers used to locate the
+Documents folder and measure text.
+
 The desktop uses [Omega window input](https://github.com/CathedralOS/Omega/pull/24265)
 for navigation, text editing, pointer motion, buttons and scrolling.
 The command bar, project name field and property editor share logical

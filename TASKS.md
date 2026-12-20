@@ -78,10 +78,6 @@ and upstream.json.
   Verify moving a live window between monitors with different DPIs.
 - **UPSTREAM-OMEGA-COMPILER-BLOCKERS.** Track and clear remaining upstream
   `CathedralOS/Omega` issues affecting standalone package checks and execution:
-  - Resolve the checker's unresolved memory accesses at Windows native
-    boundaries. Omega `ad348961fb` stops the default desktop build in
-    `windows_project_list.omg` at `default_root` and the `desktop_dpi_check`
-    build in `windows_gdi.omg` at `label`. Both reproduce on `6e67452751`.
   - Stage 05 (`05_prepared-typed-trees-to-lowered-program`) `ForeignIdentity`
     ICE on standalone `squalr-engine-projects/build.omg`. The standalone
     `squalr-engine-api/build.omg` check needs a general binder or region
