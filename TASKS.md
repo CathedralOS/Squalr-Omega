@@ -10,9 +10,10 @@ and upstream.json.
   Lift the 16,384 PID snapshot and 256-row process list response limits.
 - **PROJECT-SYMBOLS.** Lift the module, layout, resolver and field limits,
   including 256-byte resolver IDs, 32-byte nested type identifiers and
-  the path, link and name bounds on stored chains. Match Rust's first
-  error for malformed nested JSON and escaped Unicode, including positions
-  for incomplete surrogate pairs.
+  the path, link and name bounds on stored chains. Verify the full HTTP
+  error bodies for malformed nested JSON and incomplete surrogate pairs.
+  Match Rust's error priority when an earlier field has a schema error
+  and a later field has invalid syntax.
 - **CLI-INPUT-PARITY.** Match Rust error streams and system-specific causes
   on stdin, HTTP resolution and bind failures. Lift remaining command-specific
   token limits, symbolic struct bounds and field error length limits.

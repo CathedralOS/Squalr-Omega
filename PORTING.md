@@ -1412,6 +1412,14 @@ Only the schema label is copied. The reader retains offsets into the
 body for user input, so even an unknown tag longer than 4 KiB reaches
 the same measured response writer as a successful command.
 
+When scanning a nested value, the reader keeps the failing token and
+the cursor where scanning stopped. For a malformed UTF-16 escape the
+diagnostic counts bytes the way the pinned `serde_json::from_slice`
+does. It consumes all four available bytes of a hex unit, even if the
+first digit is invalid. A truncated unit ends at EOF. A high surrogate
+followed by a closing quote includes that quote in the reported column.
+The plain message and its JSON encoding share the same location.
+
 For numeric errors the CLI uses the conversion order of the pinned
 `serde_json` 1.0.149. JSON integer tokens stay exact through `u64::MAX`
 on the positive side and `i64::MIN` on the negative side. Negative zero,
