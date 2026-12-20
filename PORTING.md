@@ -1412,6 +1412,17 @@ Only the schema label is copied. The reader retains offsets into the
 body for user input, so even an unknown tag longer than 4 KiB reaches
 the same measured response writer as a successful command.
 
+For tagged requests, the decoder checks supplied fields in input order.
+It saves errors found while locating a nested request, then checks that
+request before reporting a duplicate field or malformed value that follows
+it. For example, if a plugin update supplies a number for `is_enabled`
+before a broken `plugin_id` string, the response reports the number. A
+wrongly typed array or object is identified at its opening delimiter.
+The request tests compare complete response bodies, including the line
+and byte column. A separate pass decodes the contents of project symbol
+catalogs. An earlier schema error inside a catalog can still be masked by
+a later syntax error in that catalog.
+
 When scanning a nested value, the reader keeps the failing token and
 the cursor where scanning stopped. For a malformed UTF-16 escape the
 diagnostic counts bytes the way the pinned `serde_json::from_slice`
