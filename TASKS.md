@@ -10,18 +10,17 @@ and upstream.json.
   Lift the 16,384 PID snapshot and 256-row process list response limits.
 - **PROJECT-SYMBOLS.** Lift the module, layout, resolver and field limits,
   including 256-byte resolver IDs, 32-byte nested type identifiers and
-  the path, link and name bounds on stored chains. Verify the full HTTP
-  error bodies for malformed nested JSON and incomplete surrogate pairs.
-  Match Rust's error priority when an earlier field has a schema error
-  and a later field has invalid syntax.
+  the path, link and name bounds on stored chains. Match Rust's error
+  priority within a project symbol catalog when a schema error precedes
+  invalid syntax in a later field.
 - **CLI-INPUT-PARITY.** Match Rust error streams and system-specific causes
   on stdin, HTTP resolution and bind failures. Lift remaining command-specific
   token limits, symbolic struct bounds and field error length limits.
   Verify command-specific request construction against the pinned definitions.
   Support concurrent HTTP clients and the pinned server's 30-second read
   timeout.
-  Match serde_json error priority for malformed or multiply invalid
-  requests.
+  Match serde_json error priority for remaining multiply invalid inputs,
+  including malformed enum tags and nested settings variants.
   Serialize the remaining HTTP results beyond the fixed response buffers
   and carry the opened process icon in plugin replies.
   Forward the remaining engine event families through `GET /events` and

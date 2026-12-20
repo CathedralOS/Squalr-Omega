@@ -144,6 +144,19 @@ omega build --build-dir build/json-diagnostics squalr-engine-api/tests.omg
 
 On Windows run `build/json-diagnostics/omega-program.exe`.
 
+The `HttpRequests` tests use the CLI decoder and HTTP error writer. They
+check the command values and complete JSON error bodies, including requests
+with several bad fields. Run the request tests without starting the server
+by giving Omega the Build entry, the tests and the four HTTP modules. The
+entry imports the normal engine API package.
+
+```bash
+omega build --compare-tests --build-dir build/http-requests --build-input request_tests.omg --build-input tests/http_requests.omg --build-input src/http_ipc/config_requests.omg --build-input src/http_ipc/plugin_requests.omg --build-input src/http_ipc/settings_requests.omg --build-input src/http_ipc/request_error.omg squalr-cli/request_tests.omg
+```
+
+The `http_results` profile also runs these tests alongside the response
+and session checks.
+
 The HTTP result tests cover task listing and cancellation, registry reads,
 project symbol updates, plugins, settings and event polling. They check
 named and positional fields, omitted options, false and zero values,
