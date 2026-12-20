@@ -1419,9 +1419,15 @@ it. For example, if a plugin update supplies a number for `is_enabled`
 before a broken `plugin_id` string, the response reports the number. A
 wrongly typed array or object is identified at its opening delimiter.
 The request tests compare complete response bodies, including the line
-and byte column. A separate pass decodes the contents of project symbol
-catalogs. An earlier schema error inside a catalog can still be masked by
-a later syntax error in that catalog.
+and byte column.
+
+When a rejected registry request contains a project symbol catalog, the
+parser keeps its starting position. The HTTP handler asks the same catalog
+decoder used for valid requests to check for an earlier error. Only a
+diagnostic at an earlier byte replaces the original. The request stays
+rejected even if the catalog is valid. In that case the handler releases
+the temporary pages without dispatching the update. If allocation fails,
+the original error remains available.
 
 When scanning a nested value, the reader keeps the failing token and
 the cursor where scanning stopped. For a malformed UTF-16 escape the

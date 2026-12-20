@@ -10,9 +10,7 @@ and upstream.json.
   Lift the 16,384 PID snapshot and 256-row process list response limits.
 - **PROJECT-SYMBOLS.** Lift the module, layout, resolver and field limits,
   including 256-byte resolver IDs, 32-byte nested type identifiers and
-  the path, link and name bounds on stored chains. Match Rust's error
-  priority within a project symbol catalog when a schema error precedes
-  invalid syntax in a later field.
+  the path, link and name bounds on stored chains.
 - **CLI-INPUT-PARITY.** Match Rust error streams and system-specific causes
   on stdin, HTTP resolution and bind failures. Lift remaining command-specific
   token limits, symbolic struct bounds and field error length limits.
