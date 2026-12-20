@@ -85,9 +85,6 @@ and upstream.json.
     proof for `SymbolicStructResolverLocalCallbacks` in
     `symbolic_struct_resolver.omg`.
   - Recheck Linux filesystem calling policy during package review.
-  - Restore `omega build --target linux_x86_64 squalr-cli/build.omg`.
-    Native lowering rejects a structural reference with
-    `UnsupportedStructuralReference`.
   - Recheck `Vec::push` with a record containing an inline `[u8; 256]`
     name and two `u64` fields backed by a page resource. Resolve the
     `ForeignIdentity` run placement validation failure for `linux_x86_64`.
