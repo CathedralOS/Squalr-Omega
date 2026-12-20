@@ -1021,7 +1021,10 @@ eight-row pane. Expect a warning containing
 On Windows, the TUI needs Omega's
 [mutable record slice fix](https://github.com/CathedralOS/Omega/pull/24855)
 for the process selector. Earlier compilers can reject its window list
-even when building a different pane's checks.
+even when building a different pane's checks. On Linux, use a compiler with
+the [provider access fix](https://github.com/CathedralOS/Omega/pull/24912)
+so the checker can verify the unused Windows process selector without
+installing a Windows provider.
 
 To test the terminal project selector's row storage, run
 `omega build --profile project_rows_check squalr-tui/build.omg` and launch
@@ -1031,6 +1034,16 @@ the last allocated row, verifies that the first project path remains intact
 and releases the allocation. It also checks Struct Viewer display formats
 after a refresh, a field reorder and a change of field type. It needs no
 saved projects. Exit code 0 means all checks passed.
+
+To run the same check under Psi, use Omega with the
+[standalone exit fix](https://github.com/CathedralOS/Omega/pull/24921).
+Earlier versions can reject the unused process exit before the check starts.
+Both commands run without opening an interactive terminal.
+
+```sh
+omega run --profile project_rows_check --target windows_x86_64 --psi-work-budget 100000000 squalr-tui/build.omg
+omega run --profile project_rows_check --target linux_x86_64 --psi-work-budget 100000000 squalr-tui/build.omg
+```
 
 To check the Windows process selector, build with
 `omega build --profile process_list_check --target windows_x86_64 squalr-tui/build.omg`
