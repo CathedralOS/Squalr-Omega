@@ -102,6 +102,16 @@ under `squalr-tests/src/`. Native verification builds the executable in
 the launched compiler's scratch directory. Run the binary separately to
 verify its behavior.
 
+The vector comparison tests check lane order, nonzero byte offsets,
+signed zero, NaN and short input. The focused entry runs the same
+`VectorComparisons` group as the full package. It imports the three
+vector modules without the package's worker callbacks, so both Psi
+and native code can run the tests independently of worker support.
+
+```bash
+omega build --compare-tests --build-dir build/vector-comparisons --build-input vector_tests.omg --build-input tests/vector_comparisons.omg --build-input src/scanners/vector/simd_lanes.omg --build-input src/scanners/vector/simd_lanes_wide.omg --build-input src/scanners/vector/simd_dispatch.omg squalr-engine-scanning/vector_tests.omg
+```
+
 The path tests check project root protection, settings decoding, XDG
 Documents lookup, full paths, generated folder names, the macOS executable
 path buffer and platform-specific file flags on native code and Psi.
