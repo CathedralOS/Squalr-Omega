@@ -440,19 +440,21 @@ The input menu follows `output_context_menu_view.rs`. Cut and Copy need
 selected text. Cut waits for successful clipboard publication before
 deleting the selection. The keyboard also accepts the Windows shortcuts
 Shift+Delete, Ctrl+Insert and Shift+Insert from egui-winit 0.33.3.
-Only an explicit paste reads the clipboard. The desktop copies the
-bounded UTF-16 block into private memory before releasing it. It treats
-CRLF as one line break and replaces each line break with a space for the
-single-line input. Empty text preserves the current selection.
+Only an explicit paste reads the clipboard. The Output prompt, project
+name input and property editor request counted UTF-8 through Omega's
+`ClipboardRead`. A short destination triggers a fresh read into a larger
+allocation. If the clipboard changes, only the successful read supplies
+the text. CRLF becomes one space, as does each remaining CR or LF.
+Empty input and read failures preserve the selection. The fixed-size
+editors still enforce their own insertion limits.
 
 The log's Copy command follows the pinned `build_log_history_copy_text`
 and Windows backend (`arboard` 3.6.1 and `clipboard-win` 5.4.1).
-It joins the messages with LF in temporary UTF-8 storage and converts
-them with `MultiByteToWideChar`. It leaves the terminal zero in a movable
-global memory block for [SetClipboardData](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setclipboarddata).
-The desktop prepares that block before opening the clipboard. A successful
-transfer gives Windows ownership. On failure the desktop frees its block
-and records a local error. Only explicit activation builds the text.
+Only explicit activation joins the messages with LF in temporary UTF-8
+storage. Omega's Windows provider converts the bytes to a terminated
+UTF-16 block before opening the clipboard. The provider transfers the
+block to Windows on success and frees it on failure. Squalr reports a
+failed publication in the local log.
 
 The desktop and TUI share the plugin list service, which applies typed
 command responses and keeps selection by plugin ID. When moving a plugin,

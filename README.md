@@ -431,10 +431,11 @@ Squalr opens its titled window hidden, restores the layout at the monitor's
 DPI, then shows it. Omega's `WindowHost` handles event polling and shutdown.
 The Windows adapter preserves double clicks, drag cancellation, key repeats
 and the pointer position for wheel events. Initial window options, DPI,
-pointer capture, waiting for input, paste, folder picker and software
-drawing still use Windows APIs. Copy and cut send UTF-8 to Omega's
+pointer capture, waiting for input, the folder picker and software drawing
+still use Windows APIs. Copy and cut use Omega's
 [desktop clipboard service](https://github.com/CathedralOS/Omega/pull/24776).
-If a cut cannot publish the text, the editor keeps the selection intact.
+Paste needs [sized clipboard reads](https://github.com/CathedralOS/Omega/pull/24829).
+The editor preserves the selection if cut fails or paste supplies no text.
 
 Run the input checks without opening a window or building the renderer.
 Change the target to test another desktop configuration in Psi.
@@ -836,14 +837,15 @@ It also checks that local and forwarded log messages share the last
 4096 entries in order and that filtered messages take no space. The
 offscreen check reads back the newest error message's color and checks
 scrolling across eviction, resuming at the bottom and clearing the log.
-It verifies the complete UTF-8 log and a private Windows Unicode paste
-sample. A cut with no window owner checks that publication fails without
+It verifies the complete UTF-8 log and private UTF-8 paste samples,
+including an emoji after a CRLF pair that spans two pages. A cut with
+no window owner checks that publication fails without
 opening the clipboard or deleting the selected text. The prompt check
 submits a settings change, recalls it, rejects an invalid value and
 checks the text and severity of help and errors. It copies long help and
 an unknown command with an emoji across a record boundary. It also grows
 the input buffer and selects the final argument of a recalled command
-longer than 4096 bytes. A private Windows text block exercises paste
+longer than 4096 bytes. A private UTF-8 buffer exercises paste
 over a selection that needs a larger allocation. The check grows the undo
 buffer too, then verifies that undo restores the selected text and redo
 restores the paste.
@@ -894,7 +896,7 @@ the new project for editing and leaves exactly two children.
 It checks a mixed-case duplicate through **Save**, submits a case-only
 edit through Enter and verifies that the original spelling remains.
 It verifies Unicode paste and rejects an oversized paste using private
-text blocks. It opens the empty project, creates a folder and two children,
+UTF-8 buffers. It opens the empty project, creates a folder and two children,
 then reopens it to verify the names and order. It submits `project export`
 through Output, reads the JSON back and checks the Explorer path for
 the optional folder request without opening a window. It tests inline rename,
