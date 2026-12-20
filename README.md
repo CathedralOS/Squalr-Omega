@@ -425,14 +425,24 @@ for wheel events. The window, pointer capture, clipboard, folder picker
 and software drawing still use Windows APIs.
 
 Run the input checks without opening a window or building the renderer.
-Change the target to test another desktop configuration in Psi. To compare
-the same tests with a native build on Windows x86-64, replace
-`run --tests --target linux_x86_64` with
-`build --compare-tests --target windows_x86_64 --build-dir build/window-input`.
+Change the target to test another desktop configuration in Psi.
 
 ```sh
 omega run --tests --target linux_x86_64 --build-input input_tests.omg --build-input window_dependency.omg --build-input src/ui/keyboard.omg --build-input src/ui/geometry.omg --build-input src/ui/pointer.omg --build-input src/ui/text_cursor.omg --build-input src/views/output/output_command_state.omg --build-input tests/window_input.omg squalr/input_tests.omg
 ```
+
+Keep the same input files and replace `run --tests --target linux_x86_64`
+to run the checks another way.
+
+| Check | Replacement arguments |
+| --- | --- |
+| Compare Psi with native Windows x86-64 | `build --compare-tests --target windows_x86_64 --build-dir build/window-input` |
+| Build a standalone Linux x86-64 check | `build --profile native_input --target linux_x86_64 --build-dir build/window-input` |
+
+The `native_input` profile supports x86-64 and ARM64 on Windows, Linux and
+macOS. Run `build/window-input/omega-program` (on Windows, `omega-program.exe`)
+on the selected host. Exit code 0 means all six input checks passed.
+The executable needs neither a display nor an Omega installation.
 
 On Windows x86-64, run `omega build squalr/build.omg` and open
 `squalr/build/omega-program.exe`. The default layout has four groups.
