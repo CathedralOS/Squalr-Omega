@@ -63,6 +63,10 @@ and upstream.json.
   Verify interactive terminal modes and resize events on macOS and
   ARM64 hosts.
 - **GUI.** Finish Output dispatch for the remaining command groups.
+  Move window creation, resizing, pointer input, capture and presentation
+  to Omega's portable window host. Preserve DPI, drag cancellation,
+  double clicks, Unicode text measurement and the user-visible title.
+  Replace native clipboard access with a portable service.
   Add the remaining item edits and live previews to Project Explorer.
   Support folder browsing on Linux and macOS.
   Add Struct Viewer runtime properties and scan result selection.
@@ -74,6 +78,13 @@ and upstream.json.
   Verify moving a live window between monitors with different DPIs.
 - **UPSTREAM-OMEGA-COMPILER-BLOCKERS.** Track and clear remaining upstream
   `CathedralOS/Omega` issues affecting standalone package checks and execution:
+  - Resolve the checker's unresolved memory accesses at Windows native
+    boundaries. Omega `ad348961fb` stops the default desktop build in
+    `windows_project_list.omg` at `default_root` and the `desktop_dpi_check`
+    build in `windows_gdi.omg` at `label`. Both reproduce on `6e67452751`.
+  - Recheck `squalr/input_tests.omg` with the README input list and
+    `omega build --compare-tests`. On Windows x86-64, `ad348961fb`
+    fails artifact inspection while matching a selected provider plan.
   - Stage 05 (`05_prepared-typed-trees-to-lowered-program`) `ForeignIdentity`
     ICE on standalone `squalr-engine-projects/build.omg`. The standalone
     `squalr-engine-api/build.omg` check needs a general binder or region
