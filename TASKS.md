@@ -85,19 +85,13 @@ and upstream.json.
     proof for `SymbolicStructResolverLocalCallbacks` in
     `symbolic_struct_resolver.omg`.
   - Recheck Linux filesystem calling policy during package review.
-  - Resolve Psi synchronization admission tag 38, fact 252 in the Windows
-    CLI differential verifier. Reproduce with `omega run --target windows_x86_64
-    --psi-work-budget 100000000 --run-allow ProgramLaunch
-    tools/verify-cli-differential/build.omg -- --self-test`.
-  - Restore `omega build --profile project_rows_check --target linux_x86_64
-    squalr-tui/build.omg`. The checker reports unresolved memory accesses
-    in `windows_process_query.omg` at `project`, which calls
-    `ProcessWindowHost::mark_visible` without a Linux provider.
-  - Verify typed project row allocations with `omega run --profile
-    project_rows_check --target <target> --psi-work-budget 100000000
-    squalr-tui/build.omg` for `windows_x86_64` and `linux_x86_64`.
-    Resolve Windows synchronization admission tag 38, fact 252 and
-    recheck typed runs for fact 253.
+  - Resolve the memory access error at `handle_key` in
+    `squalr-tui/src/app/command_dispatch_settings.omg` on `windows_x86_64`
+    and `linux_x86_64`. Check the full TUI with `omega --check --target
+    <target> squalr-tui/build.omg` and rebuild both shells.
+  - Restore `omega build --target linux_x86_64 squalr-cli/build.omg`.
+    Native lowering rejects a structural reference with
+    `UnsupportedStructuralReference`.
   - Recheck `Vec::push` with a record containing an inline `[u8; 256]`
     name and two `u64` fields backed by a page resource. Resolve the
     `ForeignIdentity` run placement validation failure for `linux_x86_64`.
