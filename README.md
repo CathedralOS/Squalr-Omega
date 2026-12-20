@@ -154,8 +154,18 @@ entry imports the normal engine API package.
 omega build --compare-tests --build-dir build/http-requests --build-input request_tests.omg --build-input tests/http_requests.omg --build-input src/http_ipc/config_requests.omg --build-input src/http_ipc/plugin_requests.omg --build-input src/http_ipc/settings_requests.omg --build-input src/http_ipc/request_error.omg squalr-cli/request_tests.omg
 ```
 
-The `http_results` profile also runs these tests alongside the response
-and session checks.
+The native catalog tests run the project symbol decoder on its own pages.
+They check that a rejected request reports the earliest error, including
+a bad module field before a malformed token. They also check valid catalogs
+followed by invalid input.
+
+```bash
+omega build --build-dir build/http-catalogs --build-input catalog_tests.omg --build-input tests/http_catalogs.omg --build-input src/http_ipc/config_requests.omg --build-input src/http_ipc/plugin_requests.omg --build-input src/http_ipc/settings_requests.omg --build-input src/http_ipc/request_error.omg squalr-cli/catalog_tests.omg
+./build/http-catalogs/omega-program
+```
+
+On Windows run `build/http-catalogs/omega-program.exe`. The `http_results`
+profile also runs both suites alongside the response and session checks.
 
 The HTTP result tests cover task listing and cancellation, registry reads,
 project symbol updates, plugins, settings and event polling. They check
