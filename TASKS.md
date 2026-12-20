@@ -66,8 +66,8 @@ and upstream.json.
   Port hidden startup, resizing, input waiting, pointer capture and
   presentation to the other window providers. Preserve DPI, drag cancellation,
   double clicks, Unicode text measurement and the user-visible title.
-  Move paste to the shared clipboard service without limiting text size.
-  Add Linux clipboard transfer and verify live copy and paste on each OS.
+  Integrate X11 and Wayland clipboard transfer with the Linux event loop.
+  Verify live copy and paste on Windows, macOS and Linux.
   Add the remaining item edits and live previews to Project Explorer.
   Support folder browsing on Linux and macOS.
   Add Struct Viewer runtime properties and scan result selection.
