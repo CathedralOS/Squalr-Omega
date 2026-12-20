@@ -993,10 +993,16 @@ mouse release. Plugin activation remains open.
 
 ### Terminal navigation
 
-Build the shell with `omega build squalr-tui/build.omg`. The current shell
-displays the active workspace, its focus order and the focused pane. It accepts
-VT sequences for F1–F7, Tab, Shift+Tab and Ctrl+Q or Ctrl+C. All three standard
-streams must be attached to an interactive terminal. The shell saves the
+Use an Omega compiler with the [provider result fix](https://github.com/CathedralOS/Omega/pull/25047)
+and [cycle termination fix](https://github.com/CathedralOS/Omega/pull/25077).
+Build the shell with `omega build --build-dir build/tui squalr-tui/build.omg`.
+From an interactive terminal, launch `build/tui/omega-program.exe` on
+Windows or `build/tui/omega-program` on Linux.
+
+The shell displays the active workspace, its focus order and the focused pane.
+It accepts VT sequences for F1–F7, Tab, Shift+Tab and Ctrl+Q or Ctrl+C.
+All three standard streams must be attached to an interactive terminal.
+The shell saves the
 terminal settings, enables raw input and restores the original settings on
 exit. Linux and macOS use termios. Windows reads console input records
 and uses UTF-8 virtual terminal output. The shell polls for input and size
@@ -1010,6 +1016,13 @@ refresh and see the line count. Press `+` or `=` to raise the limit by 25
 or `-` to lower it. The limit starts at 200 and ranges from 25 to 2,000.
 With Output focused, `x` and Delete clear the preview. The next refresh
 restores messages from the session history.
+
+To check navigation without changing saved settings, start on Project
+Workspace, press Tab to focus Output and press `+`. Check that
+`max_lines=225` stays visible after F3 switches to Settings. Shift+Tab
+should focus Settings. Press F5 to switch to Plugins, then Ctrl+Q to
+return to the terminal. With redirected input the shell should instead
+print the interactive terminal requirement and exit with status 1.
 
 To check the log controls, run
 `omega build --profile output_check squalr-tui/build.omg` and start the
