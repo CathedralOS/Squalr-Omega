@@ -431,8 +431,10 @@ Squalr opens its titled window hidden, restores the layout at the monitor's
 DPI, then shows it. Omega's `WindowHost` handles event polling and shutdown.
 The Windows adapter preserves double clicks, drag cancellation, key repeats
 and the pointer position for wheel events. Initial window options, DPI,
-pointer capture, waiting for input, clipboard, folder picker and software
-drawing still use Windows APIs.
+pointer capture, waiting for input, paste, folder picker and software
+drawing still use Windows APIs. Copy and cut send UTF-8 to Omega's
+[desktop clipboard service](https://github.com/CathedralOS/Omega/pull/24776).
+If a cut cannot publish the text, the editor keeps the selection intact.
 
 Run the input checks without opening a window or building the renderer.
 Change the target to test another desktop configuration in Psi.
@@ -834,8 +836,9 @@ It also checks that local and forwarded log messages share the last
 4096 entries in order and that filtered messages take no space. The
 offscreen check reads back the newest error message's color and checks
 scrolling across eviction, resuming at the bottom and clearing the log.
-It verifies the copied message order and the Windows Unicode text block
-in private memory without changing the clipboard. The prompt check
+It verifies the complete UTF-8 log and a private Windows Unicode paste
+sample. A cut with no window owner checks that publication fails without
+opening the clipboard or deleting the selected text. The prompt check
 submits a settings change, recalls it, rejects an invalid value and
 checks the text and severity of help and errors. It copies long help and
 an unknown command with an emoji across a record boundary. It also grows
