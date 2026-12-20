@@ -85,10 +85,6 @@ and upstream.json.
     proof for `SymbolicStructResolverLocalCallbacks` in
     `symbolic_struct_resolver.omg`.
   - Recheck Linux filesystem calling policy during package review.
-  - Resolve the memory access error at `handle_key` in
-    `squalr-tui/src/app/command_dispatch_settings.omg` on `windows_x86_64`
-    and `linux_x86_64`. Check the full TUI with `omega --check --target
-    <target> squalr-tui/build.omg` and rebuild both shells.
   - Restore `omega build --target linux_x86_64 squalr-cli/build.omg`.
     Native lowering rejects a structural reference with
     `UnsupportedStructuralReference`.
