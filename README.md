@@ -425,6 +425,8 @@ for navigation, text editing, pointer motion, buttons and scrolling.
 The command bar, project name field and property editor share logical
 keys and edit UTF-8 at scalar boundaries. Each pane sets its own wheel
 step distance. Pixel and surface scroll events carry distances directly.
+On Windows, use a window package that reads [Shift and Ctrl from each
+mouse message](https://github.com/CathedralOS/Omega/pull/24725).
 The Windows adapter preserves double clicks and the pointer position
 for wheel events. The window, pointer capture, clipboard, folder picker
 and software drawing still use Windows APIs.
