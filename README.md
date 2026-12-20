@@ -142,9 +142,10 @@ and export. They run without opening a dialog on Windows and POSIX hosts.
 omega build --profile launch_options --compare-tests squalr-cli/build.omg
 ```
 
-The engine API tests check the first syntax error inside nested JSON
-fields. They cover keys and values, paired and incomplete UTF-16 escapes,
-missing separators and byte columns after multibyte characters.
+The engine API tests cover decimal array tokens, numeric output buffer
+limits and the first syntax error inside nested JSON fields. They check
+keys and values, paired and incomplete UTF-16 escapes, missing separators
+and byte columns after multibyte characters.
 
 ```bash
 omega run squalr-engine-api/tests.omg
