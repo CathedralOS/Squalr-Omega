@@ -291,6 +291,17 @@ prints the reason before raising `Trap`. For very large projects, raise
 
 ### Linux CLI comparison
 
+Use a compiler with [Omega's borrowed run fix](https://github.com/CathedralOS/Omega/pull/25100).
+For a quick check on Linux x86-64, build in a fresh directory and run
+the following commands from the repository root. Expect version `0.4.0`
+and a general settings object containing `debug_engine_request_delay_ms`.
+
+```bash
+omega build --target linux_x86_64 --build-dir build/cli-check squalr-cli/build.omg
+build/cli-check/omega-program -V
+build/cli-check/omega-program settings general list
+```
+
 Build Rust `squalr-cli` from the exact revision in [upstream.json](upstream.json)
 with its pinned toolchain and lockfile. Set `RUST_CLI` to the absolute path
 of that binary. The native verifier runs 91 checks per CLI with the controlled
