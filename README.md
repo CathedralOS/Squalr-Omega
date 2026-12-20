@@ -420,6 +420,8 @@ For Windows desktop builds, use an Omega compiler that includes the
 and [checked provider argument fix](https://github.com/CathedralOS/Omega/pull/24777).
 Earlier versions can reject the buffers used to locate the Documents
 folder and measure text, or fail when polling the window.
+Project edits also need [single evaluation of transition subjects](https://github.com/CathedralOS/Omega/pull/24889).
+Older compilers can consume a command option twice and reject a valid edit.
 
 The desktop uses [Omega window input](https://github.com/CathedralOS/Omega/pull/24265)
 for navigation, text editing, pointer motion, buttons and scrolling.
@@ -429,8 +431,10 @@ step distance. Pixel and surface scroll events carry distances directly.
 Use an Omega window package with [custom Win32 clients](https://github.com/CathedralOS/Omega/pull/24766).
 Squalr opens its titled window hidden, restores the layout at the monitor's
 DPI, then shows it. Omega's `WindowHost` handles event polling and shutdown.
-The Windows adapter preserves double clicks, drag cancellation, key repeats
-and the pointer position for wheel events. Initial window options, DPI,
+Project buttons use [Omega's text repeat flag](https://github.com/CathedralOS/Omega/pull/24900)
+to distinguish a fresh Space press from a held key.
+The Windows adapter preserves double clicks, drag cancellation and the
+pointer position for wheel events. Initial window options, DPI,
 pointer capture, waiting for input, the folder picker and software drawing
 still use Windows APIs. Copy and cut use Omega's
 [desktop clipboard service](https://github.com/CathedralOS/Omega/pull/24776).
@@ -1013,6 +1017,11 @@ resulting executable. It fills the session history, splits a message
 across the end of its buffer and prints the latest two messages in an
 eight-row pane. Expect a warning containing
 `March fruit Ω`, then the error `Done` and exit code 0.
+
+On Windows, the TUI needs Omega's
+[mutable record slice fix](https://github.com/CathedralOS/Omega/pull/24855)
+for the process selector. Earlier compilers can reject its window list
+even when building a different pane's checks.
 
 To test the terminal project selector's row storage, run
 `omega build --profile project_rows_check squalr-tui/build.omg` and launch
