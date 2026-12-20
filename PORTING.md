@@ -1421,6 +1421,14 @@ wrongly typed array or object is identified at its opening delimiter.
 The request tests compare complete response bodies, including the line
 and byte column.
 
+The four enum fields in `ScanSettingsSetRequest` accept a name or an
+object with that name and a null value. A null field leaves the setting
+unchanged. The decoder checks the name before reading the colon or value,
+so `{"memory_read_mode":{"Other":false}}` reports the unknown mode at the
+closing quote of `Other`. For a known mode, a non-null value fails the
+unit check. After a tagged value, the error column includes any whitespace
+before an unexpected byte.
+
 When a rejected registry request contains a project symbol catalog, the
 parser keeps its starting position. The HTTP handler asks the same catalog
 decoder used for valid requests to check for an earlier error. Only a

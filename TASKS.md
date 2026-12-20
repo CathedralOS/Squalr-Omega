@@ -18,7 +18,7 @@ and upstream.json.
   Support concurrent HTTP clients and the pinned server's 30-second read
   timeout.
   Match serde_json error priority for remaining multiply invalid inputs,
-  including malformed enum tags and nested settings variants.
+  including malformed command tags and nested settings commands.
   Serialize the remaining HTTP results beyond the fixed response buffers
   and carry the opened process icon in plugin replies.
   Forward the remaining engine event families through `GET /events` and
