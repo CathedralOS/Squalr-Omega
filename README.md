@@ -415,6 +415,20 @@ outside the port.
 
 ### Graphical desktop
 
+The desktop uses [Omega window input](https://github.com/CathedralOS/Omega/pull/24265)
+for navigation, keyboard shortcuts and text editing. The Windows adapter
+decodes keys and Unicode text separately. The command bar, project name
+field and property editor share the same logical keys and edit UTF-8 at
+scalar boundaries. The window, pointer capture, clipboard, folder picker
+and software drawing still use Windows APIs.
+
+Run the input checks without opening a window or building the renderer.
+Change the target to test another desktop configuration in Psi.
+
+```sh
+omega run --tests --target linux_x86_64 --build-input input_tests.omg --build-input window_dependency.omg --build-input src/ui/keyboard.omg --build-input src/ui/text_cursor.omg --build-input src/views/output/output_command_state.omg --build-input tests/window_input.omg squalr/input_tests.omg
+```
+
 On Windows x86-64, run `omega build squalr/build.omg` and open
 `squalr/build/omega-program.exe`. The default layout has four groups.
 Choose **File → Select Project** to bring Project Explorer into view.
@@ -916,7 +930,8 @@ For a Windows DPI check, build with
 the current monitor, then draws offscreen at 100%, 125%, 150%, 175%
 and 200%. Exit code 0 confirms window sizing, scaled text, pixel coverage
 and clicks on the rendered checkbox. It also posts Unicode characters
-to the hidden window and checks caret placement, reverse selection,
+and two F2 presses to the hidden window, checks that only the first
+press starts a rename, and checks caret placement, reverse selection,
 double-click word selection and horizontal scrolling at each scale.
 
 For a restart check, build with
