@@ -63,8 +63,8 @@ and upstream.json.
   Verify interactive terminal modes and resize events on macOS and
   ARM64 hosts.
 - **GUI.** Finish Output dispatch for the remaining command groups.
-  Move window creation, resizing, event polling, capture and presentation
-  to Omega's portable window host. Preserve DPI, drag cancellation,
+  Port hidden startup, resizing, input waiting, pointer capture and
+  presentation to the other window providers. Preserve DPI, drag cancellation,
   double clicks, Unicode text measurement and the user-visible title.
   Replace native clipboard access with a portable service.
   Add the remaining item edits and live previews to Project Explorer.

@@ -416,20 +416,23 @@ outside the port.
 ### Graphical desktop
 
 For Windows desktop builds, use an Omega compiler that includes the
-[native buffer access fix](https://github.com/CathedralOS/Omega/pull/24702).
-Earlier versions can reject the writable buffers used to locate the
-Documents folder and measure text.
+[native buffer access fix](https://github.com/CathedralOS/Omega/pull/24702)
+and [checked provider argument fix](https://github.com/CathedralOS/Omega/pull/24777).
+Earlier versions can reject the buffers used to locate the Documents
+folder and measure text, or fail when polling the window.
 
 The desktop uses [Omega window input](https://github.com/CathedralOS/Omega/pull/24265)
 for navigation, text editing, pointer motion, buttons and scrolling.
 The command bar, project name field and property editor share logical
 keys and edit UTF-8 at scalar boundaries. Each pane sets its own wheel
 step distance. Pixel and surface scroll events carry distances directly.
-On Windows, use a window package that reads [Shift and Ctrl from each
-mouse message](https://github.com/CathedralOS/Omega/pull/24725).
-The Windows adapter preserves double clicks and the pointer position
-for wheel events. The window, pointer capture, clipboard, folder picker
-and software drawing still use Windows APIs.
+Use an Omega window package with [custom Win32 clients](https://github.com/CathedralOS/Omega/pull/24766).
+Squalr opens its titled window hidden, restores the layout at the monitor's
+DPI, then shows it. Omega's `WindowHost` handles event polling and shutdown.
+The Windows adapter preserves double clicks, drag cancellation, key repeats
+and the pointer position for wheel events. Initial window options, DPI,
+pointer capture, waiting for input, clipboard, folder picker and software
+drawing still use Windows APIs.
 
 Run the input checks without opening a window or building the renderer.
 Change the target to test another desktop configuration in Psi.
@@ -949,9 +952,10 @@ the full 512-byte item directory path.
 For a Windows DPI check, build with
 `omega build --profile desktop_dpi_check squalr/build.omg` and run
 `squalr/build/omega-program.exe`. The check creates a hidden window on
-the current monitor, then draws offscreen at 100%, 125%, 150%, 175%
-and 200%. Exit code 0 confirms window sizing, scaled text, pixel coverage
-and clicks on the rendered checkbox. It also posts Unicode characters
+the current monitor, verifies the title and visibility, then draws offscreen
+at 100%, 125%, 150%, 175% and 200%. Exit code 0 confirms window sizing,
+scaled text, pixel coverage and clicks on the rendered checkbox. The check
+exercises capture loss, cancellation and shutdown. It posts Unicode characters
 and two F2 presses to the hidden window and checks that only the first
 press requests a rename. It checks a modified double-click outside the
 client, a half-step wheel movement, caret placement, reverse selection,
