@@ -300,12 +300,22 @@ same upsert and delete executors as Output. The list caches IDs and
 reference counts. A project switch or a catalog mutation reloads the
 list and discards the old draft. Read-only commands preserve it.
 The editor currently uses one editable field declaration per row in
-place of the pinned Rust type and span controls. It checks that stored
+place of the pinned Rust field tree. It checks that stored
 fields can round-trip through the command grammar before editing.
 The existing command limits apply, including 64 entries per layout
 and 280 bytes per declaration. The descriptor builder materializes
 gaps and trailing padding as unassigned bytes for structs. Union
 variants start at zero and share the declared extent.
+
+The layout editor stores the pinned split boundaries as adjacent
+`unassigned[n]` declarations. Splitting gives the first row half the
+bytes rounded down. Defining a field preserves any leading and trailing
+bytes and checks that the replacement fits before altering the draft.
+Move actions swap adjacent sequential rows. Explicit and resolved
+offsets must first be edited as declarations. Define Field shows the
+18 built-in types and deduplicated project layout IDs in a searchable
+list and cycles through value and pointer choices. Search folds ASCII
+case. The Rust editor uses a two-column popup and Unicode case folding.
 
 Struct Viewer switches between project properties and symbol layout
 metadata. It owns the text for the selected layout, field or padding
