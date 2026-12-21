@@ -682,6 +682,23 @@ variants share the same storage. Sizes accept decimal, `0x` hex and
 bytes of an otherwise empty struct unassigned. The editor reports
 invalid declarations and sizes before saving.
 
+In a layout draft, use **Actions**, right-click a row or press Shift+F10.
+**Split Range** divides an unassigned row in half. **Merge with Above**
+and **Merge with Below** join adjacent unassigned rows. Double-click an
+unassigned row or choose **Define Field** to name a field, set its byte
+offset within the range and search built-in types and project layouts.
+Click **Value** to cycle through pointer widths and byte orders, or
+focus the control and use Left and Right. **Create** updates the draft.
+For example, placing a `u32` at offset 2 in `unassigned[10]` leaves
+two unassigned bytes before the field and four after it.
+
+The field menu can also move entries, insert a row below the selection
+or ask for confirmation to **Unassign** a field. Unassigning preserves
+the occupied space. The trash button beside **+** removes the row and
+allows sequential fields to shift. Union entries can be removed as
+variants. Escape dismisses a menu or cancels the current form. Save the
+layout to write the changes to the project.
+
 Select a layout to see its name, kind and size in **Struct Viewer**.
 While editing, select a field to inspect its type, container, offset
 and size. For example, the second field of `Point` above starts at byte
