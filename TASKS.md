@@ -64,7 +64,8 @@ and upstream.json.
   Verify interactive terminal modes and resize events on macOS and
   ARM64 hosts.
 - **GUI.** Finish Output dispatch for the remaining command groups.
-  Port hidden startup, viewport sizing and software drawing to Linux and macOS.
+  Connect the portable window startup to the full desktop on Linux and macOS.
+  Port viewport sizing and software drawing to both hosts.
   Preserve DPI, Unicode text measurement and the user-visible title.
   Verify resized frames, drag cancellation and double clicks in the live app on both hosts.
   Integrate X11 and Wayland clipboard transfer with the Linux event loop.

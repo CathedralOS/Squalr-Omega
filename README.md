@@ -439,9 +439,9 @@ for navigation, text editing, pointer motion, buttons and scrolling.
 The command bar, project name field and property editor share logical
 keys and edit UTF-8 at scalar boundaries. Each pane sets its own wheel
 step distance. Pixel and surface scroll events carry distances directly.
-Use an Omega window package with [custom Win32 clients](https://github.com/CathedralOS/Omega/pull/24766).
-Squalr opens its titled window hidden, restores the layout at the monitor's
-DPI, then shows it. Omega's `WindowHost` handles event polling and shutdown.
+Squalr uses [`WindowHost::open_hidden`](https://github.com/CathedralOS/Omega/pull/25504) to prepare the titled client,
+restores its layout at the monitor's DPI, then calls `WindowHost::show`.
+The same host handles polling, frame submission and shutdown.
 Project buttons use [Omega's text repeat flag](https://github.com/CathedralOS/Omega/pull/24900)
 to distinguish a fresh Space press from a held key.
 The [scroll position](https://github.com/CathedralOS/Omega/pull/25122) from Omega
@@ -467,7 +467,7 @@ with [shared slice access checks](https://github.com/CathedralOS/Omega/pull/2542
 for the borrowed pixel buffer. GDI draws the offscreen bitmap and flushes
 before Omega reads it. A window wider or taller than 8192 pixels exceeds
 the portable surface limit and uses the [Win32 copy path](https://github.com/CathedralOS/Omega/pull/25400).
-Startup, DPI and the folder picker also use Windows APIs.
+DPI handling and the folder picker still use Windows APIs.
 
 Copy and cut use Omega's
 [desktop clipboard service](https://github.com/CathedralOS/Omega/pull/24776).
@@ -494,13 +494,14 @@ macOS. Run `build/window-input/omega-program` (on Windows, `omega-program.exe`)
 on the selected host. Exit code 0 means all six input checks passed.
 The executable needs neither a display nor an Omega installation.
 
-The native frame check opens a small window, submits resized frames and
-closes it. When both Wayland buffers are busy, Squalr waits for activity,
-polls the host and retries the repaint. Run with a desktop session on the
-selected host. Exit code 77 means the window could not open.
+The native frame check opens the same hidden Squalr client as the app,
+shows it, submits resized frames and closes it. When both Wayland buffers
+are busy, Squalr waits for activity, polls the host and retries the repaint.
+Run with a desktop session on the selected host. Exit code 77 means the
+window could not open.
 
 ```sh
-omega build --target linux_x86_64 --build-dir build/window-frame --build-input frame_tests.omg --build-input window_dependency.omg --build-input src/ui/draw/frame_presentation.omg --build-input tests/window_frame.omg squalr/frame_tests.omg
+omega build --target linux_x86_64 --build-dir build/window-frame --build-input frame_tests.omg --build-input window_dependency.omg --build-input src/ui/draw/frame_presentation.omg --build-input src/ui/window_startup.omg --build-input tests/window_frame.omg squalr/frame_tests.omg
 build/window-frame/omega-program
 ```
 
