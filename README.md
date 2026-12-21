@@ -586,22 +586,25 @@ the restored layout.
 
 **Project Explorer** lists saved projects by folder name. Click a row to
 select it. Use Home and End to jump to the first and last projects, or
-Page Up and Page Down to move a screen at a time. Click **Refresh** or
-press F5 in the pane to reread the list.
-Selection follows the project path. **New** creates a folder and a
-`project.json`, then selects the suggested name for editing. If
-`New Project` exists, the desktop tries `New Project (1)`, then higher
-numbers. Click **Rename** or press F2 on a selected row to edit its name.
-The editor trims surrounding whitespace. **Save** stays disabled for
+Page Up and Page Down to move a screen at a time. Hover over a toolbar
+icon for its name. **Refresh** or F5 rereads the list and keeps the
+selection by path. **New** creates a folder and a `project.json`, then
+selects the suggested name for editing. If `New Project` exists, the
+desktop tries `New Project (1)`, then higher numbers.
+
+Click the pencil at the end of a row to open **Edit project** for that
+folder. The toolbar pencil and F2 edit the selected name in the list.
+Both editors trim surrounding whitespace and disable **Save** for
 blank, invalid or duplicate names. Enter or **Save** moves the folder and
 keeps it selected. If only the capitalization of ASCII letters changed,
 the editor closes and keeps the original spelling. Escape or **Cancel**
 discards the edit and leaves the folder in place.
 
-With a project selected, click **Delete** or press the Delete key to
-review the project name. **Cancel** has focus initially. Press Escape
-to dismiss the prompt. **Confirming Delete permanently removes the
-project directory and all its files.**
+The trash button in **Edit project** discards the draft and asks you to
+confirm deletion of the original folder. You can also use the toolbar
+trash button or press Delete on the selected row. **Cancel** has focus
+initially. Press Escape to dismiss the prompt. **Confirming Delete
+permanently removes the project directory and all its files.**
 
 Double-click a project or select it and press Enter to open its item tree.
 **Browse** and `project open -b` use the same folder picker. Choose the folder
@@ -974,12 +977,13 @@ To check the Windows project reader, run
 `squalr/tests/fixtures/project_selector`. It verifies Unicode folder names,
 skipping missing and invalid metadata, selection across changes to the
 list and refreshing against a missing directory. It uses the fixture paths
-to exercise a 301-row list, reads back the final row’s highlight and icon,
-then checks that the selected project survives a change in position.
+to exercise a 301-row list, reads back the final row’s highlight, folder
+and pencil, and checks that the pencil’s click target ends at the
+scrollbar. It checks that selection survives a change in position.
 It also checks that an offscreen duplicate disables **Save** and editing
 the name to a unique value enables it again.
-It rejects a broken
-item, opens a nested project, checks expand, collapse and close, and
+It rejects a broken item, opens a nested project, checks expand,
+collapse and close, and
 reads back the folder, file, selection, inline rename, Add menu,
 empty-space menu and Close button pixels from the software renderer.
 It checks the Struct Viewer divider, label, value, read-only previews
@@ -1006,9 +1010,11 @@ after another reopen. It sets and
 clears properties, grows a file past 64 KiB, checks that selection follows
 a batch rename with colliding filenames and forces a failed save. It
 reopens the files to verify the text and the previous value of the
-failed edit. It then creates
-two child projects, rejects invalid and duplicate names and renames
-the second project to `Café Ω`. The second create deliberately runs out
+failed edit. It then creates two child projects and rejects invalid and
+duplicate names. With the first project selected, it opens the second
+project’s editor and checks the delete prompt and cancel actions. It
+verifies the disabled and enabled Save colors before renaming the project
+to `Café Ω`. The second create deliberately runs out
 of row space. The check verifies that rereading the directory selects
 the new project for editing and leaves exactly two children.
 It checks a mixed-case duplicate through **Save**, submits a case-only
