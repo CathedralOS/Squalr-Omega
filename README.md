@@ -494,6 +494,16 @@ macOS. Run `build/window-input/omega-program` (on Windows, `omega-program.exe`)
 on the selected host. Exit code 0 means all six input checks passed.
 The executable needs neither a display nor an Omega installation.
 
+The native frame check opens a small window, submits resized frames and
+closes it. When both Wayland buffers are busy, Squalr waits for activity,
+polls the host and retries the repaint. Run with a desktop session on the
+selected host. Exit code 77 means the window could not open.
+
+```sh
+omega build --target linux_x86_64 --build-dir build/window-frame --build-input frame_tests.omg --build-input window_dependency.omg --build-input src/ui/draw/frame_presentation.omg --build-input tests/window_frame.omg squalr/frame_tests.omg
+build/window-frame/omega-program
+```
+
 On Windows x86-64, run `omega build squalr/build.omg` and open
 `squalr/build/omega-program.exe`. The default layout has four groups.
 Choose **File → Select Project** to bring Project Explorer into view.
