@@ -459,10 +459,16 @@ from the window package. Queued input keeps its event time even if a
 project operation delays delivery.
 The desktop [waits for window activity](https://github.com/CathedralOS/Omega/pull/25385)
 after draining the event queue and repainting. The next poll still receives
-the queued input. Initial window options, DPI, the folder picker and software
-drawing still use Windows APIs. The drawing layer uses Omega's
-[Win32 surface service](https://github.com/CathedralOS/Omega/pull/25400)
-to acquire and release the client context for each frame.
+the queued input.
+
+The desktop [resizes Omega's software surface](https://github.com/CathedralOS/Omega/pull/25412)
+to the physical client size and calls `WindowHost::present`. Use a compiler
+with [shared slice access checks](https://github.com/CathedralOS/Omega/pull/25424)
+for the borrowed pixel buffer. GDI draws the offscreen bitmap and flushes
+before Omega reads it. A window wider or taller than 8192 pixels exceeds
+the portable surface limit and uses the [Win32 copy path](https://github.com/CathedralOS/Omega/pull/25400).
+Startup, DPI and the folder picker also use Windows APIs.
+
 Copy and cut use Omega's
 [desktop clipboard service](https://github.com/CathedralOS/Omega/pull/24776).
 Paste needs [sized clipboard reads](https://github.com/CathedralOS/Omega/pull/24829).
