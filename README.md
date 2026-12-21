@@ -667,6 +667,21 @@ partially succeeds, you can retry the remaining items. Copies can be
 pasted repeatedly. This clipboard belongs to the open project and leaves
 the system text clipboard alone.
 
+**Symbol Layout Editor** lists the open project's reusable structs and
+unions. Filter by layout ID or field declaration. The Uses column counts
+references in symbol claims, module fields and other layouts. Choose
+**New layout** to add one, double-click a row to edit it or use the
+row pencil to rename it.
+
+For example, create a struct named `Point`, set **Size in bytes** to
+`8`, replace the first field with `x:f32` and use **+** to add `y:f32`.
+Choose the check mark to save. Another layout can now declare a field
+such as `position:Point`. Click **Struct** to switch to a union whose
+variants share the same storage. Sizes accept decimal, `0x` hex and
+`0b` binary. A field such as `value:u16 @ +4` leaves the first four
+bytes of an otherwise empty struct unassigned. The editor reports
+invalid declarations and sizes before saving.
+
 **Struct Viewer** shows the selected item's stored properties. When you
 select several items, it shows the fields they share, in the order and
 with the values of the first selected row in the tree. Drag the divider
@@ -917,6 +932,7 @@ menu. Esc dismisses a menu without running its highlighted action.
 | --- | --- |
 | Windows menu | Use the arrows to choose a window, then Enter to toggle visibility. |
 | Pane title | Left and Right switch tabs. Home and End jump to the first and last visible tabs. Enter maximizes or restores. Delete hides the current tab. |
+| Symbol Layout Editor | Up and Down select a row. Enter edits the selected layout, F2 renames it and Delete asks for confirmation with Cancel selected. Tab moves between controls. Enter in a draft text field saves and Escape discards the draft. |
 | Struct Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Menu or Shift+F10 opens the previews. F2 or Enter edits the selected property across the selected files. Enter saves and Escape cancels. |
 | Project Explorer | Up and Down select a project. Home and End jump to either end. Page Up and Page Down move by a pane. F5 refreshes the list. Enter opens the selection. F2 starts a rename, Enter saves and Escape cancels. In the tree, Shift+Tab moves focus to Close. |
 | Output log | Up and Down scroll by a line. Page Up and Page Down scroll by a pane. Home and End go to the oldest and newest messages. |
@@ -1002,7 +1018,10 @@ The scratch directory should contain only `project_settings.json` with
 To exercise the multi-page settings reader, add 8800 spaces before
 the opening brace. The same project edits should pass.
 The check requires that root. It lists the empty directory, creates
-a project at the root and opens it with no arguments. It edits a module
+a project at the root and opens it with no arguments. In the layout
+editor it rejects an undersized struct, saves one with an explicit
+offset, reopens it, checks the padding and field filter, rejects a
+duplicate ID and confirms deletion. It edits a module
 and a standalone symbol, adds a layout and a resolver with a definition
 longer than 32 KiB, checks the registry and reopens the project to verify
 the saved catalog. It removes those entries and checks the empty catalog
@@ -1111,7 +1130,7 @@ the measured title widths and wrap into rows when needed. Very short
 panes fit the tabs in one row. Windows measures and draws UTF-8 labels
 through `DrawTextW`. Glyph coverage depends on the installed fonts.
 The desktop currently implements the project selector and tree, Struct Viewer,
-Output, Plugins and Settings. In an empty Project Explorer, **Open project
+Symbol Layout Editor, Output, Plugins and Settings. In an empty Project Explorer, **Open project
 folder** opens the same picker as **Browse**.
 
 Element Scanner lets you choose a numeric type, mode and value format

@@ -295,6 +295,18 @@ existing keyboard navigation. It draws the pinned 16×16 icons from packed
 palette rows in the software renderer and shows panel hints below the
 field when there is no validation message.
 
+The desktop Symbol Layout Editor uses the project catalog and the
+same upsert and delete executors as Output. The list caches IDs and
+reference counts. A project switch or a catalog mutation reloads the
+list and discards the old draft. Read-only commands preserve it.
+The editor currently uses one editable field declaration per row in
+place of the pinned Rust type and span controls. It checks that stored
+fields can round-trip through the command grammar before editing.
+The existing command limits apply, including 64 entries per layout
+and 280 bytes per declaration. The descriptor builder materializes
+gaps and trailing padding as unassigned bytes for structs. Union
+variants start at zero and share the declared extent.
+
 The Windows Output prompt and terminal act on submission immediately.
 Output requires an explicit name or path and never uses the selected row.
 A supplied path takes precedence even if it fails. The Windows executor
