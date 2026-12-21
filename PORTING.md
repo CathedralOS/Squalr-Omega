@@ -1010,10 +1010,12 @@ response discards the partial list and returns `Failed`. As in Rust,
 the CLI prints no rows for this command. Each path can hold 512 bytes.
 
 The Linux `project_storage` profile links a saved symbol catalog into 256
-project directories and writes a 257th with a full 256-path manifest.
+project directories, one through a symlink, and writes a 257th with a
+full 256-path manifest.
 This grows both the index and the document buffer. The test includes a
-missing file, malformed JSON and an invalid byte after 128 KiB of otherwise
-valid input. It removes the source tree,
+missing file, a directory and a dangling link named `project.json`,
+malformed JSON and an invalid byte after 128 KiB of otherwise valid
+input. It removes the source tree,
 then checks all 257 names, file paths and catalogs after a typed response
 mismatch. It also checks an out-of-range lookup and a missing root.
 
@@ -1055,6 +1057,11 @@ Portable saves and Windows project creation measure the compact
 `project.json` encoding before allocating pages and writing the file.
 The readers check the byte count and require only whitespace after the
 closing brace. The Linux list command retains the bytes it validated.
+Project listing and opening use Omega's portable filesystem to check
+that the metadata path leads to a regular file before opening it. This
+skips FIFOs instead of waiting for a writer. A concurrent rename can
+still race that check. The loader measures and reads the same open file,
+retrying short reads and rejecting changes in length.
 Windows order edits keep the validated document through the tree reload,
 measure the replacement and publish it through a temporary file. Only the
 sort order changes when it exists. Missing members are inserted without
