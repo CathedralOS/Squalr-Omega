@@ -65,8 +65,8 @@ and upstream.json.
   ARM64 hosts.
 - **GUI.** Finish Output dispatch for the remaining command groups.
   Connect the portable window startup to the full desktop on Linux and macOS.
-  Port software drawing and Unicode text measurement to both hosts.
-  Support fractional scaling, high-resolution backing buffers and minimum client size.
+  Port software drawing and Unicode text measurement to macOS.
+  Use the display scale, high-resolution backing buffers and minimum client size on Linux and macOS.
   Verify resized frames, drag cancellation and double clicks in the live app on both hosts.
   Integrate X11 and Wayland clipboard transfer with the Linux event loop.
   Verify live copy and paste on Windows, macOS and Linux.

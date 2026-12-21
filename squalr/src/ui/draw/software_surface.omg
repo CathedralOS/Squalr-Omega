@@ -1,16 +1,17 @@
 use src/ui/draw/frame_presentation.omg;
-use {window}/window.omg as desktop;
-use src/ui/draw/windows_text.omg as wide;
 use {system}/virtual_memory/virtual_memory.omg as vm;
-use {omega}/language/core/authority/presentation_authority.omg as presentation;
-use {omega}/language/core/memory/unsafe.omg;
-use {system}/window/platforms/windows/gui_host.omg as gui;
-use src/ui/draw/windows_gdi.omg as gdi;
 use src/ui/geometry.omg;
-use src/ui/dpi.omg;
+use {window}/window.omg as desktop;
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {omega}/language/core/authority/native_execution_authority.omg as native_exec;
+use {omega}/language/core/authority/presentation_authority.omg as presentation;
+use {omega}/language/core/authority/process_authority.omg as streams;
+use {omega}/language/core/process/process_exit.omg as process;
+use {omega}/language/core/authority/time_authority.omg as time;
+use {omega}/language/core/memory/unsafe.omg;
 
-// A top-down, 32-bit BGRA software surface. All drawing and text layout
-// target the memory DC. Only the completed frame is copied to the client.
+// Top-down, tightly packed 32-bit pixels. Only the provider owns native
+// handles. The last three fields retain the objects selected into a Win32 DC.
 public data Surface [copy] {
     device: u64;
     bitmap: u64;
@@ -45,7 +46,86 @@ public machine acquire(
 public machine ready(
     surface: Surface
 ) -> bool8 {
-    surface.device != 0 && surface.bitmap != 0 && surface.previous != 0
+    surface.device != 0 && surface.bitmap != 0 && surface.bits != 0
+}
+
+public data Clip {
+    device: u64;
+    saved: i32;
+    visible: bool8;
+}
+
+public data TextOperation [copy] {
+    case Label;
+    case Centered;
+    case Wrapped;
+    case Width;
+    case Height;
+}
+
+// A device remains valid until finish. Drawing and measurement use the same
+// font, coordinate transform and clipping state.
+public boundary trait Painter {
+    machine create(
+        device: u64,
+        width: i32,
+        height: i32,
+        font_dpi: i32
+    ) -> Surface
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine begin_frame(
+        device: u64,
+        dpi: i32
+    ) -> i32
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine restore(
+        device: u64,
+        saved: i32
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine begin_clip(
+        device: u64,
+        area: |geometry|::Rect
+    ) -> Clip
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine fill(
+        device: u64,
+        area: |geometry|::Rect,
+        color: u32
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine text(
+        device: u64,
+        area: |geometry|::Rect,
+        text: @[u8],
+        color: u32,
+        operation: TextOperation
+    ) -> i32
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation + |vm|::OsPageMemory
+        crashes? Abort
+        crashes? Trap;
+
+    machine flush(
+        surface: Surface
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine present(
+        host: @mutable |desktop|::Window,
+        frame: @WindowFrame
+    ) -> bool8
+        reaches |native_exec|::NativeImageLoad + |unsafe|::ForeignCodeExecution + |presentation|::WindowManagement + |presentation|::SurfacePresentation + |presentation|::WindowEventObservation + |presentation|::WindowEventDispatch + |presentation|::GlobalInputObservation + |time|::ClockObservation + |time|::ExecutionDelay + |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation + |streams|::StandardInput + |streams|::StandardOutput + |streams|::ProcessArguments + |process|::ProcessExit + |unsafe|::RawMemoryRead
+        terminates?;
+
+    machine finish(
+        surface: Surface
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
 }
 
 public machine finish_window(
@@ -54,45 +134,27 @@ public machine finish_window(
     rendered: bool8
 ) -> bool8
     terminates? {
-    let sent: bool8 = match {
-        !rendered || !ready(frame.surface) || frame.width <= 0 || frame.height <= 0 -> false,
-        frame.width > 8192 || frame.height > 8192 -> oversized(host, @frame),
-        frame.surface.bits == 0 || |gdi|::Gdi::flush() == 0 -> false,
-        _ -> {
-            // CreateDIBSection gives this top-down 32-bit bitmap a stride
-            // of exactly width words. Flush GDI before reading them. The
-            // host borrows the span only until present returns.
+    let sent: bool8 = rendered && ready(frame.surface) && frame.width > 0 && frame.height > 0 && Painter::flush(frame.surface) && Painter::present(host, @frame);
+    finish(frame.surface);
+    sent
+}
+
+// The image stays live for the synchronous presentation. The host never
+// retains the pixel span between calls.
+public machine submit(
+    host: @mutable |desktop|::Window,
+    frame: @WindowFrame
+) -> bool8
+    terminates? {
+    transition frame.width > 0 && frame.height > 0 && frame.width <= 8192 && frame.height <= 8192 && ready(frame.surface) {
+        true -> {
             let width: u32 = frame.width as u32;
             let height: u32 = frame.height as u32;
             let count: u64 = (width as u64) * (height as u64);
             let pixels: @[u32] = |unsafe|::borrow_slice_at::<u32>(frame.surface.bits, count);
             |frame_presentation|::submit(host, width, height, pixels)
-        }
-    };
-    finish(frame.surface);
-    sent
-}
-
-// WindowHost limits each axis to 8192 pixels. Keep the original blit
-// for larger desktops, including windows spanning multiple displays.
-machine oversized(
-    host: @|desktop|::Window,
-    frame: @WindowFrame
-) -> bool8
-    reaches |presentation|::SurfacePresentation + |unsafe|::ForeignCodeExecution {
-    transition host.handle == 0 {
-        true -> false,
-        false -> {
-            let target: u64 = |gui|::WindowsGuiHost::get_dc(host.handle);
-            transition target == 0 {
-                true -> false,
-                false -> {
-                    let copied: bool8 = |gdi|::Gdi::copy(target, 0, 0, frame.width, frame.height, frame.surface.device, 0, 0, 0x00CC0020) != 0;
-                    let released: bool8 = |gui|::WindowsGuiHost::release_dc(host.handle, target) != 0;
-                    copied && released
-                }
-            }
-        }
+        },
+        false -> false
     }
 }
 
@@ -102,73 +164,28 @@ public machine create(
     height: i32
 ) -> Surface
     reaches |presentation|::SurfacePresentation + |unsafe|::ForeignCodeExecution {
-    with_font_height(device, width, height, -15)
+    match width > 0 && height > 0 {
+        true -> Painter::create(device, width, height, 96),
+        false -> Surface { .. }
+    }
 }
 
-// Measure titles in physical pixels. Measuring on the mapped DC rounds
-// individual advances in logical coordinates and loses width across a run.
+// Measure scaled titles in physical pixels before rounding the whole run.
 public machine title_surface(
     scale: i32
 ) -> Surface
     reaches |presentation|::SurfacePresentation + |unsafe|::ForeignCodeExecution {
-    with_font_height(0, 1, 1, |geometry|::sub(0, |dpi|::pixels(15, scale)))
+    Painter::create(0, 1, 1, scale)
 }
 
-machine with_font_height(
-    device: u64,
-    width: i32,
-    height: i32,
-    font_height: i32
-) -> Surface
-    reaches |presentation|::SurfacePresentation + |unsafe|::ForeignCodeExecution {
-    let buffer: u64 = |gdi|::Gdi::buffer(device);
-    let header: [i32; 11] = [
-        40,
-        width,
-        |geometry|::sub(0, height),
-        0x00200001,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0
-    ];
-    mutable bits: u64 = 0;
-    let bitmap: u64 = |gdi|::Gdi::dib(device, @header, 0, @mutable bits, 0, 0);
-    let previous: u64 = |gdi|::Gdi::select(buffer, bitmap);
-    let face: [u8; 9] = [83, 101, 103, 111, 101, 32, 85, 73, 0];
-    let font: u64 = |gdi|::Gdi::font(font_height, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 4, 0, @face);
-    let old_font: u64 = |gdi|::Gdi::select(buffer, font);
-    _ = |gdi|::Gdi::text_mode(buffer, 1);
-    Surface {
-        device: buffer,
-        bitmap: bitmap,
-        bits: bits,
-        previous: previous,
-        font: font,
-        old_font: old_font
-    }
-}
-
-// MM_ANISOTROPIC maps 96 logical points to one inch at the window's
-// current DPI. GDI rasterizes the font and primitives into a full-size
-// bitmap. Restore pixel coordinates before BitBlt reads from this DC.
 public machine begin_frame(
     device: u64,
     dpi: i32
 ) -> i32
     reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation {
-    let saved: i32 = |gdi|::Gdi::save(device);
-    transition {
-        saved == 0 || dpi == 96 -> saved,
-        dpi > 0 && |gdi|::Gdi::map_mode(device, 8) != 0 && |gdi|::Gdi::window_extent(device, 96, 96, 0) != 0 && |gdi|::Gdi::viewport_extent(device, dpi, dpi, 0) != 0 ->
-            saved,
-        _ -> {
-            _ = |gdi|::Gdi::restore(device, saved);
-            (0)
-        }
+    transition device != 0 && dpi > 0 {
+        true -> Painter::begin_frame(device, dpi),
+        false -> 0
     }
 }
 
@@ -177,26 +194,17 @@ public machine end_frame(
     saved: i32
 ) -> bool8
     reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation {
-    saved != 0 && |gdi|::Gdi::restore(device, saved) != 0
+    saved != 0 && Painter::restore(device, saved)
 }
 
 public machine finish(
     surface: Surface
 )
-    reaches |presentation|::SurfacePresentation + |unsafe|::ForeignCodeExecution {
-    _ = |gdi|::Gdi::select(surface.device, surface.old_font);
-    _ = |gdi|::Gdi::select(surface.device, surface.previous);
-    _ = |gdi|::Gdi::drop_buffer(surface.device);
-    _ = |gdi|::Gdi::drop_object(surface.font);
-    _ = |gdi|::Gdi::drop_object(surface.bitmap);
-}
-
-// Pair each clip with the surface state it replaces. Even an empty
-// intersection changes the drawing state and must be restored.
-public data Clip {
-    device: u64;
-    saved: i32;
-    visible: bool8;
+    reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation {
+    match surface.device != 0 {
+        true -> Painter::finish(surface),
+        false -> {}
+    };
 }
 
 public machine begin_clip(
@@ -204,31 +212,14 @@ public machine begin_clip(
     area: |geometry|::Rect
 ) -> Clip
     reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation {
-    let saved: i32 = |gdi|::Gdi::save(device);
-    let applied: bool8 = saved != 0 && area.right > area.left && area.bottom > area.top && |gdi|::Gdi::clip(
-        device,
-        area.left,
-        area.top,
-        area.right,
-        area.bottom
-    ) != 0;
-    // IntersectClipRect can report a complex region even when no pixels
-    // remain inside a parent clip. Check the resulting visible bounds.
-    mutable bounds: |gui|::WindowsRectangle;
-    let visible: bool8 = applied && |gdi|::Gdi::clip_bounds(device, @mutable bounds) > 1 && bounds.right > bounds.left && bounds.bottom > bounds.top;
-    Clip { device: device, saved: saved, visible: visible }
+    Painter::begin_clip(device, area)
 }
 
 public machine end_clip(
     clip: Clip
 )
     reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation {
-    match clip.saved != 0 {
-        true -> {
-            _ = |gdi|::Gdi::restore(clip.device, clip.saved);
-        },
-        false -> {}
-    };
+    _ = end_frame(clip.device, clip.saved);
 }
 
 public machine fill(
@@ -236,21 +227,11 @@ public machine fill(
     area: |geometry|::Rect,
     color: u32
 )
-    reaches |presentation|::SurfacePresentation + |unsafe|::ForeignCodeExecution {
-    transition area.right > area.left && area.bottom > area.top {
-        true -> {
-            let brush: u64 = |gdi|::Gdi::brush(color);
-            let bounds: |gui|::WindowsRectangle = |gui|::WindowsRectangle {
-                left: area.left,
-                top: area.top,
-                right: area.right,
-                bottom: area.bottom
-            };
-            _ = |gdi|::Gdi::fill(device, @bounds, brush);
-            _ = |gdi|::Gdi::drop_object(brush);
-        },
-        _ -> {}
-    }
+    reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation {
+    match device != 0 && area.right > area.left && area.bottom > area.top {
+        true -> Painter::fill(device, area, color),
+        false -> {}
+    };
 }
 
 public machine label(
@@ -269,8 +250,8 @@ public machine label(
         text,
         color,
         match centered {
-            true -> 0x8825,
-            false -> 0x8824
+            true -> TextOperation::Centered,
+            false -> TextOperation::Label
         }
     );
 }
@@ -285,11 +266,10 @@ public machine wrapped(
     crashes? Abort
     crashes? Trap {
     // Word break, literal ampersands, end ellipsis.
-    text_block(device, area, text, color, 0x8810);
+    text_block(device, area, text, color, TextOperation::Wrapped);
 }
 
-// Measure with the same font, logical width and word breaking as wrapped.
-// DrawTextW writes the required height into the rectangle with DT_CALCRECT.
+// Measure with the same font, width and word breaking as wrapped.
 public machine wrapped_height(
     device: u64,
     width: i32,
@@ -298,9 +278,10 @@ public machine wrapped_height(
     reaches |presentation|::SurfacePresentation + |unsafe|::ForeignCodeExecution + |vm|::OsPageMemory
     crashes? Abort
     crashes? Trap {
-    mutable bounds: |gui|::WindowsRectangle = |gui|::WindowsRectangle { right: width, .. };
-    |wide|::draw_text(device, text, @mutable bounds, 0x0C10);
-    bounds.bottom
+    transition device != 0 && width > 0 && text.length > 0 && text.length <= 2147483647 {
+        true -> Painter::text(device, |geometry|::rect(0, 0, width, 0), text, 0, TextOperation::Height),
+        false -> 0
+    }
 }
 
 machine text_block(
@@ -308,23 +289,17 @@ machine text_block(
     area: |geometry|::Rect,
     text: @[u8],
     color: u32,
-    flags: u32
+    operation: TextOperation
 )
     reaches |presentation|::SurfacePresentation + |unsafe|::ForeignCodeExecution + |vm|::OsPageMemory
     crashes? Abort
     crashes? Trap {
-    transition text.length > 0 && text.length <= 2147483647 && area.right > |geometry|::add(area.left, 8) && area.bottom > area.top {
+    transition device != 0 && text.length > 0 && text.length <= 2147483647 && area.right > |geometry|::add(area.left, 8) && area.bottom > area.top {
         true -> {
-            mutable bounds: |gui|::WindowsRectangle = |gui|::WindowsRectangle {
-                left: |geometry|::add(area.left, 4),
-                top: area.top,
-                right: |geometry|::sub(area.right, 4),
-                bottom: area.bottom
-            };
-            _ = |gdi|::Gdi::text_color(device, color);
-            |wide|::draw_text(device, text, @mutable bounds, flags);
+            let padded: |geometry|::Rect = |geometry|::rect(|geometry|::add(area.left, 4), area.top, |geometry|::sub(area.right, 4), area.bottom);
+            _ = Painter::text(device, padded, text, color, operation);
         },
-        _ -> {}
+        false -> {}
     }
 }
 
@@ -335,12 +310,8 @@ public machine text_width(
     reaches |presentation|::SurfacePresentation + |unsafe|::ForeignCodeExecution + |vm|::OsPageMemory
     crashes? Abort
     crashes? Trap {
-    transition text.length > 0 && text.length <= 2147483647 {
-        true -> {
-            mutable measured: |gui|::WindowsRectangle;
-            |wide|::draw_text(device, text, @mutable measured, 0x0C20);
-            measured.right
-        },
+    transition device != 0 && text.length > 0 && text.length <= 2147483647 {
+        true -> Painter::text(device, |geometry|::Rect { .. }, text, 0, TextOperation::Width),
         false -> 0
     }
 }
