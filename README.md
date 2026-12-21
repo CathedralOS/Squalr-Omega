@@ -470,7 +470,7 @@ the portable surface limit and uses the [Win32 copy path](https://github.com/Cat
 Use [Omega's client size and monitor bindings](https://github.com/CathedralOS/Omega/pull/25716)
 to build the desktop or the frame check. Linux and macOS follow the client
 size reported by the window host. The full app still uses Windows APIs for
-DPI handling, drawing and the folder picker.
+DPI handling and drawing. On Windows, the desktop owns its Shell folder dialog.
 
 Copy and cut use Omega's
 [desktop clipboard service](https://github.com/CathedralOS/Omega/pull/24776).
@@ -554,7 +554,7 @@ to dismiss the prompt. **Confirming Delete permanently removes the
 project directory and all its files.**
 
 Double-click a project or select it and press Enter to open its item tree.
-On Windows, **Browse** opens the system folder picker. Choose the folder
+**Browse** and `project open -b` use the same folder picker. Choose the folder
 containing `project.json`. You can open a project outside the saved list
 without changing the configured root. Cancel keeps the current selection.
 Close returns to the saved list.
@@ -901,6 +901,21 @@ longer than 4096 bytes. A private UTF-8 buffer exercises paste
 over a selection that needs a larger allocation. The check grows the undo
 buffer too, then verifies that undo restores the selected text and redo
 restores the paste.
+
+To exercise the GUI folder picker separately on Linux or macOS, run
+
+```sh
+omega build --target linux_x86_64 --profile desktop_folders --build-dir build/folders squalr/build.omg
+build/folders/omega-program
+```
+
+Use a desktop session with Zenity or KDialog on Linux. On macOS, use
+`macos_arm64` or `macos_x86_64` and run
+`build/folders/squalr.app/Contents/MacOS/squalr` from a terminal.
+The check prints the selected folder and exits with 0. It exits with 2
+on cancellation and 77 when the picker fails or the path does not fit.
+It leaves the project and settings untouched. The full desktop currently
+runs on Windows.
 
 To check the Windows project reader, run
 `omega build --profile desktop_project_check squalr/build.omg` and then

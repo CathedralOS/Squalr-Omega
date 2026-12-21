@@ -71,7 +71,8 @@ and upstream.json.
   Integrate X11 and Wayland clipboard transfer with the Linux event loop.
   Verify live copy and paste on Windows, macOS and Linux.
   Add the remaining item edits and live previews to Project Explorer.
-  Support folder browsing on Linux and macOS.
+  Verify native folder selection on macOS and KDialog fallback on Linux.
+  Test export folder opening in the Linux and macOS desktop sessions.
   Add Struct Viewer runtime properties and scan result selection.
   Implement the remaining panes beyond Project Explorer, Struct Viewer,
   Output, Plugins and Settings.
