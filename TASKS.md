@@ -80,11 +80,10 @@ and upstream.json.
   Verify moving a live window between monitors with different DPIs.
 - **UPSTREAM-OMEGA-COMPILER-BLOCKERS.** Track and clear remaining upstream
   `CathedralOS/Omega` issues affecting standalone package checks and execution:
-  - Stage 05 (`05_prepared-typed-trees-to-lowered-program`) `ForeignIdentity`
-    ICE on standalone `squalr-engine-projects/build.omg`. The standalone
-    `squalr-engine-api/build.omg` check needs a general binder or region
-    proof for `SymbolicStructResolverLocalCallbacks` in
-    `symbolic_struct_resolver.omg`.
+  - Resolve proof search exhaustion in `hex_digit` in
+    `symbolic_pointer_chain.omg` during `omega --check squalr-engine-api/build.omg`.
+    Then recheck the earlier binder or region proof failure for
+    `SymbolicStructResolverLocalCallbacks` in `symbolic_struct_resolver.omg`.
   - Recheck Linux filesystem calling policy during package review.
   - Resolve the native synchronization refusal for callback applications
     (machine 0, tag 152) when building `squalr-tests` for `linux_x86_64`.
