@@ -414,6 +414,16 @@ Subscribers share a stored log record and can copy it directly without
 materializing a project catalog. If the queue fills, history still retains
 the diagnostic.
 
+The desktop accepts the window provider's double-click count on a left
+press. X11 and Wayland events have no count, so the desktop uses the
+[egui 0.33.3 thresholds](https://github.com/emilk/egui/blob/0.33.3/crates/egui/src/input_state/mod.rs#L101-L103).
+The first press must stay within six logical pixels until release and
+last at most 800 ms. The next press must land within six logical pixels
+of the release less than 300 ms later. Squalr acts on the second press
+so a drag can start immediately. [egui counts completed clicks](https://github.com/emilk/egui/blob/0.33.3/crates/egui/src/input_state/mod.rs#L1114-L1129)
+and also distinguishes triple clicks. Squalr consumes the pair and has
+no separate triple-click action.
+
 The input uses the rendered font and horizontal scroll offset to locate
 the nearest caret position at a UTF-8 scalar boundary. Mouse selection
 uses window capture. Double clicks and Ctrl-based word editing follow
@@ -428,8 +438,8 @@ grapheme implementation. See the [Unicode checks](tools/terminal-unicode/README.
 
 The Output command line follows egui 0.33.3's `TextEdit` and `Undoer`.
 It keeps up to 100 checkpoints plus the current changing draft, with
-UTF-8 byte offsets for both selection ends. The Windows message loop
-uses [MSG.time](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-msg)
+UTF-8 byte offsets for both selection ends. The desktop
+uses Omega window event timestamps
 to check the one-second pause and 30-second continuous edit interval
 when processing input. It needs no periodic wakeup. A separate growable
 allocation holds the draft snapshots. Editing after undo discards the
