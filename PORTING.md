@@ -414,6 +414,11 @@ Subscribers share a stored log record and can copy it directly without
 materializing a project catalog. If the queue fills, history still retains
 the diagnostic.
 
+The desktop drains queued events and paints before calling Omega's
+`WindowHost::wait`. A wakeup can also be a native message that produces no
+portable event. The loop always polls again, including after an interrupted
+wait, so an idle period never requires periodic redraws.
+
 The desktop accepts the window provider's double-click count on a left
 press. X11 and Wayland events have no count, so the desktop uses the
 [egui 0.33.3 thresholds](https://github.com/emilk/egui/blob/0.33.3/crates/egui/src/input_state/mod.rs#L101-L103).

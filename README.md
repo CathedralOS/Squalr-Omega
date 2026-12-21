@@ -457,8 +457,10 @@ keeps a drag active outside the window and signals when another window takes ove
 The command bar groups undo steps using [input timestamps](https://github.com/CathedralOS/Omega/pull/25351)
 from the window package. Queued input keeps its event time even if a
 project operation delays delivery.
-Initial window options, DPI, waiting for input, the folder picker and
-software drawing still use Windows APIs. Copy and cut use Omega's
+The desktop [waits for window activity](https://github.com/CathedralOS/Omega/pull/25385)
+after draining the event queue and repainting. The next poll still receives
+the queued input. Initial window options, DPI, the folder picker and software
+drawing still use Windows APIs. Copy and cut use Omega's
 [desktop clipboard service](https://github.com/CathedralOS/Omega/pull/24776).
 Paste needs [sized clipboard reads](https://github.com/CathedralOS/Omega/pull/24829).
 The editor preserves the selection if cut fails or paste supplies no text.
