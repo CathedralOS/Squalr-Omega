@@ -426,7 +426,11 @@ no separate triple-click action.
 
 The input uses the rendered font and horizontal scroll offset to locate
 the nearest caret position at a UTF-8 scalar boundary. Mouse selection
-uses window capture. Double clicks and Ctrl-based word editing follow
+uses Omega’s `DragCapture` while the left button is held. Capture loss
+cancels the drag without committing a drop. Escape, loss of focus and
+mode cancellation dismiss transient UI as well. If the provider refuses
+capture, the desktop cancels the drag immediately to avoid a stuck drag.
+Double clicks and Ctrl-based word editing follow
 egui 0.33.3's `text_cursor_state.rs`. The editor walks word segments
 from unicode-segmentation 1.12.0, stops at periods and tests underscores
 and alphanumeric characters using the pinned Rust core properties.

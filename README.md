@@ -451,13 +451,14 @@ Dragging follows the [held buttons on each motion event](https://github.com/Cath
 Releasing the left button ends a drag even if another button remains
 down. Squalr uses [native click counts](https://github.com/CathedralOS/Omega/pull/25358)
 when available. For providers without counts it checks the duration,
-distance and spacing of left clicks. The Windows adapter handles capture loss.
+distance and spacing of left clicks.
+[Omega's drag capture](https://github.com/CathedralOS/Omega/pull/25364)
+keeps a drag active outside the window and signals when another window takes over.
 The command bar groups undo steps using [input timestamps](https://github.com/CathedralOS/Omega/pull/25351)
 from the window package. Queued input keeps its event time even if a
 project operation delays delivery.
-Initial window options, DPI,
-pointer capture, waiting for input, the folder picker and software drawing
-still use Windows APIs. Copy and cut use Omega's
+Initial window options, DPI, waiting for input, the folder picker and
+software drawing still use Windows APIs. Copy and cut use Omega's
 [desktop clipboard service](https://github.com/CathedralOS/Omega/pull/24776).
 Paste needs [sized clipboard reads](https://github.com/CathedralOS/Omega/pull/24829).
 The editor preserves the selection if cut fails or paste supplies no text.

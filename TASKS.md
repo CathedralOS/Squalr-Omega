@@ -64,9 +64,9 @@ and upstream.json.
   Verify interactive terminal modes and resize events on macOS and
   ARM64 hosts.
 - **GUI.** Finish Output dispatch for the remaining command groups.
-  Port hidden startup, resizing, input waiting, pointer capture and
-  presentation to the other window providers. Preserve DPI, drag cancellation,
-  double clicks, Unicode text measurement and the user-visible title.
+  Port hidden startup, resizing, input waiting and presentation to the
+  other window providers. Preserve DPI, Unicode text measurement and the
+  user-visible title. Verify live drag cancellation and double clicks on Linux and macOS.
   Integrate X11 and Wayland clipboard transfer with the Linux event loop.
   Verify live copy and paste on Windows, macOS and Linux.
   Add the remaining item edits and live previews to Project Explorer.
