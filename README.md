@@ -444,8 +444,11 @@ Squalr opens its titled window hidden, restores the layout at the monitor's
 DPI, then shows it. Omega's `WindowHost` handles event polling and shutdown.
 Project buttons use [Omega's text repeat flag](https://github.com/CathedralOS/Omega/pull/24900)
 to distinguish a fresh Space press from a held key.
-The Windows adapter preserves double clicks, drag cancellation and the
-pointer position for wheel events. Initial window options, DPI,
+The [scroll position](https://github.com/CathedralOS/Omega/pull/25122) from Omega
+selects the pane under the pointer independently of the scroll distance.
+Squalr ignores scrolling if the window system cannot locate the event.
+The Windows adapter preserves double clicks and drag cancellation.
+Initial window options, DPI,
 pointer capture, waiting for input, the folder picker and software drawing
 still use Windows APIs. Copy and cut use Omega's
 [desktop clipboard service](https://github.com/CathedralOS/Omega/pull/24776).
