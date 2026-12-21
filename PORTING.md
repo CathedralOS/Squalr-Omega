@@ -1376,19 +1376,31 @@ Project item duplication snapshots each source before creating its copy.
 This allows a directory to be copied into itself, as in Rust. Both hosts
 use a growing page buffer for relative paths and file contents. Directory
 records in the buffer also serve as the queue for enumeration. The
-collectors check the 512-byte destination path limit, reject special
-files and detect short reads or extra bytes. Each destination entry is
+copier checks the 512-byte destination path limit, rejects special files
+and detects short reads or extra bytes. Each destination entry is
 created exclusively to preserve files created after the name check.
 
-The Linux CLI reads Linux directory records and gets the file type and
-length from the open descriptor. On Windows, Output uses Omega's directory
-stream and checks the type and size before opening the file. It accepts
-attachments even when they have no Explorer row. Windows restricts
+The CLI and Windows Output use one copier built on Omega's directory
+streams and file handles. It accepts attachments without an Explorer
+row. The CLI follows the selected source path and copies the contents
+of links to regular files. A directory link inside a source folder fails
+that snapshot before any writes, as in the pinned Rust executor.
+The CLI counts dangling links as occupied destination names and tries
+the next suffix. New files respect the process umask. Windows restricts
 sources to the open project's item tree and refuses reparse points and
-dot components. A target outside the tree falls back to the item root.
-Linux also falls back to the root for a target containing a parent
-traversal below the root. Windows rejects that target. Both hosts try
-the sources in order and keep completed copies if another source fails.
+dot components. Both hosts check the source type and size before opening
+it. Changes to a path between inspection and opening can still affect
+the copy.
+
+A target outside the tree falls back to the item root. Linux also falls
+back to the root for a target containing a parent traversal below the
+root. Windows rejects that target. Both hosts try the sources in order
+and keep completed copies if another source fails.
+
+When opening a project by name under a relative projects root, the port
+keeps sort paths relative to the project. The pinned CLI can include the
+root and project name in those paths and a row for the item root. Opening
+the same project later by absolute path can then reorder those entries.
 
 ## HTTP command JSON
 
