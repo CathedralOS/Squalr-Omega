@@ -321,10 +321,18 @@ Struct Viewer switches between project properties and symbol layout
 metadata. It owns the text for the selected layout, field or padding
 span so catalog replacement cannot leave a borrowed row behind. The
 field view follows the draft and includes resolved byte offsets and
-sizes. It shows the resolver ID for a computed offset. Activating a
-metadata row focuses the relevant control in the layout editor. The
-port keeps the draft's explicit Save step for kind and field changes.
-The pinned Rust implementation has separate metadata edit callbacks.
+sizes. It shows the resolver ID for a computed offset. Struct Viewer
+applies edits by field ID. Each field edit changes a copy of the parsed
+declaration and checks that it can be written and parsed again without
+losing names, types, containers or resolver IDs. The layout editor
+validates the revised draft before enabling Save.
+
+The pinned Rust viewer uses separate metadata callbacks and picker
+controls. This port uses text inputs, infers element kind from the type
+ID and also exposes layout name and size through the draft. A zero or
+malformed fixed length stays in the editor for correction. Rust clamps
+it to one. Adding a resolver or display clause still requires editing
+the declaration. The explicit layout Save step applies to all changes.
 
 The Windows Output prompt and terminal act on submission immediately.
 Output requires an explicit name or path and never uses the selected row.
