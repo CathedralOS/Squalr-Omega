@@ -460,7 +460,10 @@ project operation delays delivery.
 The desktop [waits for window activity](https://github.com/CathedralOS/Omega/pull/25385)
 after draining the event queue and repainting. The next poll still receives
 the queued input. Initial window options, DPI, the folder picker and software
-drawing still use Windows APIs. Copy and cut use Omega's
+drawing still use Windows APIs. The drawing layer uses Omega's
+[Win32 surface service](https://github.com/CathedralOS/Omega/pull/25400)
+to acquire and release the client context for each frame.
+Copy and cut use Omega's
 [desktop clipboard service](https://github.com/CathedralOS/Omega/pull/24776).
 Paste needs [sized clipboard reads](https://github.com/CathedralOS/Omega/pull/24829).
 The editor preserves the selection if cut fails or paste supplies no text.
