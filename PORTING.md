@@ -596,6 +596,22 @@ history intact. The Rust menu declares Select Project but has no
 matching callback. Here it reveals Project Explorer and focuses the
 selector or the open tree. Exit uses normal desktop shutdown.
 
+The toolbar follows the pinned order of File, Layout, Windows and Help.
+The software desktop keeps its one-click Plugins shortcut after a divider.
+The Rust About panel replaces the dock area and leaves the toolbar and
+footer visible. On the software desktop it covers the entire client and
+captures input until dismissed. The dock layout and drafts stay in memory. The link and Open Website button use the same fixed URL. A failed
+browser request leaves the panel open and shows an error.
+
+The [Rust About panel](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/main_window/about_take_over_view.rs)
+reads the package version at compile time. This build displays the version
+from the pinned `squalr/Cargo.toml` and selects platform and architecture
+for the target. Update the version and the decoded `app_icon_small.png`
+in `squalr/src/ui/draw/logo.omg` when the pin changes. The software renderer
+uses square corners, the normal UI face and nearest-neighbor logo sampling.
+The logo shrinks or disappears in short clients so the controls still fit
+at the minimum window size.
+
 The pinned egui 0.33.3 focus handling uses Tab, Shift+Tab, Enter and
 Space. The software desktop uses the same keys. Its focus order follows
 the visible pane titles in screen order. Tab stops inside a pane belong

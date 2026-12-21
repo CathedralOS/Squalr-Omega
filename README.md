@@ -522,10 +522,11 @@ build/desktop-render/omega-program
 
 The same profile builds for `linux_arm64` and `windows_x86_64`. On Windows
 run `build/desktop-render/omega-program.exe`. It checks clipping, text and
-fractional scale boundaries, then renders the docked desktop at 96 and
-144 DPI, samples the frames and presents them in a temporary window.
-Exit code 0 means both frames passed. Exit code 77 means the window could
-not open. The check runs without loading or saving a project or settings.
+fractional scale boundaries. It opens Help → About, verifies the logo and
+buttons, closes the panel and renders the docked desktop at 96 and 144 DPI.
+It samples all three frames and presents them in a temporary window.
+Exit code 0 means all frames passed. Exit code 77 means the window could
+not open. The check leaves projects and settings alone.
 
 On Windows x86-64, run `omega build squalr/build.omg` and open
 `squalr/build/omega-program.exe`. The default layout has four groups.
@@ -533,6 +534,11 @@ Choose **File → Select Project** to bring Project Explorer into view.
 If a project is already open, it stays open. **File → Export Project
 as Table...** writes the open project to `export/<project name>.json`
 and opens the folder in Explorer. **File → Exit Squalr** closes the app.
+
+Choose **Help → About** to see the application version, platform and
+architecture. The website link and **Open Website** both request the
+default browser. Press Tab or Shift+Tab to move between the link and
+the buttons. **Close** or Esc returns to the same workspace.
 
 Double-click a title bar or a tab at the bottom of a pane to maximize
 it. Double-click again or use the square button to restore the split
@@ -549,7 +555,7 @@ Use **X** to hide the active tab. Open **Windows** to hide or show any
 tab. A hidden group gives its space to its visible neighbors and keeps
 its position for when you reopen it.
 The desktop saves tab order, active tabs, visibility and split sizes in
-`docking_settings.json` beside the executable. **Reset Layout** also saves
+`docking_settings.json` beside the executable. **Layout → Reset Layout** also saves
 the restored layout.
 
 **Project Explorer** lists saved projects by folder name. Click a row to
@@ -870,12 +876,13 @@ page source, alignment, threading and debug validation. Click or drag a
 slider to change its value. Scroll with the wheel or the scrollbar.
 Press Esc to dismiss an open menu.
 
-**Reset Layout** restores the default splits and tabs while preserving the
+**Layout → Reset Layout** restores the default splits and tabs while preserving the
 engine session.
 
 Press Tab or Shift+Tab to move the blue focus outline. The toolbar comes
 first, followed by visible panes from top to bottom and left to right.
-Enter and Space activate the focused control. Esc dismisses a menu.
+Enter and Space activate the focused control. Down also opens a focused
+menu. Esc dismisses a menu without running its highlighted action.
 
 | Focus | Keyboard controls |
 | --- | --- |
