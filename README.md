@@ -467,7 +467,10 @@ with [shared slice access checks](https://github.com/CathedralOS/Omega/pull/2542
 for the borrowed pixel buffer. GDI draws the offscreen bitmap and flushes
 before Omega reads it. A window wider or taller than 8192 pixels exceeds
 the portable surface limit and uses the [Win32 copy path](https://github.com/CathedralOS/Omega/pull/25400).
-DPI handling and the folder picker still use Windows APIs.
+Use [Omega's client size and monitor bindings](https://github.com/CathedralOS/Omega/pull/25716)
+to build the desktop or the frame check. Linux and macOS follow the client
+size reported by the window host. The full app still uses Windows APIs for
+DPI handling, drawing and the folder picker.
 
 Copy and cut use Omega's
 [desktop clipboard service](https://github.com/CathedralOS/Omega/pull/24776).
@@ -495,13 +498,14 @@ on the selected host. Exit code 0 means all six input checks passed.
 The executable needs neither a display nor an Omega installation.
 
 The native frame check opens the same hidden Squalr client as the app,
-shows it, submits resized frames and closes it. When both Wayland buffers
+measures its layout, shows it and submits smaller frames. It checks that
+the window keeps its client size before closing it. When both Wayland buffers
 are busy, Squalr waits for activity, polls the host and retries the repaint.
 Run with a desktop session on the selected host. Exit code 77 means the
 window could not open.
 
 ```sh
-omega build --target linux_x86_64 --build-dir build/window-frame --build-input frame_tests.omg --build-input window_dependency.omg --build-input src/ui/draw/frame_presentation.omg --build-input src/ui/window_startup.omg --build-input tests/window_frame.omg squalr/frame_tests.omg
+omega build --target linux_x86_64 --build-dir build/window-frame --build-input frame_tests.omg --build-input display_dependency.omg --build-input src/ui/viewport.omg --build-input src/ui/windows_display.omg --build-input src/ui/geometry.omg --build-input src/ui/dpi.omg --build-input window_dependency.omg --build-input src/ui/draw/frame_presentation.omg --build-input src/ui/window_startup.omg --build-input tests/window_frame.omg squalr/frame_tests.omg
 build/window-frame/omega-program
 ```
 
