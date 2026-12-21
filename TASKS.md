@@ -74,9 +74,12 @@ and upstream.json.
   Verify native folder selection on macOS and KDialog fallback on Linux.
   Test export folder opening in the Linux and macOS desktop sessions.
   Add Struct Viewer runtime properties and scan result selection.
+  Add type pickers, span splitting, nested variant editing and Struct
+  Viewer details for the selected Symbol Layout Editor row.
   Complete Element Scanner type selection, value and constraint editing,
   actions and result paging. Implement the remaining panes beyond Project
-  Explorer, Struct Viewer, Output, Plugins, Element Scanner and Settings.
+  Explorer, Struct Viewer, Symbol Layout Editor, Output, Plugins,
+  Element Scanner and Settings.
   Connect plugin changes to process activation and engine events.
   Support keyboard navigation in the remaining panes,
   IME composition and Linux, macOS and Windows ARM64 presentation.

@@ -1,0 +1,378 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {omega}/language/core/math/nat.omg;
+use {system}/virtual_memory/virtual_memory.omg as vm;
+use {squalr_engine}/src/squalr_engine.omg as engine;
+use {squalr_engine}/src/command_executors/project_symbols/delete_layout/project_symbols_delete_layout_request_executor.omg as delete_layout_executor;
+use {squalr_engine_api}/src/commands/project_symbols/delete_layout/project_symbols_delete_layout_response.omg as delete_layout_response;
+use {squalr_engine}/src/command_executors/project_symbols/upsert_layout/project_symbols_upsert_layout_request_executor.omg as upsert_layout_executor;
+use {squalr_engine_api}/src/commands/project_symbols/upsert_layout/project_symbols_upsert_layout_response.omg as upsert_layout_response;
+use src/views/output/output_command_help.omg as messages;
+use {squalr_engine_api}/src/structures/projects/project_symbol_catalog.omg as catalog;
+use {squalr_engine_api}/src/structures/projects/project_string_list.omg as strings;
+use {squalr_engine_api}/src/structures/projects/project_info.omg as info;
+use {squalr_engine_api}/src/commands/command_line/args_utils.omg;
+use {squalr_engine_api}/src/commands/project_symbols/upsert_layout/project_symbols_upsert_layout_request.omg as upsert;
+use {squalr_engine_api}/src/commands/project_symbols/delete_layout/project_symbols_delete_layout_request.omg as deletion;
+use {squalr_engine_api}/src/conversions/base_system_conversions.omg as numeric;
+use {squalr_engine_api}/src/structures/structs/symbolic_field_parser.omg as parser;
+use {squalr_engine_api}/src/registries/symbols/struct_layout_descriptor.omg as layouts;
+use {squalr_engine_api}/src/structures/structs/symbolic_field_text.omg as declarations;
+use {squalr_engine_api}/src/structures/structs/symbolic_struct_definition.omg as structs;
+use {squalr_engine_api}/src/structures/projects/symbol_layouts/symbol_layout_descriptor_builder.omg as builder;
+use {squalr_engine_api}/src/structures/projects/symbol_layouts/symbol_layout_size_resolver.omg as sizes;
+use {squalr_engine_api}/src/utils/error_message.omg as errors;
+use src/views/symbol_layout_editor/view_data/symbol_layout_edit_draft.omg as form;
+use src/views/symbol_layout_editor/view_data/symbol_layout_list.omg as model;
+use src/views/symbol_layout_editor/view_data/symbol_layout_editor_view_data.omg as editor;
+
+// Recheck the opened project before consuming any queued action. Catalog
+// updates from Output are observed even when this dock tab is behind another.
+public machine dispatch(
+    engine: @mutable |engine|::SqualrEngine,
+    pane: @mutable |editor|::SymbolLayoutEditor,
+    catalog_changed: bool8
+)
+    reaches |vm|::OsPageMemory + |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+    crashes? Abort
+    crashes? Trap {
+    let pending: |editor|::Action = pane.pending;
+    pane.pending = |editor|::Action::None;
+    let opened: bool8 = engine.engine_unprivileged_state.project_manager.has_opened_project;
+    transition {
+        !opened -> {
+            pane.opened = false;
+            pane.path_length = 0;
+            pane.list.count = 0;
+            pane.filter.length = 0;
+            |editor|::cancel(pane);
+        },
+        observe(pane, @engine.engine_unprivileged_state.project_manager.opened_project.project_info, catalog_changed) -> {},
+        pending in |editor|::Action::Validate -> {
+            mutable request: |upsert|::ProjectSymbolsUpsertLayoutRequest = |upsert|::project_symbols_upsert_layout_request_new();
+            pane.can_save = prepare(
+                @pane.draft,
+                @engine.engine_unprivileged_state.project_manager.opened_project.project_info.project_symbol_catalog,
+                @mutable request,
+                @mutable pane.message
+            );
+        },
+        pending in |editor|::Action::Save && pane.can_save && !(pane.mode in |editor|::Mode::Browse) && !(pane.mode in |editor|::Mode::Confirm) ->
+            blocks? save(engine, pane),
+        pending in |editor|::Action::Delete && pane.mode in |editor|::Mode::Confirm -> blocks? remove(engine, pane),
+        _ -> begin(pane, @engine.engine_unprivileged_state.project_manager.opened_project.project_info.project_symbol_catalog, pending)
+    }
+
+    machine save(
+        engine: @mutable |engine|::SqualrEngine,
+        pane: @mutable |editor|::SymbolLayoutEditor
+    )
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap {
+        mutable request: |upsert|::ProjectSymbolsUpsertLayoutRequest = |upsert|::project_symbols_upsert_layout_request_new();
+        match prepare(
+                @pane.draft,
+                @engine.engine_unprivileged_state.project_manager.opened_project.project_info.project_symbol_catalog,
+                @mutable request,
+                @mutable pane.message
+            ) {
+            true -> {
+                let result: |upsert_layout_response|::ProjectSymbolsUpsertLayoutResponse = blocks? |upsert_layout_executor|::project_symbols_upsert_layout_request_executor_execute(
+                    @mutable engine.engine_unprivileged_state,
+                    @mutable engine.engine_bindings.engine_privileged_state,
+                    @request
+                );
+                match result.success {
+                    true ->
+                        reload(
+                            pane,
+                            @engine.engine_unprivileged_state.project_manager.opened_project.project_info.project_symbol_catalog,
+                            |upsert_layout_response|::project_symbols_upsert_layout_response_get_struct_layout_id(@result)
+                        ),
+                    false -> report(engine, pane, |upsert_layout_response|::project_symbols_upsert_layout_response_get_error(@result))
+                };
+            },
+            false -> {}
+        };
+    }
+
+    machine remove(
+        engine: @mutable |engine|::SqualrEngine,
+        pane: @mutable |editor|::SymbolLayoutEditor
+    )
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap {
+        let id: @[u8] = |model|::selected_id(@pane.list);
+        match id.length > 0 {
+            true -> {
+                mutable request: |deletion|::ProjectSymbolsDeleteLayoutRequest = |deletion|::project_symbols_delete_layout_request_new();
+                |deletion|::project_symbols_delete_layout_request_set_struct_layout_id(@mutable request, id);
+                let result: |delete_layout_response|::ProjectSymbolsDeleteLayoutResponse = blocks? |delete_layout_executor|::project_symbols_delete_layout_request_executor_execute(
+                    @mutable engine.engine_unprivileged_state,
+                    @mutable engine.engine_bindings.engine_privileged_state,
+                    @request
+                );
+                match result.success {
+                    true -> reload(pane, @engine.engine_unprivileged_state.project_manager.opened_project.project_info.project_symbol_catalog, ""),
+                    false -> report(engine, pane, |delete_layout_response|::project_symbols_delete_layout_response_get_error(@result))
+                };
+            },
+            false -> |editor|::cancel(pane)
+        };
+    }
+}
+
+machine report(
+    engine: @mutable |engine|::SqualrEngine,
+    pane: @mutable |editor|::SymbolLayoutEditor,
+    message: @[u8]
+) {
+    |messages|::error(engine, message);
+    match message.length > 0 && message.length <= 280 {
+        true -> |form|::set(@mutable pane.message, message),
+        false -> |form|::set(@mutable pane.message, "Could not update this layout. See Output for details.")
+    };
+}
+
+machine observe(
+    pane: @mutable |editor|::SymbolLayoutEditor,
+    project: @|info|::ProjectInfo,
+    changed: bool8
+) -> bool8
+    crashes? Abort
+    crashes? Trap {
+    let path: @[u8] = |info|::project_info_get_project_file_path(project);
+    let length: u64 = pane.path_length;
+    let same: bool8 = pane.opened && length <= 512 && |args_utils|::arg_bytes_equal(@pane.project_path[0..length], path);
+    transition {
+        !same -> {
+            pane.opened = true;
+            pane.project_path = project.project_file_path;
+            pane.path_length = path.length;
+            pane.filter.length = 0;
+            pane.offset = 0;
+            reload(pane, @project.project_symbol_catalog, "");
+            true
+        },
+        changed -> {
+            mutable preferred: |form|::Line;
+            |form|::set(@mutable preferred, |model|::selected_id(@pane.list));
+            reload(pane, @project.project_symbol_catalog, |form|::text(@preferred));
+            true
+        },
+        _ -> false
+    }
+}
+
+machine reload(
+    pane: @mutable |editor|::SymbolLayoutEditor,
+    source: @|catalog|::ProjectSymbolCatalog,
+    preferred: @[u8]
+)
+    crashes? Abort
+    crashes? Trap {
+    |editor|::cancel(pane);
+    |model|::refresh(@mutable pane.list, source);
+    |model|::filter(@mutable pane.list, source, |form|::text(@pane.filter), preferred);
+}
+
+public machine begin(
+    pane: @mutable |editor|::SymbolLayoutEditor,
+    source: @|catalog|::ProjectSymbolCatalog,
+    action: |editor|::Action
+) {
+    let position: u64 = pane.list.selected;
+    match {
+        action in |editor|::Action::Filter -> {
+            mutable preferred: |form|::Line;
+            |form|::set(@mutable preferred, |model|::selected_id(@pane.list));
+            |model|::filter(@mutable pane.list, source, |form|::text(@pane.filter), |form|::text(@preferred));
+        },
+        action in |editor|::Action::Create -> {
+            mutable name: |form|::Line;
+            suggest(@mutable name, source, 1);
+            |form|::fresh(@mutable pane.draft, |form|::text(@name));
+            pane.can_save = source.struct_layout_descriptor_count < 128;
+            pane.mode = |editor|::Mode::Create;
+            pane.message.length = 0;
+            |editor|::focus(pane, |editor|::Control::Name);
+        },
+        (action in |editor|::Action::Edit || action in |editor|::Action::Rename) && position < pane.list.count && position < 128 -> {
+            let index: u64 = pane.list.visible[position];
+            match index < source.struct_layout_descriptor_count && index < 128 && |form|::load(@mutable pane.draft, @source.struct_layout_descriptors[index]) {
+                true -> {
+                    pane.can_save = false;
+                    let count: u64 = source.struct_layout_descriptor_count;
+                    match pane.draft.size.length == 0 && count <= 128 && index < count && index < 128 {
+                        true -> {
+                            mutable resolved: |sizes|::Sizes;
+                            |sizes|::resolve_layouts(@source.struct_layout_descriptors[0..count], @mutable resolved);
+                            |form|::numbered(@mutable pane.draft.size, "", resolved.entries[index].bytes, "");
+                        },
+                        false -> {}
+                    };
+                    let rename: bool8 = action in |editor|::Action::Rename;
+                    pane.mode = match rename {
+                        true -> |editor|::Mode::Rename,
+                        false -> |editor|::Mode::Edit
+                    };
+                    pane.message.length = 0;
+                    |editor|::focus(pane, |editor|::Control::Name);
+                },
+                false -> |form|::set(@mutable pane.message, "This layout cannot round-trip through the field command.")
+            };
+        },
+        _ -> {}
+    };
+
+    machine suggest(
+        name: @mutable |form|::Line,
+        source: @|catalog|::ProjectSymbolCatalog,
+        suffix: u64
+    )
+        terminates by (suffix, 129u64) -> |nat|::Nat::BoundedDistance {
+        match suffix == 1 {
+            true -> |form|::set(name, "new.struct"),
+            false -> |form|::numbered(name, "new.struct", suffix, "")
+        };
+        transition suffix < 129 && |catalog|::project_symbol_catalog_find_struct_layout_descriptor_position(source, |form|::text(name)) < source.struct_layout_descriptor_count {
+            true -> suggest(name, source, suffix + 1),
+            false -> {}
+        }
+    }
+}
+
+// The command is an upsert. Creating a draft in the editor must not
+// silently overwrite an existing ID, including a row hidden by the filter.
+machine available(
+    draft: @|form|::LayoutDraft,
+    source: @|catalog|::ProjectSymbolCatalog,
+    message: @mutable |form|::Line
+) -> bool8 {
+    let name: @[u8] = |form|::trim(|form|::text(@draft.name));
+    let original: @[u8] = |form|::text(@draft.original);
+    let count: u64 = source.struct_layout_descriptor_count;
+    transition {
+        original.length > 0 && |catalog|::project_symbol_catalog_find_struct_layout_descriptor_position(source, original) >= count -> {
+            |form|::set(message, "The original layout is no longer available.");
+            false
+        },
+        !|args_utils|::arg_bytes_equal(name, original) && |catalog|::project_symbol_catalog_find_struct_layout_descriptor_position(source, name) < count -> {
+            |form|::set(message, "A layout with this ID already exists.");
+            false
+        },
+        _ -> true
+    }
+}
+
+public machine prepare(
+    draft: @|form|::LayoutDraft,
+    source: @|catalog|::ProjectSymbolCatalog,
+    request: @mutable |upsert|::ProjectSymbolsUpsertLayoutRequest,
+    message: @mutable |form|::Line
+) -> bool8 {
+    let name: @[u8] = |form|::trim(|form|::text(@draft.name));
+    let size: @[u8] = |form|::trim(|form|::text(@draft.size));
+    let bytes: |numeric|::RadixParse = |builder|::parse_size(size);
+    let count: u64 = source.struct_layout_descriptor_count;
+    message.length = 0;
+    transition {
+        name.length == 0 || name.length > 256 -> invalid(message, "Layout ID must be between 1 and 256 bytes."),
+        !available(draft, source, message) -> false,
+        !bytes.ok -> invalid(message, "Enter a byte count in decimal, hexadecimal or binary."),
+        count > 128 || (count == 128 && draft.original.length == 0) -> invalid(message, "The project layout catalog is full."),
+        draft.count > 64 -> invalid(message, "Too many layout entries."),
+        _ -> {
+            |upsert|::project_symbols_upsert_layout_request_set_struct_layout_id(request, name);
+            match draft.original.length > 0 {
+                true -> |upsert|::project_symbols_upsert_layout_request_set_original_struct_layout_id(request, |form|::text(@draft.original)),
+                false -> {}
+            };
+            |upsert|::project_symbols_upsert_layout_request_set_size_in_bytes(request, bytes.value);
+            let kind: @[u8] = match draft.union_kind {
+                true -> "union",
+                false -> "struct"
+            };
+            |upsert|::project_symbols_upsert_layout_request_set_layout_kind(request, kind);
+            mutable state: |builder|::Builder;
+            |builder|::begin(@mutable state, @source.struct_layout_descriptors[0..count], name, draft.union_kind, bytes.value);
+            transition add_fields(draft, @mutable state, @source.struct_layout_descriptors[0..count], message, 0) {
+                true -> {
+                    let error: |errors|::ErrorMessage = |builder|::finish(@mutable state, source);
+                    transition {
+                        error.length > 0 -> invalid(message, |errors|::text(@error)),
+                        !encode(@state.descriptor.struct_layout_definition, @mutable request.field_definitions, 0) ->
+                            invalid(message, "The field does not fit the layout request."),
+                        _ -> true
+                    }
+                },
+                false -> false
+            }
+        }
+    }
+
+    machine add_fields(
+        draft: @|form|::LayoutDraft,
+        state: @mutable |builder|::Builder,
+        catalog_rows: @[|layouts|::StructLayoutDescriptor],
+        message: @mutable |form|::Line,
+        index: u64
+    ) -> bool8
+        terminates by (index, 64u64) -> |nat|::Nat::BoundedDistance {
+        transition {
+            index >= draft.count -> true,
+            index < 64 -> {
+                let value: @[u8] = |form|::trim(|form|::text(@draft.fields[index]));
+                let parsed: |parser|::ParsedField = |parser|::parse(value);
+                transition {
+                    value.length == 0 -> invalid(message, "Enter a field declaration or remove the empty entry."),
+                    !parsed.ok -> invalid(message, |errors|::text(@parsed.error)),
+                    _ -> {
+                        let error: |errors|::ErrorMessage = |builder|::append(state, catalog_rows, @parsed.field);
+                        transition error.length > 0 {
+                            true -> invalid(message, |errors|::text(@error)),
+                            false -> add_fields(draft, state, catalog_rows, message, index + 1)
+                        }
+                    }
+                }
+            },
+            _ -> false
+        }
+    }
+
+    machine encode(
+        definition: @|structs|::SymbolicStructDefinition,
+        output: @mutable |strings|::ProjectStringList,
+        index: u64
+    ) -> bool8
+        terminates by (index, 64u64) -> |nat|::Nat::BoundedDistance {
+        transition {
+            index >= definition.field_count -> true,
+            index < 64 -> {
+                mutable bytes: [u8; 280];
+                let length: u64 = |declarations|::write(@definition.fields[index], @mutable bytes[..]);
+                transition length > 0 && length <= 280 && |strings|::project_string_list_add_string(output, @bytes[0..length]) {
+                    true -> encode(definition, output, index + 1),
+                    false -> false
+                }
+            },
+            _ -> false
+        }
+    }
+
+    machine invalid(
+        message: @mutable |form|::Line,
+        reason: @[u8]
+    ) -> bool8 {
+        match reason.length > 0 && reason.length <= 280 {
+            true -> |form|::set(message, reason),
+            false -> |form|::set(message, "Invalid field declaration.")
+        };
+        false
+    }
+}
