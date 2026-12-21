@@ -1131,6 +1131,14 @@ open project until it is reloaded. Both leave the saved project unchanged.
 Keeping the rejected row out of the port prevents a later save from
 including a path that never existed.
 
+Project and item moves use Omega’s `Filesystem::rename`. For an item,
+the port checks the destination entry with `symlink_metadata` first.
+Only `NotFound` permits the move. Rust’s `Path::exists` follows links
+and can miss a dangling symlink. The port preserves that entry and
+also refuses a move when the metadata query fails for another reason.
+As in Rust, another writer can create an entry between the check and
+the rename.
+
 The Linux project and project item delete commands pass directories to
 Omega's `Filesystem::remove_dir_all`. The walk is independent of the loaded
 item count and the old 32-level stack. The current POSIX implementation
@@ -1148,7 +1156,7 @@ listings, the desktop text is specific to the port.
 A closed project and an open project with no rows remain
 distinct. An invalid source count or failed allocation reports a failed
 list. On Linux x86-64 the inline response occupies 72 bytes, down from
-48,466,688. The vector grows with the source count up to the project's
+48,466,688. The run holds one row per source item, up to the project's
 current 256 slots. Refreshing display values for requested preview paths
 remains unported.
 
