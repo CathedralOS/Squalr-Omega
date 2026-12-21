@@ -1131,13 +1131,20 @@ open project until it is reloaded. Both leave the saved project unchanged.
 Keeping the rejected row out of the port prevents a later save from
 including a path that never existed.
 
-Project and item moves use Omega’s `Filesystem::rename`. For an item,
-the port checks the destination entry with `symlink_metadata` first.
-Only `NotFound` permits the move. Rust’s `Path::exists` follows links
-and can miss a dangling symlink. The port preserves that entry and
-also refuses a move when the metadata query fails for another reason.
-As in Rust, another writer can create an entry between the check and
-the rename.
+Item creation, duplication and renaming check candidate names with
+`Filesystem::symlink_metadata`. Only `NotFound` makes a name available.
+Rust’s `Path::exists` follows links and can miss a dangling symlink.
+The port keeps that entry and tries the next suffix. Other query errors
+stop the operation. New item files use `Filesystem::create_new` before
+insertion into the project, so a competing creator keeps its file.
+POSIX hosts apply the process umask. Project and item moves use
+`Filesystem::rename`. As in Rust, another writer can create an entry
+between the destination check and the rename.
+
+For item deletion the CLI follows links when checking the target type.
+It skips missing paths and special files, and removes a file link by name.
+The port reports metadata failures other than `NotFound` as errors.
+Rust’s existence check can treat an inaccessible path as missing.
 
 The Linux project and project item delete commands pass directories to
 Omega's `Filesystem::remove_dir_all`. The walk is independent of the loaded
