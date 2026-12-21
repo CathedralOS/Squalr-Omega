@@ -517,7 +517,7 @@ The Windows renderer converts counted UTF-8 labels to UTF-16 for both
 measurement and drawing. Supplementary characters use surrogate pairs.
 Each malformed sequence consumes its longest valid prefix, or one byte
 for an invalid lead, and emits U+FFFD. Labels up to 256 bytes use a local
-buffer. Longer labels use a temporary page-backed vector with space for
+buffer. Longer labels use a temporary page-backed run with space for
 one UTF-16 unit per input byte. The renderer releases the pages after the
 synchronous call. The GDI wrapper keeps the entire slice borrowed while
 passing its address and exact unit count to `DrawTextW`. It rejects
