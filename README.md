@@ -558,6 +558,10 @@ architecture. The website link and **Open Website** both request the
 default browser. Press Tab or Shift+Tab to move between the link and
 the buttons. **Close** or Esc returns to the same workspace.
 
+The blue title bar marks the pane with keyboard focus. A maximized
+pane keeps its blue title while you use the toolbar. Dragging a tab or
+title tints both the tab and the title until you drop it or press Esc.
+
 Double-click a title bar or a tab at the bottom of a pane to maximize
 it. Double-click again or use the square button to restore the split
 layout. You can switch tabs while maximized. The next launch always
