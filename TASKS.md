@@ -74,9 +74,10 @@ and upstream.json.
   Verify native folder selection on macOS and KDialog fallback on Linux.
   Test export folder opening in the Linux and macOS desktop sessions.
   Add Struct Viewer runtime properties and scan result selection.
-  Add nested variant editing, typed controls for existing declarations,
-  movement of explicitly positioned fields, Unicode type search and
-  direct metadata editing in Struct Viewer for symbol layouts.
+  Add nested variant editing, movement of explicitly positioned fields
+  and Unicode type search. Add pickers for existing field types and
+  containers, and controls for adding resolver and display clauses
+  in Struct Viewer.
   Complete Element Scanner type selection, value and constraint editing,
   actions and result paging. Implement the remaining panes beyond Project
   Explorer, Struct Viewer, Symbol Layout Editor, Output, Plugins,
