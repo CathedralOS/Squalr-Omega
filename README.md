@@ -472,6 +472,10 @@ to build the desktop or the frame check. Linux and macOS follow the client
 size reported by the window host. Windows uses its native DPI handling,
 message supplements and Shell folder dialog.
 
+Use an Omega compiler with [support for owned provider results](https://github.com/CathedralOS/Omega/pull/25765).
+The desktop receives the paste buffer from the platform clipboard provider.
+Earlier compilers can reject this transfer during memory access checking.
+
 On Windows, copy and cut use Omega's
 [desktop clipboard service](https://github.com/CathedralOS/Omega/pull/24776).
 Paste needs [sized clipboard reads](https://github.com/CathedralOS/Omega/pull/24829).
