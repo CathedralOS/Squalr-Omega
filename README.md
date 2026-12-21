@@ -464,13 +464,14 @@ the queued input.
 The desktop [resizes Omega's software surface](https://github.com/CathedralOS/Omega/pull/25412)
 to the physical client size and calls `WindowHost::present`. Use a compiler
 with [shared slice access checks](https://github.com/CathedralOS/Omega/pull/25424)
-for the borrowed pixel buffer. GDI draws the offscreen bitmap and flushes
-before Omega reads it. A window wider or taller than 8192 pixels exceeds
-the portable surface limit and uses the [Win32 copy path](https://github.com/CathedralOS/Omega/pull/25400).
+for the borrowed pixel buffer. Squalr flushes its offscreen bitmap before
+Omega reads it. On Windows, a window wider or taller than 8192 pixels
+exceeds the portable surface limit and uses the [Win32 copy path](https://github.com/CathedralOS/Omega/pull/25400).
 Use [Omega's client size and monitor bindings](https://github.com/CathedralOS/Omega/pull/25716)
 to build the desktop or the frame check. Linux and macOS follow the client
 size reported by the window host. The full app still uses Windows APIs for
-DPI handling and drawing. On Windows, the desktop owns its Shell folder dialog.
+DPI handling, message dispatch and storage. On Windows, the desktop owns
+its Shell folder dialog.
 
 Copy and cut use Omega's
 [desktop clipboard service](https://github.com/CathedralOS/Omega/pull/24776).
@@ -508,6 +509,23 @@ window could not open.
 omega build --target linux_x86_64 --build-dir build/window-frame --build-input frame_tests.omg --build-input display_dependency.omg --build-input src/ui/viewport.omg --build-input src/ui/windows_display.omg --build-input src/ui/geometry.omg --build-input src/ui/dpi.omg --build-input window_dependency.omg --build-input src/ui/draw/frame_presentation.omg --build-input src/ui/window_startup.omg --build-input tests/window_frame.omg squalr/frame_tests.omg
 build/window-frame/omega-program
 ```
+
+To verify the desktop renderer on Linux, run this in a Wayland or X11 session
+with Cairo, PangoCairo and a system font installed. On Ubuntu the runtime
+packages are `libcairo2` and `libpangocairo-1.0-0`. Noto Sans is preferred.
+Install fonts for the scripts you want to display.
+
+```sh
+omega build --target linux_x86_64 --profile desktop_render --build-dir build/desktop-render squalr/build.omg
+build/desktop-render/omega-program
+```
+
+The same profile builds for `linux_arm64` and `windows_x86_64`. On Windows
+run `build/desktop-render/omega-program.exe`. It checks clipping, text and
+fractional scale boundaries, then renders the docked desktop at 96 and
+144 DPI, samples the frames and presents them in a temporary window.
+Exit code 0 means both frames passed. Exit code 77 means the window could
+not open. The check runs without loading or saving a project or settings.
 
 On Windows x86-64, run `omega build squalr/build.omg` and open
 `squalr/build/omega-program.exe`. The default layout has four groups.
@@ -1050,7 +1068,16 @@ the measured title widths and wrap into rows when needed. Very short
 panes fit the tabs in one row. Windows measures and draws UTF-8 labels
 through `DrawTextW`. Glyph coverage depends on the installed fonts.
 The desktop currently implements the project selector and tree, Struct Viewer,
-Output, Plugins and Settings. Other panes show their unported status.
+Output, Plugins and Settings. In an empty Project Explorer, **Open project
+folder** opens the same picker as **Browse**.
+
+Element Scanner lets you choose a numeric type, mode and value format
+before opening a process. Use Tab or Shift+Tab to move between the groups
+and arrow keys to select an option. Pattern uses hexadecimal. Selecting
+Element or Array restores your previous format. **Scan settings** opens
+the Scan tab in Settings. The desktop does not yet run scans or display
+results. Other unimplemented panes show their porting status.
+
 General, Memory and Scan settings are saved beside the executable.
 Keyboard edits to settings save after each change. Slider drags save on
 mouse release. Plugin activation remains open.

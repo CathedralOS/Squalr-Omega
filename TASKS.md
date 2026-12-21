@@ -65,8 +65,8 @@ and upstream.json.
   ARM64 hosts.
 - **GUI.** Finish Output dispatch for the remaining command groups.
   Connect the portable window startup to the full desktop on Linux and macOS.
-  Port software drawing and Unicode text measurement to both hosts.
-  Support fractional scaling, high-resolution backing buffers and minimum client size.
+  Port software drawing and Unicode text measurement to macOS.
+  Use the display scale, high-resolution backing buffers and minimum client size on Linux and macOS.
   Verify resized frames, drag cancellation and double clicks in the live app on both hosts.
   Integrate X11 and Wayland clipboard transfer with the Linux event loop.
   Verify live copy and paste on Windows, macOS and Linux.
@@ -74,8 +74,9 @@ and upstream.json.
   Verify native folder selection on macOS and KDialog fallback on Linux.
   Test export folder opening in the Linux and macOS desktop sessions.
   Add Struct Viewer runtime properties and scan result selection.
-  Implement the remaining panes beyond Project Explorer, Struct Viewer,
-  Output, Plugins and Settings.
+  Complete Element Scanner type selection, value and constraint editing,
+  actions and result paging. Implement the remaining panes beyond Project
+  Explorer, Struct Viewer, Output, Plugins, Element Scanner and Settings.
   Connect plugin changes to process activation and engine events.
   Support keyboard navigation in the remaining panes,
   IME composition and Linux, macOS and Windows ARM64 presentation.
