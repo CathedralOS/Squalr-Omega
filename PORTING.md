@@ -307,6 +307,15 @@ and 280 bytes per declaration. The descriptor builder materializes
 gaps and trailing padding as unassigned bytes for structs. Union
 variants start at zero and share the declared extent.
 
+Struct Viewer switches between project properties and symbol layout
+metadata. It owns the text for the selected layout, field or padding
+span so catalog replacement cannot leave a borrowed row behind. The
+field view follows the draft and includes resolved byte offsets and
+sizes. It shows the resolver ID for a computed offset. Activating a
+metadata row focuses the relevant control in the layout editor. The
+port keeps the draft's explicit Save step for kind and field changes.
+The pinned Rust implementation has separate metadata edit callbacks.
+
 The Windows Output prompt and terminal act on submission immediately.
 Output requires an explicit name or path and never uses the selected row.
 A supplied path takes precedence even if it fails. The Windows executor
