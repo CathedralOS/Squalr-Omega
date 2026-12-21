@@ -64,12 +64,13 @@ and upstream.json.
   Verify interactive terminal modes and resize events on macOS and
   ARM64 hosts.
 - **GUI.** Finish Output dispatch for the remaining command groups.
-  Connect the portable window startup to the full desktop on Linux and macOS.
+  Connect the portable window startup to the full desktop on macOS.
   Port software drawing and Unicode text measurement to macOS.
   Use the display scale, high-resolution backing buffers and minimum client size on Linux and macOS.
-  Verify resized frames, drag cancellation and double clicks in the live app on both hosts.
-  Integrate X11 and Wayland clipboard transfer with the Linux event loop.
-  Verify live copy and paste on Windows, macOS and Linux.
+  Verify resize, drag cancellation and double clicks on macOS. Check
+  drag cancellation on Linux and double clicks on Wayland.
+  Keep the Linux desktop responsive while waiting for a clipboard owner.
+  Verify live editor copy and paste on Windows, macOS and Wayland.
   Add the remaining item edits and live previews to Project Explorer.
   Verify native folder selection on macOS and KDialog fallback on Linux.
   Test export folder opening in the Linux and macOS desktop sessions.

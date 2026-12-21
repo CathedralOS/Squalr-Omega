@@ -53,7 +53,7 @@ The selector draws rows starting at the top of the viewport. It keeps
 the selected file path separately so a refresh can find it at a new
 position or clear the selection if the file disappeared.
 
-The Windows desktop Struct Viewer borrows the first selected project
+The desktop Struct Viewer borrows the first selected project
 item's fields. It checks the slot against the stored path and uses the
 intersection of field names for multiple selected rows in tree order.
 It omits hidden target and address bookkeeping fields according to
@@ -460,11 +460,20 @@ The input menu follows `output_context_menu_view.rs`. Cut and Copy need
 selected text. Cut waits for successful clipboard publication before
 deleting the selection. The keyboard also accepts the Windows shortcuts
 Shift+Delete, Ctrl+Insert and Shift+Insert from egui-winit 0.33.3.
-Only an explicit paste reads the clipboard. The Output prompt, project
-name input and property editor request counted UTF-8 through Omega's
+Only an explicit paste reads the clipboard. On Windows, the Output prompt,
+project name input and property editor request counted UTF-8 through Omega's
 `ClipboardRead`. A short destination triggers a fresh read into a larger
 allocation. If the clipboard changes, only the successful read supplies
-the text. CRLF becomes one space, as does each remaining CR or LF.
+the text.
+
+Linux uses `wl-copy` and `wl-paste` when `WAYLAND_DISPLAY` is set and
+`xclip` for X11. This differs from the pinned in-process clipboard backend.
+The app passes data through pipes and waits for the helper synchronously.
+Paste consumes one selection into a growing edit buffer so a larger paste
+never requests the selection twice. The helper owns the selection after a
+successful copy. Missing helpers and invalid UTF-8 fail the operation.
+
+On both systems, CRLF becomes one space, as does each remaining CR or LF.
 Empty input and read failures preserve the selection. The fixed-size
 editors still enforce their own insertion limits.
 
@@ -489,7 +498,7 @@ rows and 132-pixel details area. When the pane is short, the list gets
 the first row of space and the details are clipped to the remaining area.
 The priority controls use text in place of the Rust icon assets.
 
-The Windows and Linux desktop profiles save dock layouts beside the
+The Windows and Linux desktops save dock layouts beside the
 executable using the same JSON reader and writer. Settings storage on each
 host opens a single file for measurement and reading. Saving writes a
 new sibling and replaces the destination only after the write and close
@@ -565,6 +574,13 @@ larger than the host limit of 8192 pixels on either axis. Rectangle
 fills and clips use the same edge rounding as pointer hit testing.
 The render profile supplies explicit DPI values to check these rules
 independently of the scale reported by the window manager.
+
+Windows and Linux share the desktop event loop, dock layout, Output
+prompt and Project Explorer. The Linux entry skips Windows DPI setup.
+Project enumeration and item edits use the Linux command executors
+shared with the CLI and TUI. A missing projects directory starts empty.
+An unreadable directory reports an error. When the list outgrows its
+storage, the desktop retries with enough space for the counted entries.
 
 Linux uses PangoCairo for both UTF-8 measurement and drawing. It requests
 the [pinned normal face and size](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/fonts/font_library.rs#L22)
