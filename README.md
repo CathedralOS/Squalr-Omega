@@ -667,6 +667,17 @@ partially succeeds, you can retry the remaining items. Copies can be
 pasted repeatedly. This clipboard belongs to the open project and leaves
 the system text clipboard alone.
 
+**Symbol Resolver Editor** lists the open project's resolvers. **Uses**
+counts references in layout field counts and offsets. Double-click a
+resolver to edit it. Right-click a row for **Rename** and **Delete**,
+or use the pencil and trash buttons.
+
+To build an expression such as `count * 4`, click **+**, name the
+resolver, select **Operation** and choose `*`. Select **Left**, choose
+**Local Field** and enter `count`. Select **Right** and enter `4`.
+Choose the check mark to save. Switching a node's type replaces its
+entire branch. Escape discards the draft.
+
 **Symbol Layout Editor** lists the open project's reusable structs and
 unions. Filter by layout ID or field declaration. The Uses column counts
 references in symbol claims, module fields and other layouts. Choose
@@ -976,6 +987,7 @@ menu. Esc dismisses a menu without running its highlighted action.
 | --- | --- |
 | Windows menu | Use the arrows to choose a window, then Enter to toggle visibility. |
 | Pane title | Left and Right switch tabs. Home and End jump to the first and last visible tabs. Enter maximizes or restores. Delete hides the current tab. |
+| Symbol Resolver Editor | Up and Down select a resolver or expression node. Enter opens the selection. F2 renames a resolver and Delete asks for confirmation. Menu or Shift+F10 opens the row actions. Tab moves between controls. Left and Right change node type. Arrows select an operator. Enter in a text field saves the draft. Escape cancels. |
 | Symbol Layout Editor | Up and Down select a row. Enter edits the selected layout, F2 renames it and Delete asks for confirmation with Cancel selected. Tab moves between controls. Enter in a draft text field saves and Escape discards the draft. |
 | Struct Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Menu or Shift+F10 opens the layout choices or project property previews. F2 or Enter edits a value. Escape cancels. Enter applies layout edits to the draft or saves project properties across the selected files. |
 | Project Explorer | Up and Down select a project. Home and End jump to either end. Page Up and Page Down move by a pane. F5 refreshes the list. Enter opens the selection. F2 starts a rename, Enter saves and Escape cancels. In the tree, Shift+Tab moves focus to Close. |
@@ -1174,8 +1186,9 @@ the measured title widths and wrap into rows when needed. Very short
 panes fit the tabs in one row. Windows measures and draws UTF-8 labels
 through `DrawTextW`. Glyph coverage depends on the installed fonts.
 The desktop currently implements the project selector and tree, Struct Viewer,
-Symbol Layout Editor, Output, Plugins and Settings. In an empty Project Explorer, **Open project
-folder** opens the same picker as **Browse**.
+Symbol Layout Editor, Symbol Resolver Editor, Output, Plugins and Settings.
+In an empty Project Explorer, **Open project folder** opens the same
+picker as **Browse**.
 
 Element Scanner lets you choose a numeric type, mode and value format
 before opening a process. Use Tab or Shift+Tab to move between the groups

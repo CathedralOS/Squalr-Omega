@@ -1,0 +1,238 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {system}/virtual_memory/virtual_memory.omg as vm;
+use {squalr_engine}/src/squalr_engine.omg as engine;
+use {squalr_engine}/src/command_executors/project_symbols/delete_resolver/project_symbols_delete_resolver_request_executor.omg as delete_resolver_executor;
+use {squalr_engine_api}/src/commands/project_symbols/delete_resolver/project_symbols_delete_resolver_response.omg as delete_resolver_response;
+use {squalr_engine}/src/command_executors/project_symbols/upsert_resolver/project_symbols_upsert_resolver_request_executor.omg as upsert_resolver_executor;
+use {squalr_engine_api}/src/commands/project_symbols/upsert_resolver/project_symbols_upsert_resolver_response.omg as upsert_resolver_response;
+use src/views/output/output_command_help.omg as messages;
+use {squalr_engine_api}/src/structures/projects/project_symbol_catalog.omg as catalog;
+use {squalr_engine_api}/src/structures/projects/project_info.omg as info;
+use {squalr_engine_api}/src/commands/command_line/args_utils.omg;
+use {squalr_engine_api}/src/commands/project_symbols/upsert_resolver/project_symbols_upsert_resolver_request.omg as upsert;
+use {squalr_engine_api}/src/commands/project_symbols/delete_resolver/project_symbols_delete_resolver_request.omg as deletion;
+use {omega}/language/core/memory/run.omg;
+use {squalr_engine_api}/src/utils/edit_buffer.omg;
+use {squalr_engine_api}/src/utils/json_codec.omg as json;
+use {squalr_engine_projects}/src/project/serialization/project_symbol_catalog_json_codec.omg as codec;
+use src/views/symbol_layout_editor/view_data/symbol_layout_edit_draft.omg as lines;
+use src/views/symbol_resolver_editor/view_data/symbol_resolver_editor_view_data.omg as editor;
+use src/views/symbol_resolver_editor/view_data/symbol_resolver_list.omg as list;
+
+public machine dispatch(
+    engine: @mutable |engine|::SqualrEngine,
+    pane: @mutable |editor|::SymbolResolverEditor,
+    catalog_changed: bool8
+)
+    reaches |vm|::OsPageMemory + |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+    crashes? Abort
+    crashes? Trap {
+    let pending: |editor|::Action = pane.pending;
+    pane.pending = |editor|::Action::None;
+    transition {
+        !engine.engine_unprivileged_state.project_manager.has_opened_project -> {
+            pane.opened = false;
+            pane.path_length = 0;
+            pane.list.count = 0;
+            pane.list_offset = 0;
+            |editor|::cancel(pane);
+        },
+        observe(pane, @engine.engine_unprivileged_state.project_manager.opened_project.project_info, catalog_changed) -> {},
+        pending in |editor|::Action::Edit || pending in |editor|::Action::Rename ->
+            |editor|::open(
+                pane,
+                @engine.engine_unprivileged_state.project_manager.opened_project.project_info.project_symbol_catalog,
+                pending in |editor|::Action::Rename
+            ),
+        pending in |editor|::Action::Save && |editor|::editing(pane) -> blocks? save(engine, pane),
+        pending in |editor|::Action::Delete && pane.mode in |editor|::Mode::Confirm -> blocks? remove(engine, pane),
+        _ -> {}
+    }
+
+    // Use the project's native codec and size the command storage from
+    // the complete tree, including strings which expand during escaping.
+    machine save(
+        engine: @mutable |engine|::SqualrEngine,
+        pane: @mutable |editor|::SymbolResolverEditor
+    )
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap {
+        |editor|::validate(pane);
+        match pane.can_save {
+            true -> {
+                mutable measure: |json|::JsonWriter = |json|::json_writer_measure(false);
+                mutable scratch: [u8; 1];
+                |codec|::encode_resolver_definition(@mutable measure, @mutable scratch[..], @pane.tree.definition);
+                let length: u64 = |json|::json_writer_len(@measure);
+                match |json|::json_writer_ok(@measure) && length > 0 {
+                    true -> {
+                        match |vm|::VirtualMemoryHost::try_allocate(|vm|::page_round_up_4k(length)) {
+                            |vm|::VirtualMemoryResult::Ok { extent } -> {
+                                mutable buffer: |edit_buffer|::EditBuffer = |edit_buffer|::open(move extent);
+                                blocks? submit(engine, pane, |run|::Run::as_mut_slice(@mutable buffer.bytes), length);
+                                |edit_buffer|::close(move buffer);
+                            },
+                            |vm|::VirtualMemoryResult::Failed { .. } -> report(engine, pane, "Could not allocate resolver command storage.")
+                        };
+                    },
+                    false -> report(engine, pane, "Could not encode the resolver definition.")
+                };
+            },
+            false -> {}
+        };
+    }
+
+    machine submit(
+        engine: @mutable |engine|::SqualrEngine,
+        pane: @mutable |editor|::SymbolResolverEditor,
+        storage: @mutable [u8],
+        length: u64
+    )
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap {
+        mutable writer: |json|::JsonWriter = |json|::json_writer_new(false);
+        |codec|::encode_resolver_definition(@mutable writer, storage, @pane.tree.definition);
+        transition |json|::json_writer_ok(@writer) && |json|::json_writer_len(@writer) == length && length <= storage.length {
+            true -> {
+                let result: |upsert_resolver_response|::ProjectSymbolsUpsertResolverResponse = blocks? execute(
+                    engine,
+                    |lines|::text(@pane.original),
+                    |lines|::trim(|lines|::text(@pane.name)),
+                    @storage[0..length]
+                );
+                match result.success {
+                    true ->
+                        reload(
+                            pane,
+                            @engine.engine_unprivileged_state.project_manager.opened_project.project_info.project_symbol_catalog,
+                            |upsert_resolver_response|::project_symbols_upsert_resolver_response_get_resolver_id(@result)
+                        ),
+                    false -> report_error(engine, pane, @result.error)
+                };
+                |upsert_resolver_response|::release(move result);
+            },
+            false -> report(engine, pane, "Could not encode the complete resolver.")
+        }
+    }
+
+    machine execute<'args>(
+        engine: @mutable |engine|::SqualrEngine,
+        original: @'args [u8],
+        id: @'args [u8],
+        definition: @'args [u8]
+    ) -> |upsert_resolver_response|::ProjectSymbolsUpsertResolverResponse
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap {
+        let request: |upsert|::ProjectSymbolsUpsertResolverRequest<'args> = |upsert|::ProjectSymbolsUpsertResolverRequest {
+            has_original_resolver_id: original.length > 0,
+            original_resolver_id: original,
+            resolver_id: id,
+            resolver_definition_json: definition
+        };
+        blocks? |upsert_resolver_executor|::project_symbols_upsert_resolver_request_executor_execute(
+            @mutable engine.engine_unprivileged_state,
+            @mutable engine.engine_bindings.engine_privileged_state,
+            @request
+        )
+    }
+
+    machine remove(
+        engine: @mutable |engine|::SqualrEngine,
+        pane: @mutable |editor|::SymbolResolverEditor
+    )
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap {
+        let id: @[u8] = |list|::selected_id(@pane.list);
+        match id.length > 0 {
+            true -> {
+                mutable request: |deletion|::ProjectSymbolsDeleteResolverRequest = |deletion|::project_symbols_delete_resolver_request_new();
+                |deletion|::project_symbols_delete_resolver_request_set_resolver_id(@mutable request, id);
+                let result: |delete_resolver_response|::ProjectSymbolsDeleteResolverResponse = blocks? |delete_resolver_executor|::project_symbols_delete_resolver_request_executor_execute(
+                    @mutable engine.engine_unprivileged_state,
+                    @mutable engine.engine_bindings.engine_privileged_state,
+                    @request
+                );
+                match result.success {
+                    true -> reload(pane, @engine.engine_unprivileged_state.project_manager.opened_project.project_info.project_symbol_catalog, ""),
+                    false -> report(engine, pane, |delete_resolver_response|::project_symbols_delete_resolver_response_get_error(@result))
+                };
+            },
+            false -> |editor|::cancel(pane)
+        };
+    }
+}
+
+machine report_error(
+    engine: @mutable |engine|::SqualrEngine,
+    pane: @mutable |editor|::SymbolResolverEditor,
+    error: @|upsert_resolver_response|::ResolverError
+) {
+    transition error {
+        |upsert_resolver_response|::ResolverError::Text { buffer, length } -> {
+            let bytes: @[u8] = |run|::Run::as_slice(@buffer.bytes);
+            transition length <= bytes.length {
+                true -> report(engine, pane, @bytes[0..length]),
+                false -> report(engine, pane, "Could not save the resolver.")
+            }
+        },
+        _ -> report(engine, pane, "Could not save the resolver.")
+    }
+}
+
+machine report(
+    engine: @mutable |engine|::SqualrEngine,
+    pane: @mutable |editor|::SymbolResolverEditor,
+    message: @[u8]
+) {
+    |messages|::error(engine, message);
+    match message.length > 0 && message.length <= 280 {
+        true -> |lines|::set(@mutable pane.message, message),
+        false -> |lines|::set(@mutable pane.message, "Could not update this resolver. See Output for details.")
+    };
+}
+
+machine observe(
+    pane: @mutable |editor|::SymbolResolverEditor,
+    project: @|info|::ProjectInfo,
+    changed: bool8
+) -> bool8 {
+    let path: @[u8] = |info|::project_info_get_project_file_path(project);
+    let length: u64 = pane.path_length;
+    let same: bool8 = pane.opened && length <= 512 && |args_utils|::arg_bytes_equal(@pane.project_path[0..length], path);
+    transition {
+        !same -> {
+            pane.opened = true;
+            pane.project_path = project.project_file_path;
+            pane.path_length = path.length;
+            pane.list_offset = 0;
+            reload(pane, @project.project_symbol_catalog, "");
+            true
+        },
+        changed -> {
+            mutable preferred: |lines|::Line;
+            |lines|::set(@mutable preferred, |list|::selected_id(@pane.list));
+            reload(pane, @project.project_symbol_catalog, |lines|::text(@preferred));
+            true
+        },
+        _ -> false
+    }
+}
+
+machine reload(
+    pane: @mutable |editor|::SymbolResolverEditor,
+    source: @|catalog|::ProjectSymbolCatalog,
+    preferred: @[u8]
+) {
+    |list|::refresh(@mutable pane.list, source, preferred);
+    |editor|::cancel(pane);
+}

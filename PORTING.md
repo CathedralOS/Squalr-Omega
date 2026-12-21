@@ -295,6 +295,22 @@ existing keyboard navigation. It draws the pinned 16×16 icons from packed
 palette rows in the software renderer and shows panel hints below the
 field when there is no validation message.
 
+The desktop Symbol Resolver Editor uses the project catalog, resolver
+JSON codec and project symbol command executors. The list follows the
+pinned Rust usage count. A field that references the same resolver for
+both count and offset contributes two uses. The project limits of 64
+resolvers and 128 nodes per definition apply. The editor visits nodes
+in expression order and reuses the slots of replaced descendants.
+It edits signed 128-bit decimal literals, local fields, type sizes,
+all 18 binary operators and conditionals. Existing symbol and chain
+nodes retain their stored data until explicitly replaced.
+
+The Omega pane keeps node properties below the expression tree. The
+Rust editor also sends the selection to Struct Viewer. The pane
+offers the same rename and delete menu with an additional trash
+button and keyboard shortcuts. A project switch or external catalog
+mutation discards the resolver draft.
+
 The desktop Symbol Layout Editor uses the project catalog and the
 same upsert and delete executors as Output. The list caches IDs and
 reference counts. A project switch or a catalog mutation reloads the
