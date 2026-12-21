@@ -708,12 +708,23 @@ length. Dimmed values such as the computed field size are read-only.
 Double-click an editable value or select it and press F2 or Enter.
 Type the replacement and press Enter or click **Apply**. For example,
 change **Length** on a `tint:u8[4]` field to `3` to make it `tint:u8[3]`.
-The field declaration and its byte size update together. You can also
-edit the layout name, kind and size, the field name, type, container,
-pointer width and existing resolver and display settings. Change the type
-to a project layout ID to use a nested layout. Escape cancels the current
-value edit. Use **Save** in Symbol Layout Editor to write the draft to
-the project. Select an item in Project Explorer to return to its properties.
+The field declaration and its byte size update together. Escape cancels
+the current value edit.
+
+Click the arrow beside a layout kind, data type, container, pointer size
+or display format to choose a value. You can also select the row and
+press Shift+F10. Type part of a name to filter the type list. Choose
+a project layout such as `Point` to nest it in the selected field.
+Use the wheel or Page Up and Page Down to browse longer lists. Click
+a choice or press Enter to apply it to the draft.
+
+Choose **Array** or **Pointer Array** and enter a **Count Resolver** to
+use a dynamic length. Fixed and dynamic arrays can also have a **Display
+Count Resolver**. Union variants accept an **Active When Resolver**.
+Clear a resolver to remove it. Choose **Default** to remove an explicit
+display format. Use **Save** in Symbol Layout Editor to write the draft
+to the project. Select an item in Project Explorer to return to its
+properties.
 
 **Struct Viewer** shows the selected item's stored properties. When you
 select several items, it shows the fields they share, in the order and
@@ -966,7 +977,7 @@ menu. Esc dismisses a menu without running its highlighted action.
 | Windows menu | Use the arrows to choose a window, then Enter to toggle visibility. |
 | Pane title | Left and Right switch tabs. Home and End jump to the first and last visible tabs. Enter maximizes or restores. Delete hides the current tab. |
 | Symbol Layout Editor | Up and Down select a row. Enter edits the selected layout, F2 renames it and Delete asks for confirmation with Cancel selected. Tab moves between controls. Enter in a draft text field saves and Escape discards the draft. |
-| Struct Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Menu or Shift+F10 opens the previews. F2 or Enter edits a value. Escape cancels. Enter applies layout edits to the draft or saves project properties across the selected files. |
+| Struct Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Menu or Shift+F10 opens the layout choices or project property previews. F2 or Enter edits a value. Escape cancels. Enter applies layout edits to the draft or saves project properties across the selected files. |
 | Project Explorer | Up and Down select a project. Home and End jump to either end. Page Up and Page Down move by a pane. F5 refreshes the list. Enter opens the selection. F2 starts a rename, Enter saves and Escape cancels. In the tree, Shift+Tab moves focus to Close. |
 | Output log | Up and Down scroll by a line. Page Up and Page Down scroll by a pane. Home and End go to the oldest and newest messages. |
 | Output command line | Enter submits. Up and Down recall up to 128 commands. Left, Right, Home and End move the caret. Hold Shift to select or use Ctrl+A to select all. Backspace and Delete remove text. Ctrl+X, Ctrl+C and Ctrl+V cut, copy and paste. Menu or Shift+F10 opens the input menu. |
