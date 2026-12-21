@@ -418,7 +418,7 @@ workspaces, package-local aliases, dependency diamonds and independent roots.
 | `plugins/*` | Existing headless plugin package boundaries; implementation unported |
 | `squalr-cli`, `squalr-tests` | CLI application and headless acceptance application |
 | `squalr-tui` | Terminal workspaces, project list and item tree, Settings and Plugins |
-| `squalr` | Windows desktop docking, software drawing, project list and item tree, Output log and prompt, Plugins and Settings |
+| `squalr` | Windows and Linux desktop docking, software drawing, project list and item tree, Output log and prompt, Plugins and Settings |
 
 Preserve the CLI command model, terminal workspaces and graphical workflows of
 the pinned Rust source. Use software rendering for the GUI. The installer stays
@@ -469,14 +469,32 @@ Omega reads it. On Windows, a window wider or taller than 8192 pixels
 exceeds the portable surface limit and uses the [Win32 copy path](https://github.com/CathedralOS/Omega/pull/25400).
 Use [Omega's client size and monitor bindings](https://github.com/CathedralOS/Omega/pull/25716)
 to build the desktop or the frame check. Linux and macOS follow the client
-size reported by the window host. The full app still uses Windows APIs for
-DPI handling, message dispatch and storage. On Windows, the desktop owns
-its Shell folder dialog.
+size reported by the window host. Windows uses its native DPI handling,
+message supplements and Shell folder dialog.
 
-Copy and cut use Omega's
+On Windows, copy and cut use Omega's
 [desktop clipboard service](https://github.com/CathedralOS/Omega/pull/24776).
 Paste needs [sized clipboard reads](https://github.com/CathedralOS/Omega/pull/24829).
 The editor preserves the selection if cut fails or paste supplies no text.
+
+On Linux, start the desktop in a Wayland or X11 session with Cairo,
+PangoCairo and a system font installed. Text copy, cut and paste also
+need `wl-copy` and `wl-paste` from `wl-clipboard` on Wayland or `xclip`
+on X11. Missing helpers leave the other desktop commands available.
+
+```sh
+omega build --target linux_x86_64 --build-dir build/desktop squalr/build.omg
+build/desktop/omega-program
+```
+
+The `desktop_clipboard` profile replaces the current text selection.
+Run it only on an isolated display. It checks Unicode, newline handling
+and text larger than two memory pages.
+
+```sh
+omega build --target linux_x86_64 --profile desktop_clipboard --build-dir build/clipboard squalr/build.omg
+build/clipboard/omega-program
+```
 
 Run the input checks without opening a window or building the renderer.
 Change the target to test another desktop configuration in Psi.
@@ -533,7 +551,7 @@ On Windows x86-64, run `omega build squalr/build.omg` and open
 Choose **File → Select Project** to bring Project Explorer into view.
 If a project is already open, it stays open. **File → Export Project
 as Table...** writes the open project to `export/<project name>.json`
-and opens the folder in Explorer. **File → Exit Squalr** closes the app.
+and requests the system file manager. **File → Exit Squalr** closes the app.
 
 Choose **Help → About** to see the application version, platform and
 architecture. The website link and **Open Website** both request the
@@ -636,7 +654,7 @@ selected. You can paste up to 64 selected files or folders at once.
 Cut items and their children appear dimmed until moved. If a move
 partially succeeds, you can retry the remaining items. Copies can be
 pasted repeatedly. This clipboard belongs to the open project and leaves
-the Windows text clipboard alone.
+the system text clipboard alone.
 
 **Struct Viewer** shows the selected item's stored properties. When you
 select several items, it shows the fields they share, in the order and
@@ -939,8 +957,8 @@ Use a desktop session with Zenity or KDialog on Linux. On macOS, use
 `build/folders/squalr.app/Contents/MacOS/squalr` from a terminal.
 The check prints the selected folder and exits with 0. It exits with 2
 on cancellation and 77 when the picker fails or the path does not fit.
-It leaves the project and settings untouched. The full desktop currently
-runs on Windows.
+It leaves the project and settings untouched. The interactive desktop
+currently runs on Windows and Linux.
 
 To check the Windows project reader, run
 `omega build --profile desktop_project_check squalr/build.omg` and then

@@ -1,0 +1,282 @@
+use {system}/virtual_memory/virtual_memory.omg as vm;
+use src/ui/clipboard.omg;
+use {squalr_engine_api}/src/utils/edit_buffer.omg;
+use {omega}/language/core/memory/run.omg as storage;
+use {omega}/language/core/process/program_launch.omg;
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {omega}/language/core/memory/unsafe.omg;
+use {system}/window/desktop.omg;
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+use {system}/console_process/console_process.omg as process;
+use {squalr_engine_projects}/src/project/desktop.omg as session;
+use src/ui/text_clipboard.omg;
+
+// The helper which owns the selection must outlive the request. Send
+// text through stdin and use fixed arguments even for multi-line copies.
+public LinuxClipboard satisfies |text_clipboard|::TextClipboard {
+    machine write(
+        owner: u64,
+        text: @[u8]
+    ) -> bool8
+        reaches |program_launch|::ProgramLaunch + |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |desktop|::ClipboardWrite + |unsafe|::ForeignCodeExecution
+        blocks? {
+        transition text.length > 0 && |bytes|::no_nul(text) && |bytes|::valid_utf8(text) {
+            true -> blocks? publish(text),
+            false -> false
+        }
+    }
+}
+
+public machine read_text(
+) -> |clipboard|::ClipboardText
+    reaches |program_launch|::ProgramLaunch + |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |desktop|::ClipboardRead + |vm|::OsPageMemory
+    blocks?
+    crashes? Abort
+    crashes? Trap {
+    transition blocks? start(false) {
+        |process|::SpawnOutcome::Ok { child } -> {
+            _ = |process|::ConsoleProcessService::close_writer(move child.stdin);
+            _ = |process|::ConsoleProcessService::close_reader(move child.stderr);
+            let result: |clipboard|::ClipboardText = blocks? read_selection(@child.stdout);
+            _ = |process|::ConsoleProcessService::close_reader(move child.stdout);
+            transition blocks? succeeded(move child.process) {
+                true -> move result,
+                false -> {
+                    match result {
+                        |clipboard|::ClipboardText::Ready { buffer, length as _ } -> |edit_buffer|::close(move buffer),
+                        _ -> {}
+                    };
+                    (|clipboard|::ClipboardText::Failed)
+                }
+            }
+        },
+        _ -> |clipboard|::ClipboardText::Failed
+    }
+}
+
+machine start(
+    writing: bool8
+) -> |process|::SpawnOutcome
+    reaches |program_launch|::ProgramLaunch + |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation
+    blocks? {
+    mutable buffer: [u8; 65536];
+    let length: u64 = blocks? |session|::read_session(@mutable buffer);
+    transition length > 0 && length < 65536 {
+        true -> blocks? select_tool(@buffer[0..length], writing),
+        false -> |process|::SpawnOutcome::Error { kind: |process|::ProcessErrorKind::InvalidInput }
+    }
+}
+
+machine select_tool<'session_data>(
+    entries: @'session_data [u8],
+    writing: bool8
+) -> |process|::SpawnOutcome
+    reaches |program_launch|::ProgramLaunch
+    blocks? {
+    mutable environment: [@'session_data [u8]; 20] = |session|::empty_environment();
+    let count: u64 = |session|::desktop_environment(entries, @mutable environment);
+    let wayland: bool8 = configured(entries, "WAYLAND_DISPLAY=");
+    transition count <= 20 && (wayland || configured(entries, "DISPLAY=")) {
+        true -> blocks? launch(@environment[0..count], writing, wayland),
+        false -> |process|::SpawnOutcome::Error { kind: |process|::ProcessErrorKind::InvalidInput }
+    }
+
+    machine configured(
+        entries: @[u8],
+        prefix: @[u8]
+    ) -> bool8 {
+        let start: u64 = |session|::find_entry(entries, prefix, 0);
+        start < entries.length && prefix.length < entries.length - start && entries[start + prefix.length] != 0
+    }
+}
+
+machine launch(
+    environment: @[@[u8]],
+    writing: bool8,
+    wayland: bool8
+) -> |process|::SpawnOutcome
+    reaches |program_launch|::ProgramLaunch
+    blocks? {
+    let streams: |process|::StdioConfig = |process|::StdioConfig {
+        stdin: match writing {
+            true -> |process|::StreamMode::Pipe,
+            false -> |process|::StreamMode::Null
+        },
+        stdout: match writing {
+            true -> |process|::StreamMode::Null,
+            false -> |process|::StreamMode::Pipe
+        },
+        stderr: |process|::StreamMode::Null
+    };
+    transition {
+        wayland && writing -> {
+            let arguments: [@[u8]; 3] = ["wl-copy", "--type", "text/plain;charset=utf-8"];
+            blocks? |process|::ConsoleProcessService::spawn("/usr/bin/env", @arguments[..], "", environment, streams)
+        },
+        wayland -> {
+            let arguments: [@[u8]; 4] = ["wl-paste", "--no-newline", "--type", "text"];
+            blocks? |process|::ConsoleProcessService::spawn("/usr/bin/env", @arguments[..], "", environment, streams)
+        },
+        _ -> {
+            let mode: @[u8] = match writing {
+                true -> "-in",
+                false -> "-out"
+            };
+            let arguments: [@[u8]; 4] = ["xclip", "-selection", "clipboard", mode];
+            blocks? |process|::ConsoleProcessService::spawn("/usr/bin/env", @arguments[..], "", environment, streams)
+        }
+    }
+}
+
+machine succeeded(
+    child: |process|::ChildProcess
+) -> bool8
+    blocks? {
+    transition blocks? |process|::ConsoleProcessService::wait(move child) {
+        |process|::WaitOutcome::Ok { status } -> {
+            transition status {
+                |process|::ExitStatus::Exited { code } -> code == 0,
+                _ -> false
+            }
+        },
+        _ -> false
+    }
+}
+
+// An unavailable helper may exit while a large copy is still being
+// written. Convert SIGPIPE to a failed write for the duration of the send.
+public boundary trait Signals {
+    machine set(
+        number: i32,
+        handler: u64
+    ) -> u64
+        requires number == 13
+        reaches |unsafe|::ForeignCodeExecution;
+}
+
+machine publish(
+    text: @[u8]
+) -> bool8
+    reaches |program_launch|::ProgramLaunch + |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |desktop|::ClipboardWrite + |unsafe|::ForeignCodeExecution
+    blocks? {
+    transition blocks? start(true) {
+        |process|::SpawnOutcome::Ok { child } -> {
+            _ = |process|::ConsoleProcessService::close_reader(move child.stdout);
+            _ = |process|::ConsoleProcessService::close_reader(move child.stderr);
+            let previous: u64 = Signals::set(13, 1);
+            let sent: bool8 = match previous != 18446744073709551615 {
+                true -> {
+                    let ok: bool8 = blocks? send(@child.stdin, text);
+                    _ = Signals::set(13, previous);
+                    ok
+                },
+                false -> false
+            };
+            let closed: |process|::ProcessUnitOutcome = |process|::ConsoleProcessService::close_writer(move child.stdin);
+            let success: bool8 = blocks? succeeded(move child.process);
+            sent && closed in |process|::ProcessUnitOutcome::Ok && success
+        },
+        _ -> false
+    }
+
+    machine send(
+        writer: @|process|::PipeWriter,
+        text: @[u8]
+    ) -> bool8
+        blocks?
+        terminates by text.length {
+        transition blocks? |process|::ConsoleProcessService::write_pipe(writer, text) {
+            |process|::PipeTransferOutcome::Ok { count } -> {
+                transition {
+                    count == text.length -> true,
+                    count > 0 && count < text.length -> blocks? send(writer, @text[count..text.length]),
+                    _ -> false
+                }
+            },
+            _ -> false
+        }
+    }
+}
+
+machine read_selection(
+    reader: @|process|::PipeReader
+) -> |clipboard|::ClipboardText
+    reaches |desktop|::ClipboardRead + |vm|::OsPageMemory
+    blocks?
+    crashes? Abort
+    crashes? Trap {
+    transition |vm|::VirtualMemoryHost::try_allocate(4096) {
+        |vm|::VirtualMemoryResult::Ok { extent } -> blocks? receive(reader, |edit_buffer|::open(move extent), 0),
+        |vm|::VirtualMemoryResult::Failed { .. } -> |clipboard|::ClipboardText::Failed
+    }
+}
+
+// Read the selection exactly once. A new request can observe another
+// owner on X11 or exhaust a single-use Wayland offer.
+machine receive(
+    reader: @|process|::PipeReader,
+    input: |edit_buffer|::EditBuffer,
+    used: u64
+) -> |clipboard|::ClipboardText
+    reaches |desktop|::ClipboardRead + |vm|::OsPageMemory
+    blocks?
+    terminates by 18446744073709551615u64 - used
+    crashes? Abort
+    crashes? Trap {
+    mutable buffer: |edit_buffer|::EditBuffer = move input;
+    let size: u64 = capacity(@buffer);
+    let transfer: |process|::PipeTransferOutcome = blocks? read_chunk(reader, |storage|::Run::as_mut_slice(@mutable buffer.bytes), used);
+    transition transfer {
+        |process|::PipeTransferOutcome::Ok { count } -> {
+            transition {
+                count == 0 && valid(@buffer, used) -> |clipboard|::from_utf8(move buffer, used),
+                count > 0 && used < size && count < size - used -> blocks? receive(reader, move buffer, used + count),
+                count > 0 && used < size && count == size - used && size <= 9223372036854775807 -> {
+                    transition |vm|::VirtualMemoryHost::try_allocate(size * 2) {
+                        |vm|::VirtualMemoryResult::Ok { extent } -> blocks? receive(reader, |edit_buffer|::grow(move buffer, move extent), size),
+                        _ -> failed(move buffer)
+                    }
+                },
+                _ -> failed(move buffer)
+            }
+        },
+        _ -> failed(move buffer)
+    }
+
+    machine capacity(
+        input: @|edit_buffer|::EditBuffer
+    ) -> u64 {
+        let data: @[u8] = |storage|::Run::as_slice(@input.bytes);
+        data.length
+    }
+
+    machine valid(
+        input: @|edit_buffer|::EditBuffer,
+        length: u64
+    ) -> bool8 {
+        let data: @[u8] = |storage|::Run::as_slice(@input.bytes);
+        length <= data.length && |bytes|::valid_utf8(@data [0..length]) && |bytes|::no_nul(@data [0..length])
+    }
+
+    machine read_chunk(
+        reader: @|process|::PipeReader,
+        data: @mutable [u8],
+        used: u64
+    ) -> |process|::PipeTransferOutcome
+        blocks? {
+        let end: u64 = data.length;
+        transition used < end {
+            true -> blocks? |process|::ConsoleProcessService::read_pipe(reader, @mutable data [used..end], end - used),
+            false -> |process|::PipeTransferOutcome::Error { kind: |process|::ProcessErrorKind::InvalidInput }
+        }
+    }
+
+    machine failed(
+        input: |edit_buffer|::EditBuffer
+    ) -> |clipboard|::ClipboardText
+        crashes? Abort
+        crashes? Trap {
+        |edit_buffer|::close(move input);
+        |clipboard|::ClipboardText::Failed
+    }
+}
