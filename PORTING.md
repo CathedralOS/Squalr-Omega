@@ -906,6 +906,12 @@ idle wait. Windows uses visible console bounds, and POSIX uses TIOCGWINSZ.
 The macOS ARM64 binding places the variadic size pointer on the stack per
 [Apple's ARM64 calling convention](https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms).
 
+The CLI writes help, version information and interactive diagnostics to
+stdout. One-shot parse errors, launch argument errors and HTTP bind failures
+go to stderr. The port omits Rust's timestamped startup logs and log prefixes.
+The CLI still reports generic reasons for name resolution and listener
+failures.
+
 The interactive CLI processes the final unterminated line once and exits
 on EOF. The pinned Rust loop keeps trying to parse empty commands on a
 closed input stream. Exiting avoids a busy loop and unbounded error output
