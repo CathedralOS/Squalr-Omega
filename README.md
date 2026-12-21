@@ -447,7 +447,9 @@ to distinguish a fresh Space press from a held key.
 The [scroll position](https://github.com/CathedralOS/Omega/pull/25122) from Omega
 selects the pane under the pointer independently of the scroll distance.
 Squalr ignores scrolling if the window system cannot locate the event.
-The Windows adapter preserves double clicks and drag cancellation.
+Dragging follows the [held buttons on each motion event](https://github.com/CathedralOS/Omega/pull/25229).
+Releasing the left button ends a drag even if another button remains
+down. The Windows adapter preserves double clicks and capture loss.
 Initial window options, DPI,
 pointer capture, waiting for input, the folder picker and software drawing
 still use Windows APIs. Copy and cut use Omega's
@@ -981,7 +983,8 @@ scaled text, pixel coverage and clicks on the rendered checkbox. The check
 exercises capture loss, cancellation and shutdown. It posts Unicode characters
 and two F2 presses to the hidden window and checks that only the first
 press requests a rename. It checks a modified double-click outside the
-client, a half-step wheel movement, caret placement, reverse selection,
+client, a two-button drag, releasing only the left button, a half-step
+wheel movement, caret placement, reverse selection,
 double-click word selection and horizontal scrolling at each scale.
 
 For a restart check, build with
