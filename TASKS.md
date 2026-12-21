@@ -68,7 +68,7 @@ and upstream.json.
   Port software drawing and Unicode text measurement to macOS.
   Use the display scale, high-resolution backing buffers and minimum client size on Linux and macOS.
   Verify resize, drag cancellation and double clicks on macOS. Check
-  drag cancellation on Linux and double clicks on Wayland.
+  drag cancellation and double clicks on Wayland.
   Keep the Linux desktop responsive while waiting for a clipboard owner.
   Verify live editor copy and paste on Windows, macOS and Wayland.
   Add the remaining item edits and live previews to Project Explorer.
