@@ -1068,7 +1068,16 @@ the measured title widths and wrap into rows when needed. Very short
 panes fit the tabs in one row. Windows measures and draws UTF-8 labels
 through `DrawTextW`. Glyph coverage depends on the installed fonts.
 The desktop currently implements the project selector and tree, Struct Viewer,
-Output, Plugins and Settings. Other panes show their unported status.
+Output, Plugins and Settings. In an empty Project Explorer, **Open project
+folder** opens the same picker as **Browse**.
+
+Element Scanner lets you choose a numeric type, mode and value format
+before opening a process. Use Tab or Shift+Tab to move between the groups
+and arrow keys to select an option. Pattern uses hexadecimal. Selecting
+Element or Array restores your previous format. **Scan settings** opens
+the Scan tab in Settings. The desktop does not yet run scans or display
+results. Other unimplemented panes show their porting status.
+
 General, Memory and Scan settings are saved beside the executable.
 Keyboard edits to settings save after each change. Slider drags save on
 mouse release. Plugin activation remains open.

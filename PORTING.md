@@ -513,6 +513,17 @@ Hit testing inverts the rounded edges of half-open rectangles. This
 keeps a click on the first painted pixel inside a control at fractional
 scales, even when the last logical column is only partly visible.
 
+The disconnected Element Scanner uses the pinned
+[view defaults](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/scanner/view_data/element_scanner_view_data.rs)
+of i32, Element and Decimal. The desktop currently offers ten built-in
+numeric types, one selection at a time. The type controls show the byte
+width reported by the engine API. The mode and radix controls use
+segmented buttons in place of popups. Pattern temporarily forces
+hexadecimal. The session remembers the last numeric format when the user
+leaves Pattern. The settings shortcut selects the existing Scan category.
+There are no synthetic result rows. The empty project list offers a second
+way to invoke the existing project folder picker.
+
 The desktop represents the 14 pinned windows as tab groups and nested
 splits. A singleton uses a one-tab group. Each split has at least two
 children, so 14 groups need at most 13 split nodes. Moving a tab removes
