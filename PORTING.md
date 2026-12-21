@@ -497,7 +497,13 @@ This port keeps the native frame and fits it within
 the monitor's work area when applying the initial 1280 × 840 client size,
 the 512 × 256 minimum or a change of scale.
 
-The native host handles sent messages internally. The pump reads the
+The frame check and desktop use the same viewport selection. On Linux
+and macOS the viewport follows the client size reported by Omega's
+window package. One X11 pixel, Wayland surface unit or AppKit point maps
+to one layout unit. Fractional scaling, high-resolution backing buffers
+and enforcing the minimum size on these hosts remain open.
+
+The Windows host handles sent messages internally. The pump reads the
 window DPI and client size after dispatch, including when there is no
 queued message. On a DPI change, it preserves the logical size where
 space permits. GDI maps the logical coordinates to physical pixels for
