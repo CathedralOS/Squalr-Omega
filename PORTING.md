@@ -327,12 +327,18 @@ declaration and checks that it can be written and parsed again without
 losing names, types, containers or resolver IDs. The layout editor
 validates the revised draft before enabling Save.
 
-The pinned Rust viewer uses separate metadata callbacks and picker
-controls. This port uses text inputs, infers element kind from the type
-ID and also exposes layout name and size through the draft. A zero or
-malformed fixed length stays in the editor for correction. Rust clamps
-it to one. Adding a resolver or display clause still requires editing
-the declaration. The explicit layout Save step applies to all changes.
+Struct Viewer uses the same type search as Define Field. The picker holds
+catalog indices and closes when the projection changes. The port infers
+element kind from the selected type ID. It exposes layout name and size
+in the same draft. A zero or malformed fixed length stays in the editor
+for correction. The pinned Rust editor clamps it to one.
+
+The Rust editor has distinct dynamic container choices. Here the user
+adds or clears a count resolver on an array or pointer array to switch
+between dynamic and inferred lengths. A sequential field can acquire an
+offset resolver. A static offset must first be removed in the declaration.
+Selecting Default clears the stored display clause. All choices and
+direct text edits go through the same draft validation and explicit Save.
 
 The Windows Output prompt and terminal act on submission immediately.
 Output requires an explicit name or path and never uses the selected row.
