@@ -1059,13 +1059,17 @@ client, a two-button drag, releasing only the left button, a half-step
 wheel movement, caret placement, reverse selection,
 double-click word selection and horizontal scrolling at each scale.
 
-For a restart check, build with
+For a restart check on Windows or Linux x86-64, build with
 `omega build --profile desktop_layout_check squalr/build.omg`. Run the
-result twice in the same writable directory. The first run moves Settings,
+program twice from a fresh, writable build directory. On Linux, use the
+Cairo and PangoCairo runtime libraries from the renderer check. No display
+server is needed. The program saves `docking_settings.test.json` beside
+the executable. The first run moves Settings,
 resizes the split to 72/28, hides Project Explorer, maximizes Plugins and
-reloads the file. The next run restores the split layout and reads both
-panes from the engine. Both runs should exit with code 0. The check uses
-`docking_settings.test.json`. Rebuild without the profile to open the GUI.
+checks that a failed save can be retried, then saves and reloads the file.
+The next run restores the split layout and reads Settings and Plugins
+from the engine. Both runs should exit with code 0. On Windows, rebuild
+without the profile to open the GUI.
 
 The Windows desktop requests a 1280 × 840 client with a 512 × 256
 minimum in logical pixels, subject to the monitor's available space.

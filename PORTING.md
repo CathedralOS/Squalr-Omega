@@ -489,6 +489,13 @@ rows and 132-pixel details area. When the pane is short, the list gets
 the first row of space and the details are clipped to the remaining area.
 The priority controls use text in place of the Rust icon assets.
 
+The Windows and Linux desktop profiles save dock layouts beside the
+executable using the same JSON reader and writer. Settings storage on each
+host opens a single file for measurement and reading. Saving writes a
+new sibling and replaces the destination only after the write and close
+succeed. A failed save leaves the layout available to retry. The Linux
+restart check exercises the layout and engine without a window.
+
 Desktop layout uses logical pixels at 96 per inch. The Windows UI thread
 requests per-monitor DPI awareness before creating the window and restores
 its previous context on exit. The [DPI context API](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setthreaddpiawarenesscontext)
