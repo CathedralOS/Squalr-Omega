@@ -449,7 +449,9 @@ selects the pane under the pointer independently of the scroll distance.
 Squalr ignores scrolling if the window system cannot locate the event.
 Dragging follows the [held buttons on each motion event](https://github.com/CathedralOS/Omega/pull/25229).
 Releasing the left button ends a drag even if another button remains
-down. The Windows adapter preserves double clicks and capture loss.
+down. Squalr uses [native click counts](https://github.com/CathedralOS/Omega/pull/25358)
+when available. For providers without counts it checks the duration,
+distance and spacing of left clicks. The Windows adapter handles capture loss.
 The command bar groups undo steps using [input timestamps](https://github.com/CathedralOS/Omega/pull/25351)
 from the window package. Queued input keeps its event time even if a
 project operation delays delivery.
