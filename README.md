@@ -682,6 +682,14 @@ variants share the same storage. Sizes accept decimal, `0x` hex and
 bytes of an otherwise empty struct unassigned. The editor reports
 invalid declarations and sizes before saving.
 
+Select a layout to see its name, kind and size in **Struct Viewer**.
+While editing, select a field to inspect its type, container, offset
+and size. For example, the second field of `Point` above starts at byte
+4 and occupies four bytes. A padding row shows its layout, offset and
+length. Double-click a detail or press Enter on it to focus the matching
+draft control. Changes reach the project when you save the layout.
+Select an item in Project Explorer to return to its properties.
+
 **Struct Viewer** shows the selected item's stored properties. When you
 select several items, it shows the fields they share, in the order and
 with the values of the first selected row in the tree. Drag the divider
