@@ -1118,6 +1118,19 @@ The port reports a full item when an edit needs another field and checks
 room for a missing display name before moving a file. Rust can grow the
 vector in both cases.
 
+Project creation uses Omega's `Filesystem::create_dir_all` for parents
+and `Filesystem::create_dir` to reserve each generated name. Only
+`AlreadyExists` advances the suffix. An explicit or named directory
+must return an empty listing before Squalr writes its metadata. The
+initial save writes `project.json`. Opening the project creates the
+missing `project_items` directory, as in the pinned serializer.
+
+If an item’s parent cannot be created, the port reports failure before
+inserting the item. The pinned CLI can leave the rejected item in the
+open project until it is reloaded. Both leave the saved project unchanged.
+Keeping the rejected row out of the port prevents a later save from
+including a path that never existed.
+
 The Linux project and project item delete commands pass directories to
 Omega's `Filesystem::remove_dir_all`. The walk is independent of the loaded
 item count and the old 32-level stack. The current POSIX implementation
@@ -1126,8 +1139,8 @@ limit. It unlinks descendant symlinks and refuses a symlink as the root
 of the walk. Rust can remove a root symlink without descending into it.
 
 The `project-items list` response owns a snapshot of the project info,
-an optional copy of the original root and a vector of the loaded rows.
-The CLI and Windows Output print the vector's live length and release
+an optional copy of the original root and a page-backed run of loaded rows.
+The CLI and Windows Output print the initialized row count and release
 both allocations after display. Output uses the loaded order, including
 the root, and shows each item's name, type and stored path. It leaves
 Project Explorer's selection and visible rows alone. As with symbol

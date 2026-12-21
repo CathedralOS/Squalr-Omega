@@ -742,52 +742,46 @@ machine parse_cfg(
     }
 }
 
-machine path_is_file(
-    p: @[u8]
-) -> bool
-    blocks?
-    reaches |fs_auth|::FilesystemMetadataQuery {
-    transition |byte_obs|::no_nul(p) {
-        true -> blocks? check(p),
-        _ -> false
-    }
-
-    machine check(
-        p: @[u8]
-    ) -> bool
-        requires |byte_obs|::no_nul(p)
-        blocks?
-        reaches |fs_auth|::FilesystemMetadataQuery {
-        let mr: |fs|::MetadataResult = blocks? |fs|::Filesystem::metadata_path(p as + |paths|::Path);
-        transition mr {
-            |fs|::MetadataResult::Ok { meta } -> |fs|::metadata_is_file(@meta),
-            _ -> false
-        }
-    }
+data FixtureEntry [copy] {
+    case Missing;
+    case File;
+    case Directory;
+    case Other;
 }
 
-// A failed query or an occupied path must never authorize fixture cleanup.
-// Use the directory entry itself so even a dangling symlink counts as occupied.
-machine path_is_absent(
-    p: @[u8]
-) -> bool
+// Inspect the entry itself. A failed query or dangling symlink must never
+// authorize fixture creation or cleanup.
+machine fixture_entry(
+    path: @[u8]
+) -> FixtureEntry
     blocks?
     reaches |fs_auth|::FilesystemMetadataQuery {
-    transition |byte_obs|::no_nul(p) {
-        true -> blocks? check(p),
-        _ -> false
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? check(path),
+        false -> FixtureEntry::Other
     }
 
     machine check(
-        p: @[u8]
-    ) -> bool
-        requires |byte_obs|::no_nul(p)
-        blocks?
-        reaches |fs_auth|::FilesystemMetadataQuery {
-        let result: |fs|::MetadataResult = blocks? |fs|::Filesystem::symlink_metadata(p as + |paths|::Path);
+        path: @[u8]
+    ) -> FixtureEntry
+        requires |byte_obs|::no_nul(path)
+        blocks? {
+        let result: |fs|::MetadataResult = blocks? |fs|::Filesystem::symlink_metadata(path as + |paths|::Path);
         transition result {
-            |fs|::MetadataResult::Error { kind } -> kind in |fs|::ErrorKind::NotFound,
-            _ -> false
+            |fs|::MetadataResult::Ok { meta } -> {
+                transition {
+                    |fs|::metadata_is_symlink(@meta) -> FixtureEntry::Other,
+                    |fs|::metadata_is_dir(@meta) -> FixtureEntry::Directory,
+                    |fs|::metadata_is_file(@meta) -> FixtureEntry::File,
+                    _ -> FixtureEntry::Other
+                }
+            },
+            |fs|::MetadataResult::Error { kind } -> {
+                transition kind in |fs|::ErrorKind::NotFound {
+                    true -> FixtureEntry::Missing,
+                    false -> FixtureEntry::Other
+                }
+            }
         }
     }
 }
@@ -956,7 +950,7 @@ machine verify_one_binary(
     let ok_sscan: bool = outcome_is_zero(r_sscan) && out_contains_marker(bufs, r_sscan, "results_page_size");
     record_check(tally, label, "settings_scan_list", ok_sscan);
 
-    // 8. Disk project create + project.json verification + delete
+    // 8. Check the files created by project create, first open and delete.
     mutable proj_buf: [u8; 256];
     let proj_len: u64 = join_path_buf(work_dir, proj_leaf, @mutable proj_buf);
     mutable pjson_buf: [u8; 256];
@@ -980,8 +974,10 @@ machine verify_one_binary(
         blocks?
         terminates?
         reaches |proc_auth|::StandardOutput + |prog_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery {
-        transition blocks? path_is_absent(proj_dir) {
-            true -> blocks? create_fixture(bin_path, proj_dir, pjson_path, timeout_ms, bufs),
+        mutable items: [u8; 256];
+        let length: u64 = join_path_buf(proj_dir, "project_items", @mutable items);
+        transition length > 0 && length <= PATH_CAP && (blocks? fixture_entry(proj_dir)) in FixtureEntry::Missing {
+            true -> blocks? create_fixture(bin_path, proj_dir, pjson_path, @items[0..length], timeout_ms, bufs),
             false -> {
                 |console|::Console::write("Cannot confirm an unused project fixture path at ");
                 |console|::Console::write_line(proj_dir);
@@ -994,6 +990,7 @@ machine verify_one_binary(
         bin_path: @[u8],
         proj_dir: @'p [u8],
         pjson_path: @[u8],
+        items_path: @[u8],
         timeout_ms: u64,
         bufs: @mutable RunBuffers
     ) -> bool
@@ -1009,15 +1006,41 @@ machine verify_one_binary(
             @mutable bufs.stderr_buf[..]
         );
         // Both CLIs can recognize a command even when it failed on disk.
-        let has_json: bool = blocks? path_is_file(pjson_path);
+        let has_json: bool = (blocks? fixture_entry(pjson_path)) in FixtureEntry::File;
         transition outcome_is_zero(r_cr) && has_json {
-            true -> blocks? delete_fixture(bin_path, proj_dir, timeout_ms, bufs),
+            true -> {
+                let deferred: bool = (blocks? fixture_entry(items_path)) in FixtureEntry::Missing;
+                let opened: bool = deferred && (blocks? open_fixture(bin_path, proj_dir, items_path, timeout_ms, bufs));
+                let removed: bool = blocks? delete_fixture(bin_path, proj_dir, timeout_ms, bufs);
+                opened && removed
+            },
             false -> {
                 |console|::Console::write("Project creation failed or did not write ");
                 |console|::Console::write_line(pjson_path);
                 false
             }
         }
+    }
+
+    machine open_fixture<'p>(
+        bin_path: @[u8],
+        proj_dir: @'p [u8],
+        items_path: @[u8],
+        timeout_ms: u64,
+        bufs: @mutable RunBuffers
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |prog_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery {
+        let arguments: [@'p [u8]; 4] = ["project", "open", "-p", proj_dir];
+        let opened: |plaunch|::CapturedRunResult = blocks? |plaunch|::ProgramLauncher::launch_captured(
+            bin_path,
+            @arguments[..],
+            timeout_ms,
+            @mutable bufs.stdout_buf[..],
+            @mutable bufs.stderr_buf[..]
+        );
+        outcome_is_zero(opened) && (blocks? fixture_entry(items_path)) in FixtureEntry::Directory
     }
 
     machine delete_fixture<'p>(
@@ -1037,7 +1060,7 @@ machine verify_one_binary(
             @mutable bufs.stdout_buf[..],
             @mutable bufs.stderr_buf[..]
         );
-        let gone: bool = blocks? path_is_absent(proj_dir);
+        let gone: bool = (blocks? fixture_entry(proj_dir)) in FixtureEntry::Missing;
         outcome_is_zero(r_del) && gone
     }
 }
