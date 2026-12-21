@@ -183,7 +183,8 @@ The current bounds are 256 items including the root and 512 bytes per
 path. A failed read leaves the active project intact. File change
 monitoring is still pending.
 
-The Windows desktop owns the modal folder picker so the system dialog
+The desktop selects its folder provider at build time. On Windows it owns
+the modal folder picker so the system dialog
 can use the main window as its owner. The pinned Rust engine opens the
 dialog inside the request executor. Here the desktop resolves the
 selected folder and sends the usual directory request. A cancelled
@@ -1304,7 +1305,9 @@ combined failure count.
 
 The pinned Rust project open executor calls `rfd` for `--open-file-browser`
 before considering a supplied path or name. In the port the local front
-end handles the dialog. The Linux CLI launches `zenity --file-selection
+end handles the dialog. The GUI and CLI share the POSIX dialog and export
+launchers in `squalr-engine-projects/src/project`. The Linux provider
+launches `zenity --file-selection
 --directory` through the same desktop environment as export and tries
 `kdialog --getexistingdirectory` only if Zenity is unavailable.
 
@@ -1312,9 +1315,11 @@ The macOS provider invokes [`choose folder`](https://developer.apple.com/library
 through `/usr/bin/osascript` with fixed arguments. It returns the folder's
 POSIX path on standard output and maps only [user cancellation](https://developer.apple.com/library/archive/documentation/AppleScript/Conceptual/AppleScriptLangGuide/reference/ASLR_error_codes.html)
 to a separate `0` line. Other dialog errors report the picker as unavailable.
-The CLI removes the final line feed and, on macOS, the folder alias's
-trailing slash except for the root directory. It sends a new path-only
-request if the absolute path fits in 512 bytes. Cancellation, invalid
+The shared picker removes the final line feed and, on macOS, the folder
+alias's trailing slash except for the root directory. A selection replaces
+both the name and any explicit path with a new path-only request. The CLI
+accepts up to 512 bytes. The GUI reserves room for `/project.json` and
+accepts up to 499 bytes before the loader's checks. Cancellation, invalid
 output and unavailable tools leave the current project unchanged.
 Headless requests with an unresolved browser flag fail without opening
 a dialog.
@@ -1348,7 +1353,7 @@ part of the filename.
 Linux follows the pinned opener's preference for `wslview` under WSL
 and `xdg-open` elsewhere. If neither is installed, the port tries
 `gio open` in place of the Rust dependency's embedded shell script.
-Omega's process service takes an explicit environment. The CLI forwards
+Omega's process service takes an explicit environment. The provider forwards
 complete desktop, language and path settings from the first 64 KiB of
 its Linux environment. It waits for the helper to exit to reap the
 child, so a file manager that stays in the foreground can delay the
