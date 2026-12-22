@@ -751,9 +751,15 @@ focus the control and use Left and Right. **Create** updates the draft.
 For example, placing a `u32` at offset 2 in `unassigned[10]` leaves
 two unassigned bytes before the field and four after it.
 
-The field menu can also move entries, insert a row below the selection
-or ask for confirmation to **Unassign** a field. Unassigning preserves
-the occupied space. The trash button beside **+** removes the row and
+Use **Move field up** or **Move field down** to swap a field with
+the next field or unassigned range in byte order. For example, in a
+16-byte struct containing only `Peak:u32 @ +4`, moving up places
+`Peak` at byte 0. Moving down from its original position places it
+at byte 12. The selection follows the field.
+
+The field menu can also insert a row below the selection or ask for
+confirmation to **Unassign** a field. Unassigning preserves the
+occupied space. The trash button beside **+** removes the row and
 allows sequential fields to shift. Union entries can be removed as
 variants. Escape dismisses a menu or cancels the current form. Save the
 layout to write the changes to the project.

@@ -389,11 +389,18 @@ The layout editor stores the pinned split boundaries as adjacent
 `unassigned[n]` declarations. Splitting gives the first row half the
 bytes rounded down. Defining a field preserves any leading and trailing
 bytes and checks that the replacement fits before altering the draft.
-Move actions swap adjacent sequential rows. Explicit and resolved
-offsets must first be edited as declarations. Define Field shows the
-18 built-in types and deduplicated project layout IDs in a searchable
-list and cycles through value and pointer choices. Search folds ASCII
-case. The Rust editor uses a two-column popup and Unicode case folding.
+Move actions find the next field or unassigned range in byte order,
+breaking ties by declaration order as in the pinned Rust editor.
+The Omega editor rewrites the draft in that order and keeps separate
+padding rows for split ranges. Saving uses the same descriptor builder
+as other layout edits. If a width is unknown, an offset needs a resolver
+or the expanded draft exceeds 64 entries, only adjacent sequential
+declarations can swap. Union variants move in declaration order.
+
+Define Field shows the 18 built-in types and deduplicated project
+layout IDs in a searchable list and cycles through value and pointer
+choices. Search folds ASCII case. The Rust editor uses a two-column
+popup and Unicode case folding.
 
 Struct Viewer switches between project properties, layout fields and
 resolver metadata. It owns the displayed text so catalog replacement
