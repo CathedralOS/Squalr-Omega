@@ -50,6 +50,11 @@ work and acceptance contract.
 
 ## Build and test
 
+Use a matching Omega compiler and bundled library that include
+[typed page buffers](https://github.com/CathedralOS/Omega/pull/26004).
+The GUI, TUI and CLI share this storage API. Older libraries return an
+`extent` from the virtual memory host and cannot build these packages.
+
 The portable verification harness lives in `tools/verify/` and runs directly
 through `omega run`. Supply an Omega executable built from the checkout you are
 testing; it must retain access to that checkout's bundled library. Prefer
