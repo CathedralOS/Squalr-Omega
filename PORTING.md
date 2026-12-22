@@ -312,10 +312,23 @@ The tree matches a layout field to a stored entry by offset first,
 then by name. It derives unassigned ranges from the combined fields.
 This differs from the pinned Rust layout path, which can display an
 entire unassigned span alongside a field stored inside it. Adjacent
-gaps coalesce. Unknown field sizes display a question mark. The pane
-shows the first level of stored fields and uses static layout offsets.
-Rename uses the pane's text editor. The create form rejects duplicate
-module names to avoid resizing an existing module by accident.
+gaps coalesce. Unknown field sizes display a question mark. Rename
+uses the pane's text editor. The create form rejects duplicate module
+names to avoid resizing an existing module by accident.
+
+Saved structs, unions and fixed arrays of those layouts expand in place.
+The tree uses static offsets. Nested padding contributes to offsets but
+has no row. A cycle ends the current path, so siblings can still expand
+the same layout. Primitive arrays, pointers and arrays with runtime
+lengths remain leaves. Resolver-driven visibility, offsets and display
+counts are pending. Nested rows are read-only.
+
+Only expanded paths need storage. The tree derives an array index and
+its byte offset directly from the visible row. It caches up to 1,024
+branches and reclaims collapsed paths first. The existing scrollbar
+uses signed 32-bit pixel positions. Struct Viewer builds paths such as
+`Points[1].y` from the selected row and its ancestors. If a path exceeds
+284 bytes, the viewer shows an ellipsis and the last member or index.
 
 Struct Viewer projects the selected row's catalog metadata. A child
 selection follows the parent name, entry kind and offset when earlier

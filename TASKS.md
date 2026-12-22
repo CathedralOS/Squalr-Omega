@@ -74,7 +74,7 @@ and upstream.json.
   Verify native folder selection on macOS and KDialog fallback on Linux.
   Test export folder opening in the Linux and macOS desktop sessions.
   Add Struct Viewer runtime properties and scan result selection.
-  Add nested layout expansion to Symbol Tree.
+  Apply resolver-driven visibility, offsets and display counts in Symbol Tree.
   Add symbol and chain node authoring to the resolver editor and Struct Viewer.
   Complete Element Scanner type selection, value and constraint editing,
   actions and result paging. Implement the remaining panes beyond Project
