@@ -310,6 +310,17 @@ shows the first level of stored fields and uses static layout offsets.
 Rename uses the pane's text editor. The create form rejects duplicate
 module names to avoid resizing an existing module by accident.
 
+Struct Viewer projects the selected row's catalog metadata. A child
+selection follows the parent name, entry kind and offset when earlier
+rows change. If the field disappears, selection returns to the module.
+Type and location rows are read-only. Rename a stored field in Symbol
+Tree. The port removes one stored field by its exact locator, including
+when the field's size is unknown. The pinned GUI uses a byte range for
+known sizes, which can also remove another field starting inside that
+range. Both paths leave the module size and later offsets unchanged.
+Rows sharing a locator stay read-only because a project command cannot
+distinguish those definitions.
+
 The desktop Symbol Resolver Editor uses the project catalog, resolver
 JSON codec and project symbol command executors. The list follows the
 pinned Rust usage count. A field that references the same resolver for

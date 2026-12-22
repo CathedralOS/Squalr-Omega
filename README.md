@@ -673,12 +673,16 @@ the system text clipboard alone.
 decimal and binary while keeping the same size. Choose the check mark
 or press Enter in a text field to save.
 
-Expand a module with its plus sign or a double-click. The tree shows
-the stored fields, hexadecimal offsets and unassigned ranges. A size
-of **?** means the field's type could not be resolved. Right-click a
-module to rename or delete it, or use its pencil and trash buttons.
-Deleting a module also removes its fields and same-named layout.
-The confirmation starts on **Cancel**.
+Expand a module with its plus sign or a double-click. Select a module,
+field or unassigned range to see its data type, address, size and path
+in **Struct Viewer**. For children, **Address** is the hexadecimal byte
+offset in the module. A **?** in the tree means the size is unknown.
+
+Right-click a module or stored field to rename or delete it, or use the
+pencil and trash buttons. Removing one field keeps the module size and
+the offsets of later fields. Deleting a module also removes its fields
+and same-named layout. Both confirmations start on **Cancel**. Edit
+layout-only fields in **Symbol Layout Editor**.
 
 **Symbol Resolver Editor** lists the open project's resolvers. **Uses**
 counts references in layout field counts and offsets. Double-click a
@@ -1010,10 +1014,10 @@ menu. Esc dismisses a menu without running its highlighted action.
 | --- | --- |
 | Windows menu | Use the arrows to choose a window, then Enter to toggle visibility. |
 | Pane title | Left and Right switch tabs. Home and End jump to the first and last visible tabs. Enter maximizes or restores. Delete hides the current tab. |
-| Symbol Tree | Up and Down select rows. Right expands a module or enters it. Left returns to the parent or collapses it. Enter toggles expansion. F2 renames a module and Delete requests confirmation. Escape cancels. |
+| Symbol Tree | Up and Down select rows. Right expands a module or enters it. Left returns to the parent or collapses it. Enter toggles expansion. F2 renames a module or stored field. Delete asks for confirmation. Menu or Shift+F10 opens row actions. Escape cancels. |
 | Symbol Resolver Editor | Up and Down select a resolver or expression node. Enter opens the selection. F2 renames a resolver and Delete asks for confirmation. Menu or Shift+F10 opens the row actions. Tab moves between controls. Left and Right change node type. Arrows select an operator. Enter in a text field saves the draft. Escape cancels. |
 | Symbol Layout Editor | Up and Down select a row. Enter edits the selected layout, F2 renames it and Delete asks for confirmation with Cancel selected. Tab moves between controls. Enter in a draft text field saves and Escape discards the draft. |
-| Struct Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Menu or Shift+F10 opens symbol choices or project property previews. F2 or Enter edits a value. Escape cancels. Enter applies layout and expression edits to their drafts or saves project properties across the selected files. |
+| Struct Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Menu or Shift+F10 opens symbol choices or project property previews. F2 or Enter edits a writable value. Symbol Tree details are read-only. Escape cancels. Enter applies layout and expression edits to their drafts or saves project properties across the selected files. |
 | Project Explorer | Up and Down select a project. Home and End jump to either end. Page Up and Page Down move by a pane. F5 refreshes the list. Enter opens the selection. F2 starts a rename, Enter saves and Escape cancels. In the tree, Shift+Tab moves focus to Close. |
 | Output log | Up and Down scroll by a line. Page Up and Page Down scroll by a pane. Home and End go to the oldest and newest messages. |
 | Output command line | Enter submits. Up and Down recall up to 128 commands. Left, Right, Home and End move the caret. Hold Shift to select or use Ctrl+A to select all. Backspace and Delete remove text. Ctrl+X, Ctrl+C and Ctrl+V cut, copy and paste. Menu or Shift+F10 opens the input menu. |
