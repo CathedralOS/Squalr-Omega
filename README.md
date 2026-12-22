@@ -627,15 +627,18 @@ Click the triangle beside a folder to expand or collapse it without
 selecting the folder. Right expands a folder or moves to its first
 child. Left collapses a folder or selects its parent. Click empty space
 or press Left on a collapsed top-level row to clear the selection.
-Use **Close** to return to the project list.
+Use the **Close** icon at the right of the tree toolbar to return to the
+project list. Hover over either toolbar icon for its action.
 
 Address and pointer rows show the saved value on the right. Pointer rows
-also show the saved path beside the name when there is room. A missing
-value appears as `??` unless the row is an instruction, which stays blank.
+also show the saved path beside the name when there is room. Hover over
+the row to read its name and path in a tooltip that can extend beyond
+the pane. A missing value appears as `??` unless the row is an instruction,
+which stays blank.
 These previews come from the project file. Double-clicking the value
 selects the item without starting a rename.
 
-Choose **+ Add** and then **New Address** or **New Folder**. The new
+Choose the **+** button and then **New Address** or **New Folder**. The new
 item goes inside the selected folder, beside the selected file, or at
 the project root when nothing is selected. The tree expands its parents
 and selects it. New addresses start at zero with an empty module name.
@@ -1161,8 +1164,9 @@ to exercise a 301-row list, reads back the final row’s highlight, folder
 and pencil, and checks that the pencil’s click target ends at the
 scrollbar. It checks that selection survives a change in position.
 The Inventory project in `squalr/tests/fixtures/project_previews` checks
-type icons, pointer paths, saved values, missing text and the boundary
-between the name and value click targets.
+type icons, pointer paths, the path tooltip in a narrow pane, saved
+values, missing text and the boundary between the name and value
+click targets.
 It also checks that an offscreen duplicate disables **Save** and editing
 the name to a unique value enables it again.
 It rejects a broken item, opens a nested project, checks expand,
