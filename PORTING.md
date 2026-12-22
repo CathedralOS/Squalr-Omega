@@ -60,6 +60,14 @@ Live refresh and editing through the value cell remain open. Item rows
 match the pinned view's 28-pixel height. The saved project list keeps
 its 32-pixel rows and separate edit buttons.
 
+Project Explorer uses the pinned Add and Close icons. The software
+toolbar retains the project name and operation errors between them.
+The row highlight excludes the scrollbar. A pointer path tooltip
+can extend across docks and wraps the path below the item name. It
+borrows the current project entry during painting and stores no path
+in the hover state. The project item menu keeps distinct Cut, Copy
+and Paste symbols where the pinned menu uses the same unknown-type icon.
+
 The desktop Struct Viewer borrows the first selected project
 item's fields. It checks the slot against the stored path and uses the
 intersection of field names for multiple selected rows in tree order.
