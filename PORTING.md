@@ -738,6 +738,16 @@ pixels. Each tab gets 20 pixels of padding and a natural width between
 The second pass balances the tab count and stretches all rows before
 the last to fill the pane.
 
+The footer uses the pinned theme's 2.6-second pulse for tabs that need
+attention. Project Explorer keeps the warning tint until a project opens.
+Struct Viewer tracks new details by revision, including selections with
+the same number of fields. Output looks at new log records and gives
+errors priority over warnings. It follows the write counter because
+the history length stays at 4,096 after the first eviction. The pinned
+Rust cursor uses the length and can miss arrivals in a full history.
+Opening Output or Struct Viewer clears its alert. Hidden tabs retain
+their state but do not schedule frames. Alerts are local to the session.
+
 Two cases need extra handling to keep the final tab reachable. For
 example, four 96-pixel tabs followed by two 160-pixel tabs fit in three
 rows of 288 pixels. The pinned loop takes two, two and one, omitting

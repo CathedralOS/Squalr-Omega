@@ -458,8 +458,9 @@ The command bar groups undo steps using [input timestamps](https://github.com/Ca
 from the window package. Queued input keeps its event time even if a
 project operation delays delivery.
 The desktop [waits for window activity](https://github.com/CathedralOS/Omega/pull/25385)
-after draining the event queue and repainting. The next poll still receives
-the queued input.
+after draining the event queue and repainting. While a visible tab pulses,
+the desktop uses short timed waits so it can update the color without
+waiting for input. The next poll still receives the queued input.
 
 The desktop [resizes Omega's software surface](https://github.com/CathedralOS/Omega/pull/25412)
 to the physical client size and calls `WindowHost::present`. Use a compiler
@@ -565,6 +566,11 @@ the buttons. **Close** or Esc returns to the same workspace.
 The blue title bar marks the pane with keyboard focus. A maximized
 pane keeps its blue title while you use the toolbar. Dragging a tab or
 title tints both the tab and the title until you drop it or press Esc.
+
+**Project Explorer** pulses until you open a project. If another tab
+covers **Output**, a warning gives the Output tab an amber pulse.
+An error turns it red. **Struct Viewer** pulses when new details arrive
+while another tab is selected. Select either tab to clear its alert.
 
 Double-click a title bar or a tab at the bottom of a pane to maximize
 it. Double-click again or use the square button to restore the split
