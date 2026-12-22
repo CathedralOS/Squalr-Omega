@@ -1171,8 +1171,10 @@ editor it rejects an undersized struct, saves one with an explicit
 offset, reopens it, checks the padding and field filter, rejects a
 duplicate ID and confirms deletion. It edits a module
 and a standalone symbol, adds a layout and a resolver with a definition
-longer than 32 KiB, checks the registry and reopens the project to verify
-the saved catalog. It removes those entries and checks the empty catalog
+longer than 32 KiB, then forces a module rename to fail on disk. It checks
+the original name, layout order and registry generation before retrying
+and reopening the project to verify the saved catalog. It removes those
+entries and checks the empty catalog
 after another reopen. It sets and
 clears properties, grows a file past 64 KiB, checks that selection follows
 a batch rename with colliding filenames and forces a failed save. It
