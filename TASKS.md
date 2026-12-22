@@ -68,7 +68,8 @@ and upstream.json.
   Port software drawing and Unicode text measurement to macOS.
   Use the display scale, high-resolution backing buffers and minimum client size on Linux and macOS.
   Verify resize, drag cancellation and double clicks on macOS.
-  Keep the Linux desktop responsive while waiting for a clipboard owner.
+  Preserve the X11 selection when a suspended `xclip` owner replies after
+  the reader has timed out or Squalr has closed.
   Verify live editor copy and paste on Windows and macOS.
   Add the remaining item edits and live previews to Project Explorer.
   Verify native folder selection on macOS and KDialog fallback on Linux.

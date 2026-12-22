@@ -678,10 +678,19 @@ the text.
 
 Linux uses `wl-copy` and `wl-paste` when `WAYLAND_DISPLAY` is set and
 `xclip` for X11. This differs from the pinned in-process clipboard backend.
-The app passes data through pipes and waits for the helper synchronously.
-Paste consumes one selection into a growing edit buffer so a larger paste
-never requests the selection twice. The helper owns the selection after a
-successful copy. Missing helpers and invalid UTF-8 fail the operation.
+Copy and cut wait for the helper to publish the selection. Paste starts one
+reader for the editor that requested it. Each turn of the window loop reads
+at most one available chunk into a growing buffer. After the reader exits
+successfully, the app drains any remaining bytes before validating the text.
+A key press, text entry, a new click or focus loss cancels the edit.
+Motion, resize and key releases leave it pending. After cancellation the app
+discards the old reply before starting the newest requested paste. This lets
+an X11 owner reply to a live reader. A stalled read times out after five
+seconds without data. Missing helpers and invalid UTF-8 fail the operation.
+Timeout and shutdown close the reader even if the owner is unresponsive.
+An `xclip` owner suspended until after that close can exit with `BadWindow`
+when it resumes and tries to deliver the reply. The editor keeps its draft,
+but the X11 selection can be lost.
 
 On both systems, the editor treats CRLF as one line break and accepts
 lone CR and LF. Multiline fields keep one LF per break. Single-line

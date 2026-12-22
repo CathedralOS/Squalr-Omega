@@ -1,0 +1,293 @@
+use src/ui/clipboard.omg;
+use {system}/console_process/console_process.omg as process;
+use {system}/virtual_memory/pages.omg;
+use {system}/virtual_memory/virtual_memory.omg as vm;
+use {system}/window/desktop.omg;
+use {squalr_engine_api}/src/utils/edit_buffer.omg;
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+
+// An explicit paste owns one selection request. Only a successful exit
+// and a final empty pipe make the accumulated text available to an editor.
+public data Read {
+    case Idle;
+    case Pending(job: Job);
+    case Ready(text: |clipboard|::ClipboardText);
+}
+
+public data Job {
+    child: |process|::WaitPollOutcome;
+    reader: |process|::PipeReader;
+    buffer: |edit_buffer|::EditBuffer;
+    used: u64;
+    last_progress: u64;
+    multiline: bool8;
+}
+
+public machine failed(
+) -> Read {
+    Read::Ready { text: |clipboard|::ClipboardText::Failed }
+}
+
+public machine begin(
+    child: |process|::SpawnedChild,
+    multiline: bool8,
+    now: u64
+) -> Read
+    reaches |desktop|::ClipboardRead + |vm|::OsPageMemory
+    blocks?
+    crashes? Abort
+    crashes? Trap {
+    _ = |process|::ConsoleProcessService::close_writer(move child.stdin);
+    _ = |process|::ConsoleProcessService::close_reader(move child.stderr);
+    transition |pages|::allocate_bytes(4096) {
+        |pages|::ZeroedAllocation::<u8>::Ready { storage as allocated_pages } -> {
+            let job: Job = Job {
+                child: |process|::WaitPollOutcome::Running { child: move child.process },
+                reader: move child.stdout,
+                buffer: |edit_buffer|::open(move allocated_pages),
+                used: 0,
+                last_progress: now,
+                multiline: multiline
+            };
+            Read::Pending { job: move job }
+        },
+        _ -> {
+            _ = |process|::ConsoleProcessService::close_reader(move child.stdout);
+            _ = blocks? |process|::ConsoleProcessService::terminate(move child.process);
+            failed()
+        }
+    }
+}
+
+machine stop(
+    child: |process|::WaitPollOutcome,
+    reader: |process|::PipeReader,
+    buffer: |edit_buffer|::EditBuffer
+)
+    reaches |vm|::OsPageMemory
+    blocks?
+    crashes? Abort
+    crashes? Trap {
+    _ = |process|::ConsoleProcessService::close_reader(move reader);
+    match child {
+        |process|::WaitPollOutcome::Running { child as running } -> {
+            _ = blocks? |process|::ConsoleProcessService::terminate(move running);
+        },
+        _ -> {}
+    };
+    |edit_buffer|::close(move buffer);
+}
+
+public machine cancel(
+    read: Read
+)
+    reaches |vm|::OsPageMemory
+    blocks?
+    crashes? Abort
+    crashes? Trap {
+    transition read {
+        Read::Pending { job } -> blocks? stop(move job.child, move job.reader, move job.buffer),
+        Read::Ready { text } -> {
+            match text {
+                |clipboard|::ClipboardText::Ready { buffer, length as _ } -> |edit_buffer|::close(move buffer),
+                _ -> {}
+            };
+        },
+        Read::Idle -> {}
+    }
+}
+
+machine status(
+    previous: |process|::WaitPollOutcome
+) -> |process|::WaitPollOutcome {
+    transition previous {
+        |process|::WaitPollOutcome::Running { child } -> |process|::ConsoleProcessService::try_wait(move child),
+        |process|::WaitPollOutcome::Exited { status as result } -> |process|::WaitPollOutcome::Exited { status: result },
+        |process|::WaitPollOutcome::Error { kind } -> |process|::WaitPollOutcome::Error { kind: kind }
+    }
+}
+
+machine successful(
+    child: @|process|::WaitPollOutcome
+) -> bool8 {
+    transition child {
+        |process|::WaitPollOutcome::Exited { status as result } -> {
+            transition result {
+                |process|::ExitStatus::Exited { code } -> code == 0,
+                _ -> false
+            }
+        },
+        _ -> false
+    }
+}
+
+// Process at most one pipe chunk per turn. A slow sender must not prevent
+// the next window poll. Five seconds without data cancels a stalled owner.
+public machine poll(
+    read: Read,
+    now: u64,
+    discard: bool8,
+    progress: @mutable bool8
+) -> Read
+    reaches |desktop|::ClipboardRead + |vm|::OsPageMemory
+    blocks?
+    crashes? Abort
+    crashes? Trap {
+    $progress = false;
+    transition read {
+        Read::Idle -> Read::Idle,
+        Read::Ready { text } -> Read::Ready { text: move text },
+        Read::Pending { job } -> {
+            let child: |process|::WaitPollOutcome = status(move job.child);
+            let available: |process|::PipeTransferOutcome = blocks? |process|::PipeProbe::available(@job.reader);
+            let amount: u64 = match available {
+                |process|::PipeTransferOutcome::Ok { count } -> count,
+                _ -> 0
+            };
+            transition {
+                available in |process|::PipeTransferOutcome::Error || (!(child in |process|::WaitPollOutcome::Running) && !successful(@child)) -> {
+                    blocks? stop(move child, move job.reader, move job.buffer);
+                    failed()
+                },
+                discard && (now -| job.last_progress >= 5000 || (amount == 0 && child in |process|::WaitPollOutcome::Exited)) -> {
+                    blocks? stop(move child, move job.reader, move job.buffer);
+                    Read::Idle
+                },
+                amount > 0 -> {
+                    $progress = true;
+                    // Reuse the same storage for a cancelled paste. A sender
+                    // streaming stale data cannot extend its drain deadline.
+                    let used: u64 = match discard {
+                        true -> 0,
+                        false -> job.used
+                    };
+                    let last_progress: u64 = match discard {
+                        true -> job.last_progress,
+                        false -> now
+                    };
+                    blocks? receive(move child, move job.reader, move job.buffer, used, amount, last_progress, job.multiline, discard)
+                },
+                child in |process|::WaitPollOutcome::Exited -> {
+                    _ = |process|::ConsoleProcessService::close_reader(move job.reader);
+                    finish(move job.buffer, job.used, job.multiline)
+                },
+                now -| job.last_progress >= 5000 -> {
+                    blocks? stop(move child, move job.reader, move job.buffer);
+                    failed()
+                },
+                _ ->
+                    Read::Pending {
+                        job: Job {
+                            child: move child,
+                            reader: move job.reader,
+                            buffer: move job.buffer,
+                            used: job.used,
+                            last_progress: job.last_progress,
+                            multiline: job.multiline
+                        }
+                    }
+            }
+        }
+    }
+}
+
+machine finish(
+    buffer: |edit_buffer|::EditBuffer,
+    length: u64,
+    multiline: bool8
+) -> Read
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap {
+    let data: @[u8] = |pages|::as_slice(@buffer.bytes);
+    transition length <= data.length && |bytes|::valid_utf8(@data [0..length]) && |bytes|::no_nul(@data [0..length]) {
+        true -> Read::Ready { text: |clipboard|::from_utf8(move buffer, length, multiline) },
+        false -> {
+            |edit_buffer|::close(move buffer);
+            failed()
+        }
+    }
+}
+
+machine receive(
+    child: |process|::WaitPollOutcome,
+    reader: |process|::PipeReader,
+    input: |edit_buffer|::EditBuffer,
+    used: u64,
+    available: u64,
+    now: u64,
+    multiline: bool8,
+    discard: bool8
+) -> Read
+    reaches |vm|::OsPageMemory
+    blocks?
+    crashes? Abort
+    crashes? Trap {
+    mutable buffer: |edit_buffer|::EditBuffer = move input;
+    let size: u64 = |pages|::as_slice(@buffer.bytes).length;
+    let result: |process|::PipeTransferOutcome = blocks? chunk(@reader, |pages|::as_mut_slice(@mutable buffer.bytes), used, available);
+    let amount: u64 = match result {
+        |process|::PipeTransferOutcome::Ok { count } -> count,
+        _ -> 0
+    };
+    transition {
+        amount == 0 || used >= size || amount > size - used -> {
+            blocks? stop(move child, move reader, move buffer);
+            failed()
+        },
+        discard || amount < size - used ->
+            Read::Pending {
+                job: Job {
+                    child: move child,
+                    reader: move reader,
+                    buffer: move buffer,
+                    used: used + amount,
+                    last_progress: now,
+                    multiline: multiline
+                }
+            },
+        size <= 9223372036854775807 -> {
+            transition |pages|::allocate_bytes(size * 2) {
+                |pages|::ZeroedAllocation::<u8>::Ready { storage as allocated_pages } ->
+                    Read::Pending {
+                        job: Job {
+                            child: move child,
+                            reader: move reader,
+                            buffer: |edit_buffer|::grow(move buffer, move allocated_pages),
+                            used: size,
+                            last_progress: now,
+                            multiline: multiline
+                        }
+                    },
+                _ -> {
+                    blocks? stop(move child, move reader, move buffer);
+                    failed()
+                }
+            }
+        },
+        _ -> {
+            blocks? stop(move child, move reader, move buffer);
+            failed()
+        }
+    }
+
+    machine chunk(
+        reader: @|process|::PipeReader,
+        data: @mutable [u8],
+        used: u64,
+        available: u64
+    ) -> |process|::PipeTransferOutcome
+        blocks? {
+        let end: u64 = data.length;
+        transition used < end && available > 0 {
+            true -> {
+                let amount: u64 = match {
+                    available > end - used -> end - used,
+                    _ -> available
+                };
+                blocks? |process|::ConsoleProcessService::read_pipe(reader, @mutable data [used..end], amount)
+            },
+            false -> |process|::PipeTransferOutcome::Error { kind: |process|::ProcessErrorKind::InvalidInput }
+        }
+    }
+}

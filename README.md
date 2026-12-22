@@ -491,6 +491,9 @@ On Linux, start the desktop in a Wayland or X11 session with Cairo,
 PangoCairo and a system font installed. Text copy, cut and paste also
 need `wl-copy` and `wl-paste` from `wl-clipboard` on Wayland or `xclip`
 on X11. Missing helpers leave the other desktop commands available.
+You can move or resize the window while waiting for a paste. If you type,
+click elsewhere or leave the window, the editor cancels the pending paste.
+Five seconds without data also cancels it and leaves the selection intact.
 
 ```sh
 omega build --target linux_x86_64 --build-dir build/desktop squalr/build.omg
@@ -500,6 +503,8 @@ build/desktop/omega-program
 The `desktop_clipboard` profile replaces the current text selection.
 Run it only on an isolated display. It checks Unicode, line endings
 in both single-line and multiline fields, and text larger than two memory pages.
+On Linux it cancels a paste, then reads the same selection again to check
+that the clipboard owner can still answer.
 
 ```sh
 omega build --target linux_x86_64 --profile desktop_clipboard --build-dir build/clipboard squalr/build.omg
