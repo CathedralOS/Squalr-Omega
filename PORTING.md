@@ -377,9 +377,14 @@ The desktop Symbol Layout Editor uses the project catalog and the
 same upsert and delete executors as Output. The list caches IDs and
 reference counts. A project switch or a catalog mutation reloads the
 list and discards the old draft. Read-only commands preserve it.
-The editor currently uses one editable field declaration per row in
-place of the pinned Rust field tree. It checks that stored
-fields can round-trip through the command grammar before editing.
+The editor keeps one editable declaration per row and checks that
+stored fields can round-trip through the command grammar. Validation
+also prepares the field name, type preview and byte offset for display.
+The icon converter uses the pinned data type images and the existing
+software painter. As in Rust, project layout IDs take precedence over
+built-in type names. Omega shows a hexadecimal offset on named fields
+as well as unassigned rows. The declaration editor opens in place.
+Nested variant editing is still pending.
 The existing command limits apply, including 64 entries per layout
 and 280 bytes per declaration. The descriptor builder materializes
 gaps and trailing padding as unassigned bytes for structs. Union
