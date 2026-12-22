@@ -1088,7 +1088,7 @@ menu. Esc dismisses a menu without running its highlighted action.
 | Symbol Layout Editor | Up and Down select a row. Enter edits the selected layout, F2 renames it and Delete asks for confirmation with Cancel selected. Tab moves between controls. Enter in a draft text field saves and Escape discards the draft. |
 | Struct Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Menu or Shift+F10 opens symbol choices or project property previews. F2 or Enter edits a writable value. Symbol Tree details are read-only. Escape cancels. Enter applies layout and expression edits to their drafts or saves project properties across the selected files. |
 | Project Explorer | Up and Down select a project. Home and End jump to either end. Page Up and Page Down move by a pane. F5 refreshes the list. Enter opens the selection. F2 starts a rename, Enter saves and Escape cancels. In the tree, Shift+Tab moves focus to Close. |
-| Element Scanner | Tab and Shift+Tab move between controls. Use the arrows to change type, mode or format. Enter or Down opens a comparison menu. Use the arrows to select, Enter to apply and Escape to cancel. Ctrl+A, Ctrl+X, Ctrl+C and Ctrl+V work in value fields. |
+| Element Scanner | Tab and Shift+Tab move between controls. Enter or Down opens a type or comparison menu. Use the arrows to move, Enter or Space to toggle a type or apply a comparison, and Escape to close. Arrows change mode and format. Ctrl+A, Ctrl+X, Ctrl+C and Ctrl+V work in value fields. |
 | Output log | Up and Down scroll by a line. Page Up and Page Down scroll by a pane. Home and End go to the oldest and newest messages. |
 | Output command line | Enter submits. Up and Down recall up to 128 commands. Left, Right, Home and End move the caret. Hold Shift to select or use Ctrl+A to select all. Backspace and Delete remove text. Ctrl+X, Ctrl+C and Ctrl+V cut, copy and paste. Menu or Shift+F10 opens the input menu. |
 | Settings | Left and Right switch categories or adjust a control. Tab skips headings and disabled options. F5 reloads values. |
@@ -1293,10 +1293,15 @@ In an empty Project Explorer, **Open project folder** opens the same
 picker as **Browse**.
 
 Element Scanner lets you prepare up to five comparisons before opening
-a process. Choose a numeric type, mode and value format. Pattern uses
-hexadecimal and accepts wildcards such as `DE AD xx EF`. Returning to
-Element or Array restores your previous format. **Scan settings** opens
-the Scan tab in Settings.
+a process. Open **Data type** to select one or more types. Click a
+checkbox or drag across several entries to select or clear them together.
+The label shows the active type and how many others are selected. Only
+types with the same set of value formats can be combined. Clear the
+checked entries to switch to a different set, such as **String (UTF-8)**.
+
+Choose a mode and value format. Pattern uses hexadecimal and accepts
+wildcards such as `DE AD xx EF`. Returning to Element or Array restores
+your previous format. **Scan settings** opens the Scan tab in Settings.
 
 Use **+** to add a row and **−** to remove one. The second row defaults
 to **Less than or equal to**. Relative comparisons such as **Changed**

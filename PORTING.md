@@ -719,9 +719,17 @@ scales, even when the last logical column is only partly visible.
 
 The disconnected Element Scanner uses the pinned
 [view defaults](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/scanner/view_data/element_scanner_view_data.rs)
-of i32, Element and Decimal. The desktop currently offers ten built-in
-numeric types, one selection at a time. The type controls show the byte
-width reported by the engine API. The mode and radix controls use
+of i32, Element and Decimal. The desktop follows the pinned
+[type selector](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/data_type_selector/data_type_selector_view.rs)
+order for the 21 built-ins, followed by other registered types. It
+retains selection order across catalog updates by matching type IDs.
+The registry cache bounds the list at 128 descriptors. A drag applies
+the first cell's new checked state to compatible entries. The visible
+type determines byte width, validation, modes and formats. Removing
+it reveals the earliest remaining selection. The picker shows an empty
+selection as **Select types** and retains the last type for editing.
+Instruction types show Sequence mode with the existing single-line input.
+The mode and format controls use
 segmented buttons in place of popups. Pattern temporarily forces
 hexadecimal. The session remembers the last numeric format when the user
 leaves Pattern. The settings shortcut selects the existing Scan category.

@@ -76,8 +76,8 @@ and upstream.json.
   Add Struct Viewer runtime properties and scan result selection.
   Apply resolver-driven visibility, offsets and display counts in Symbol Tree.
   Add symbol and chain node authoring to the resolver editor and Struct Viewer.
-  Complete Element Scanner multi-type selection, instruction sequence
-  editing, actions and result paging. Implement the remaining panes beyond Project
+  Complete Element Scanner instruction sequence editing, actions and result
+  paging. Implement the remaining panes beyond Project
   Explorer, Struct Viewer, Symbol Tree, Symbol Layout Editor, Symbol Resolver Editor,
   Output, Plugins, Element Scanner and Settings.
   Connect plugin changes to process activation and engine events.
