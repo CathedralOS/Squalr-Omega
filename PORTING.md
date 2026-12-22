@@ -416,10 +416,11 @@ as other layout edits. If a width is unknown, an offset needs a resolver
 or the expanded draft exceeds 64 entries, only adjacent sequential
 declarations can swap. Union variants move in declaration order.
 
-Define Field shows the 18 built-in types and deduplicated project
-layout IDs in a searchable list and cycles through value and pointer
-choices. The pinned Rust editor uses a two-column popup. Both lowercase
-the trimmed query and the complete type ID before substring matching.
+Define Field and Symbol Tree share the pinned two-column built-in
+grid, full-width project rows and type icons. Define Field keeps the
+grid visible inside the editor. The Rust version opens a popup.
+Both lowercase the trimmed query and the complete type ID before
+substring matching.
 The desktop uses the pinned Rust Unicode tables, including dotted I
 expansion and contextual Greek sigma. For example, `ΟΣ` matches `ος`
 and `Straße` does not match `STRASSE`. The main layout list still
