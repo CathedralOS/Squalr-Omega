@@ -673,10 +673,15 @@ the system text clipboard alone.
 decimal and binary while keeping the same size. Choose the check mark
 or press Enter in a text field to save.
 
-Expand a module with its plus sign or a double-click. Select a module,
-field or unassigned range to see its data type, address, size and path
-in **Struct Viewer**. A module field's address is its hexadecimal byte
-offset in the module. A **?** in the tree means the size is unknown.
+Click the plus sign or double-click a module to expand it. Do the same
+on a field with a saved layout to see its members. For a fixed array of
+layouts, expand an index such as `[1]` to see that element's fields.
+Nested rows are read-only. Change the layout in **Symbol Layout Editor**.
+
+Select a module, field or unassigned range to see its type, address,
+size and path in **Struct Viewer**. For example, `Points[1].y` identifies
+the second point's `y` field. An address inside a module is a hexadecimal
+byte offset from the start of the module. A **?** means the size is unknown.
 
 Expand **Absolute / Unmapped** at the end of the tree to see standalone
 symbols in address order. Select a symbol to see its saved address and
@@ -1067,7 +1072,7 @@ menu. Esc dismisses a menu without running its highlighted action.
 | --- | --- |
 | Windows menu | Use the arrows to choose a window, then Enter to toggle visibility. |
 | Pane title | Left and Right switch tabs. Home and End jump to the first and last visible tabs. Enter maximizes or restores. Delete hides the current tab. |
-| Symbol Tree | Up and Down select rows. Right expands a group or enters it. Left returns to the parent or collapses it. Enter expands a group or defines a field in an unassigned range. Tab moves between form controls. Down opens the container or type menu. Type to filter types, use the arrows to select and press Enter to apply. Escape dismisses the menu. F2 renames a module, stored field or standalone symbol. Delete asks for confirmation. Menu or Shift+F10 opens row actions. Escape cancels. |
+| Symbol Tree | Up and Down select rows. Right expands a row or enters it. Left collapses an open row or selects its parent. Enter toggles expansion or defines a field in an unassigned range. Tab moves between form controls. Down opens the container or type menu. Type to filter types, use the arrows to select and press Enter to apply. Escape dismisses the menu. F2 renames a module, stored field or standalone symbol. Delete asks for confirmation. Menu or Shift+F10 opens row actions. Escape cancels. |
 | Symbol Resolver Editor | Up and Down select a resolver or expression node. Enter opens the selection. F2 renames a resolver and Delete asks for confirmation. Menu or Shift+F10 opens the row actions. Tab moves between controls. Left and Right change node type. Arrows select an operator. Enter in a text field saves the draft. Escape cancels. |
 | Symbol Layout Editor | Up and Down select a row. Enter edits the selected layout, F2 renames it and Delete asks for confirmation with Cancel selected. Tab moves between controls. Enter in a draft text field saves and Escape discards the draft. |
 | Struct Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Menu or Shift+F10 opens symbol choices or project property previews. F2 or Enter edits a writable value. Symbol Tree details are read-only. Escape cancels. Enter applies layout and expression edits to their drafts or saves project properties across the selected files. |
