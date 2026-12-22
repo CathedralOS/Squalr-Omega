@@ -1088,6 +1088,7 @@ menu. Esc dismisses a menu without running its highlighted action.
 | Symbol Layout Editor | Up and Down select a row. Enter edits the selected layout, F2 renames it and Delete asks for confirmation with Cancel selected. Tab moves between controls. Enter in a draft text field saves and Escape discards the draft. |
 | Struct Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Menu or Shift+F10 opens symbol choices or project property previews. F2 or Enter edits a writable value. Symbol Tree details are read-only. Escape cancels. Enter applies layout and expression edits to their drafts or saves project properties across the selected files. |
 | Project Explorer | Up and Down select a project. Home and End jump to either end. Page Up and Page Down move by a pane. F5 refreshes the list. Enter opens the selection. F2 starts a rename, Enter saves and Escape cancels. In the tree, Shift+Tab moves focus to Close. |
+| Element Scanner | Tab and Shift+Tab move between controls. Use the arrows to change type, mode or format. Enter or Down opens a comparison menu. Use the arrows to select, Enter to apply and Escape to cancel. Ctrl+A, Ctrl+X, Ctrl+C and Ctrl+V work in value fields. |
 | Output log | Up and Down scroll by a line. Page Up and Page Down scroll by a pane. Home and End go to the oldest and newest messages. |
 | Output command line | Enter submits. Up and Down recall up to 128 commands. Left, Right, Home and End move the caret. Hold Shift to select or use Ctrl+A to select all. Backspace and Delete remove text. Ctrl+X, Ctrl+C and Ctrl+V cut, copy and paste. Menu or Shift+F10 opens the input menu. |
 | Settings | Left and Right switch categories or adjust a control. Tab skips headings and disabled options. F5 reloads values. |
@@ -1101,7 +1102,9 @@ For an offscreen Windows check, build with
 `omega build --profile desktop_check squalr/build.omg` and run
 `squalr/build/omega-program.exe`. Exit code 0 confirms the split preview,
 tab insertion marker, maximize and restore buttons, and checkbox rendering
-and engine readback after moving Settings. The check also sends settings
+and engine readback after moving Settings. It checks that an invalid scanner
+value keeps its red underline inside the focus outline and that Backspace
+clears the warning. The check also sends settings
 commands outside the pane, verifies that two views refresh independently,
 compares text widths and pixels against a UTF-16 reference and measures
 a long label. It sends keyboard actions through the standalone engine,
@@ -1289,12 +1292,18 @@ Symbol Tree, Symbol Layout Editor, Symbol Resolver Editor, Output, Plugins and S
 In an empty Project Explorer, **Open project folder** opens the same
 picker as **Browse**.
 
-Element Scanner lets you choose a numeric type, mode and value format
-before opening a process. Use Tab or Shift+Tab to move between the groups
-and arrow keys to select an option. Pattern uses hexadecimal. Selecting
+Element Scanner lets you prepare up to five comparisons before opening
+a process. Choose a numeric type, mode and value format. Pattern uses
+hexadecimal and accepts wildcards such as `DE AD xx EF`. Returning to
 Element or Array restores your previous format. **Scan settings** opens
-the Scan tab in Settings. The desktop does not yet run scans or display
-results. Other unimplemented panes show their porting status.
+the Scan tab in Settings.
+
+Use **+** to add a row and **−** to remove one. The second row defaults
+to **Less than or equal to**. Relative comparisons such as **Changed**
+hide the value and keep the draft. A red underline marks a value the
+engine cannot use with the current settings. The desktop does not yet
+run scans or display results. Other unfinished panes show their porting
+status.
 
 General, Memory and Scan settings are saved beside the executable.
 Keyboard edits to settings save after each change. Slider drags save on
