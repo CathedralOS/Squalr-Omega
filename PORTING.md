@@ -512,6 +512,15 @@ is specific to the port. The pinned desktop dispatcher requests a repaint
 and leaves the presentation to its views. Symbol value writes and plugin
 actions remain unavailable from the Windows prompt.
 
+If a module rename cannot write `project.json`, the executor restores the
+module name, matching claim locators, root layout namespace and order, and
+the previous dirty flag. The pinned Rust executor mutates the open catalog
+before saving and leaves the change in memory on failure. That can put a
+rejected name on disk during an unrelated save. Omega keeps the indices of
+the reordered layouts and flags for the affected claims so it can undo
+the edit without copying the catalog. Once the metadata write succeeds,
+a later item or registry failure leaves the stored name in place.
+
 The shared project command parser rejects names longer than 256 bytes
 and paths longer than 512 bytes, including inline options such as
 `--project-name=...`. Truncating either value could select another folder.

@@ -3,7 +3,6 @@ use {omega}/language/core/authority/filesystem_authority.omg;
 use {omega}/language/core/math/nat.omg;
 use {squalr_engine_api}/src/commands/project_symbols/rename_module/project_symbols_rename_module_request.omg;
 use {squalr_engine_api}/src/commands/project_symbols/rename_module/project_symbols_rename_module_response.omg;
-use {squalr_engine_api}/src/structures/projects/project.omg;
 use {squalr_engine_api}/src/structures/projects/project_info.omg;
 use {squalr_engine_api}/src/structures/projects/project_symbol_catalog.omg;
 use {squalr_engine_api}/src/structures/projects/project_symbol_claim.omg;
@@ -19,6 +18,13 @@ use src/command_executors/project_symbols/project_symbol_catalog_persistence.omg
 // root struct layout descriptor and module-offset symbol claims, saves to disk,
 // and syncs the privileged registry.
 public data ProjectSymbolsRenameModuleRequestExecutor {}
+
+data RenameUndo {
+    dirty: bool8;
+    module_index: u64;
+    layout: |project_symbol_catalog|::RootLayoutRename;
+    claims: [bool8; 128];
+}
 
 public machine project_symbols_rename_module_request_executor_execute(
     engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
@@ -51,102 +57,115 @@ public machine project_symbols_rename_module_request_executor_execute(
         reaches |vm|::OsPageMemory
         crashes? Abort
         crashes? Trap {
-        let did_rename: bool8 = apply_rename(engine_unprivileged_state, original_module_name, requested_module_name);
+        mutable undo: RenameUndo;
+        let did_rename: bool8 = apply_rename(
+            @mutable engine_unprivileged_state.project_manager.opened_project.project_info,
+            original_module_name,
+            requested_module_name,
+            @mutable undo
+        );
         transition did_rename {
-            true -> blocks? persist(engine_unprivileged_state, engine_privileged_state, requested_module_name),
-            false -> (|project_symbols_rename_module_response|::project_symbols_rename_module_response_default())
+            true -> {
+                let saved: bool8 = blocks? |project_symbol_catalog_persistence|::save_and_sync_opened_project_symbols(
+                    engine_unprivileged_state,
+                    engine_privileged_state
+                );
+                transition saved {
+                    true -> succeed(requested_module_name),
+                    false -> {
+                        restore(
+                            @mutable engine_unprivileged_state.project_manager.opened_project.project_info,
+                            original_module_name,
+                            requested_module_name,
+                            @mutable undo
+                        );
+                        |project_symbols_rename_module_response|::project_symbols_rename_module_response_default()
+                    }
+                }
+            },
+            false -> |project_symbols_rename_module_response|::project_symbols_rename_module_response_default()
         }
     }
 
     machine apply_rename(
-        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
+        project_info: @mutable |project_info|::ProjectInfo,
         original_module_name: @[u8],
-        requested_module_name: @[u8]
+        requested_module_name: @[u8],
+        undo: @mutable RenameUndo
     ) -> bool8 {
-        let opened_project: @mutable |project|::Project = |project_manager|::project_manager_borrow_opened_project_mut(|engine_unprivileged_state|::engine_unprivileged_state_borrow_project_manager_mut(engine_unprivileged_state));
-        let project_info: @mutable |project_info|::ProjectInfo = |project|::project_borrow_project_info_mut(opened_project);
-        let catalog: @mutable |project_symbol_catalog|::ProjectSymbolCatalog = |project_info|::project_info_borrow_project_symbol_catalog_mut(project_info);
+        undo.dirty = project_info.has_unsaved_changes;
+        let catalog: @mutable |project_symbol_catalog|::ProjectSymbolCatalog = @mutable project_info.project_symbol_catalog;
         let same_name: bool8 = |project_symbol_catalog_persistence|::sym_bytes_equal(original_module_name, requested_module_name);
         let requested_name_module_index: u64 = |project_symbol_catalog|::project_symbol_catalog_find_symbol_module_position(catalog, requested_module_name);
         let requested_name_in_use: bool8 = (!same_name) && requested_name_module_index < catalog.symbol_module_count && requested_name_module_index < 64;
         let original_module_index: u64 = |project_symbol_catalog|::project_symbol_catalog_find_symbol_module_position(catalog, original_module_name);
-        transition (!requested_name_in_use) && original_module_index < catalog.symbol_module_count && original_module_index < 64 && |project_symbol_catalog|::rename_module_root_struct_layout(
+        transition (!requested_name_in_use) && original_module_index < catalog.symbol_module_count && original_module_index < 64 && |project_symbol_catalog|::rename_root_layout(
                 catalog,
                 original_module_name,
-                requested_module_name
+                requested_module_name,
+                @mutable undo.layout
             ) && original_module_index < catalog.symbol_module_count {
-            true -> commit_rename(catalog, original_module_index, original_module_name, requested_module_name),
-            false -> (false)
+            true -> {
+                undo.module_index = original_module_index;
+                |project_symbol_module|::project_symbol_module_set_module_name(@mutable catalog.symbol_modules[original_module_index], requested_module_name);
+                rename_claims(catalog, original_module_name, requested_module_name, @mutable undo.claims, false, 0);
+                true
+            },
+            false -> false
         }
     }
 
-    machine commit_rename(
-        catalog: @mutable |project_symbol_catalog|::ProjectSymbolCatalog,
-        original_module_index: u64,
-        original_module_name: @[u8],
-        requested_module_name: @[u8]
-    ) -> bool8
-        requires original_module_index < catalog.symbol_module_count && original_module_index < 64 {
-        let symbol_module: @mutable |project_symbol_module|::ProjectSymbolModule = |project_symbol_catalog|::project_symbol_catalog_get_symbol_module_mut(
-            catalog,
-            original_module_index
-        );
-        |project_symbol_module|::project_symbol_module_set_module_name(symbol_module, requested_module_name);
-        rename_claims_loop(catalog, original_module_name, requested_module_name, 0);
-        (true)
+    // project.json clears its own dirty bit on a successful write. A later
+    // item or registry failure must not undo a name already stored on disk.
+    machine restore(
+        info: @mutable |project_info|::ProjectInfo,
+        original: @[u8],
+        requested: @[u8],
+        undo: @mutable RenameUndo
+    ) {
+        let index: u64 = undo.module_index;
+        transition info.has_unsaved_changes && index < 64 {
+            true -> {
+                info.has_unsaved_changes = undo.dirty;
+                let catalog: @mutable |project_symbol_catalog|::ProjectSymbolCatalog = @mutable info.project_symbol_catalog;
+                |project_symbol_module|::project_symbol_module_set_module_name(@mutable catalog.symbol_modules[index], original);
+                |project_symbol_catalog|::restore_root_layout(catalog, original, @mutable undo.layout);
+                rename_claims(catalog, requested, original, @mutable undo.claims, true, 0)
+            },
+            false -> {}
+        }
     }
 
-    machine rename_claims_loop(
+    // A claim may already refer to the proposed name without a matching
+    // module. Only revert locators the original rename actually changed.
+    machine rename_claims(
         catalog: @mutable |project_symbol_catalog|::ProjectSymbolCatalog,
-        original_module_name: @[u8],
-        requested_module_name: @[u8],
-        claim_index: u64
+        original: @[u8],
+        requested: @[u8],
+        changed: @mutable [bool8; 128],
+        restoring: bool8,
+        index: u64
     )
-        terminates by (claim_index, 128u64) -> |nat|::Nat::BoundedDistance {
-        transition claim_index < catalog.symbol_claim_count && claim_index < 128 {
-            true -> rename_claim_step(catalog, original_module_name, requested_module_name, claim_index),
-            false -> done()
-        }
-
-        machine rename_claim_step(
-            catalog: @mutable |project_symbol_catalog|::ProjectSymbolCatalog,
-            original_module_name: @[u8],
-            requested_module_name: @[u8],
-            claim_index: u64
-        )
-            requires claim_index < catalog.symbol_claim_count && claim_index < 128
-            terminates by (claim_index, 128u64) -> |nat|::Nat::BoundedDistance {
-            let claim: @mutable |project_symbol_claim|::ProjectSymbolClaim = |project_symbol_catalog|::project_symbol_catalog_get_symbol_claim_mut(
-                catalog,
-                claim_index
-            );
-            let claim_locator: @mutable |project_symbol_locator|::ProjectSymbolLocator = |project_symbol_claim|::project_symbol_claim_borrow_locator_mut(claim);
-            |project_symbol_locator|::project_symbol_locator_rename_module(claim_locator, original_module_name, requested_module_name);
-            rename_claims_loop(catalog, original_module_name, requested_module_name, claim_index + 1)
-        }
-
-        machine done() {
-        }
-    }
-
-    machine persist(
-        engine_unprivileged_state: @mutable |engine_unprivileged_state|::EngineUnprivilegedState,
-        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
-        requested_module_name: @[u8]
-    ) -> |project_symbols_rename_module_response|::ProjectSymbolsRenameModuleResponse
-        reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
-        blocks?
-        terminates?
-        reaches |vm|::OsPageMemory
-        crashes? Abort
-        crashes? Trap {
-        let catalog_saved: bool8 = blocks? |project_symbol_catalog_persistence|::save_and_sync_opened_project_symbols(
-            engine_unprivileged_state,
-            engine_privileged_state
-        );
-        transition catalog_saved {
-            true -> succeed(requested_module_name),
-            false -> (|project_symbols_rename_module_response|::project_symbols_rename_module_response_default())
+        terminates by (index, 128u64) -> |nat|::Nat::BoundedDistance {
+        transition index < catalog.symbol_claim_count && index < 128 {
+            true -> {
+                let locator: @mutable |project_symbol_locator|::ProjectSymbolLocator = |project_symbol_claim|::project_symbol_claim_borrow_locator_mut(@mutable catalog.symbol_claims[index]);
+                match !restoring {
+                    true -> {
+                        changed[index] = |project_symbol_catalog_persistence|::sym_bytes_equal(
+                            |project_symbol_locator|::project_symbol_locator_get_focus_module_name(locator),
+                            original
+                        );
+                    },
+                    false -> {}
+                };
+                match changed[index] {
+                    true -> |project_symbol_locator|::project_symbol_locator_rename_module(locator, original, requested),
+                    false -> {}
+                };
+                rename_claims(catalog, original, requested, changed, restoring, index + 1)
+            },
+            false -> {}
         }
     }
 
