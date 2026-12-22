@@ -76,10 +76,12 @@ and upstream.json.
   Add Struct Viewer runtime properties and scan result selection.
   Add nested variant editing, movement of explicitly positioned fields
   and Unicode type search.
+  Add nested layout expansion, standalone symbol rows, field authoring
+  and Struct Viewer selection to Symbol Tree.
   Add symbol and chain node authoring to the resolver editor and Struct Viewer.
   Complete Element Scanner type selection, value and constraint editing,
   actions and result paging. Implement the remaining panes beyond Project
-  Explorer, Struct Viewer, Symbol Layout Editor, Symbol Resolver Editor,
+  Explorer, Struct Viewer, Symbol Tree, Symbol Layout Editor, Symbol Resolver Editor,
   Output, Plugins, Element Scanner and Settings.
   Connect plugin changes to process activation and engine events.
   Support keyboard navigation in the remaining panes,

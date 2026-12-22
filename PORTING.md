@@ -295,6 +295,21 @@ existing keyboard navigation. It draws the pinned 16×16 icons from packed
 palette rows in the software renderer and shows panel hints below the
 field when there is no validation message.
 
+The desktop Symbol Tree reads the project's catalog and routes create,
+rename and delete through the project symbol executors. The pane keeps
+root names, expansion state and layout sizes. It borrows the catalog to
+build children for visible groups. Module-offset claims can supply a
+root even without a module record. That root is read-only.
+
+The tree matches a layout field to a stored entry by offset first,
+then by name. It derives unassigned ranges from the combined fields.
+This differs from the pinned Rust layout path, which can display an
+entire unassigned span alongside a field stored inside it. Adjacent
+gaps coalesce. Unknown field sizes display a question mark. The pane
+shows the first level of stored fields and uses static layout offsets.
+Rename uses the pane's text editor. The create form rejects duplicate
+module names to avoid resizing an existing module by accident.
+
 The desktop Symbol Resolver Editor uses the project catalog, resolver
 JSON codec and project symbol command executors. The list follows the
 pinned Rust usage count. A field that references the same resolver for
