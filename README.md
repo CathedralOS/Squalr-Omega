@@ -678,6 +678,14 @@ resolver, select **Operation** and choose `*`. Select **Left**, choose
 Choose the check mark to save. Switching a node's type replaces its
 entire branch. Escape discards the draft.
 
+**Struct Viewer** follows the resolver selection. Select a saved
+resolver and edit **Name** to rename it immediately. When a draft is
+open, select a node in the tree. Use the arrow beside **Type** or
+**Operator** to choose a replacement. For a **Type Size** node you
+can search the data type list. Double-click **Local Field** or
+**Literal Value** to edit it. Changes appear in the tree immediately
+and stay in the draft until you save it in Symbol Resolver Editor.
+
 **Symbol Layout Editor** lists the open project's reusable structs and
 unions. Filter by layout ID or field declaration. The Uses column counts
 references in symbol claims, module fields and other layouts. Choose
@@ -732,7 +740,9 @@ a choice or press Enter to apply it to the draft.
 Choose **Array** or **Pointer Array** and enter a **Count Resolver** to
 use a dynamic length. Fixed and dynamic arrays can also have a **Display
 Count Resolver**. Union variants accept an **Active When Resolver**.
-Clear a resolver to remove it. Choose **Default** to remove an explicit
+Use the arrow beside a resolver field to search saved resolvers by name.
+This also works for a computed **Offset Resolver**. Clear the text to
+remove the reference. Choose **Default** to remove an explicit
 display format. Use **Save** in Symbol Layout Editor to write the draft
 to the project. Select an item in Project Explorer to return to its
 properties.
@@ -989,7 +999,7 @@ menu. Esc dismisses a menu without running its highlighted action.
 | Pane title | Left and Right switch tabs. Home and End jump to the first and last visible tabs. Enter maximizes or restores. Delete hides the current tab. |
 | Symbol Resolver Editor | Up and Down select a resolver or expression node. Enter opens the selection. F2 renames a resolver and Delete asks for confirmation. Menu or Shift+F10 opens the row actions. Tab moves between controls. Left and Right change node type. Arrows select an operator. Enter in a text field saves the draft. Escape cancels. |
 | Symbol Layout Editor | Up and Down select a row. Enter edits the selected layout, F2 renames it and Delete asks for confirmation with Cancel selected. Tab moves between controls. Enter in a draft text field saves and Escape discards the draft. |
-| Struct Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Menu or Shift+F10 opens the layout choices or project property previews. F2 or Enter edits a value. Escape cancels. Enter applies layout edits to the draft or saves project properties across the selected files. |
+| Struct Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Menu or Shift+F10 opens symbol choices or project property previews. F2 or Enter edits a value. Escape cancels. Enter applies layout and expression edits to their drafts or saves project properties across the selected files. |
 | Project Explorer | Up and Down select a project. Home and End jump to either end. Page Up and Page Down move by a pane. F5 refreshes the list. Enter opens the selection. F2 starts a rename, Enter saves and Escape cancels. In the tree, Shift+Tab moves focus to Close. |
 | Output log | Up and Down scroll by a line. Page Up and Page Down scroll by a pane. Home and End go to the oldest and newest messages. |
 | Output command line | Enter submits. Up and Down recall up to 128 commands. Left, Right, Home and End move the caret. Hold Shift to select or use Ctrl+A to select all. Backspace and Delete remove text. Ctrl+X, Ctrl+C and Ctrl+V cut, copy and paste. Menu or Shift+F10 opens the input menu. |

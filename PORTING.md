@@ -305,11 +305,16 @@ It edits signed 128-bit decimal literals, local fields, type sizes,
 all 18 binary operators and conditionals. Existing symbol and chain
 nodes retain their stored data until explicitly replaced.
 
-The Omega pane keeps node properties below the expression tree. The
-Rust editor also sends the selection to Struct Viewer. The pane
-offers the same rename and delete menu with an additional trash
-button and keyboard shortcuts. A project switch or external catalog
-mutation discards the resolver draft.
+The resolver list and expression tree share their selections with
+Struct Viewer. List name changes go through the project upsert
+command immediately. The node editor applies changes to the same
+draft as the inline inspector. The picker uses stable kind and
+operator keys and displays their labels. A project switch or external
+catalog mutation discards the draft. Omega preserves the signed
+128-bit range in both editors. Rust clamps the projected literal to
+64 bits. The Omega pane also provides a trash button alongside the
+rename and delete menu. After saving a draft the selected resolver's
+name stays visible in Struct Viewer. Rust clears the viewer on save.
 
 The desktop Symbol Layout Editor uses the project catalog and the
 same upsert and delete executors as Output. The list caches IDs and
@@ -333,19 +338,21 @@ offsets must first be edited as declarations. Define Field shows the
 list and cycles through value and pointer choices. Search folds ASCII
 case. The Rust editor uses a two-column popup and Unicode case folding.
 
-Struct Viewer switches between project properties and symbol layout
-metadata. It owns the text for the selected layout, field or padding
-span so catalog replacement cannot leave a borrowed row behind. The
-field view follows the draft and includes resolved byte offsets and
-sizes. It shows the resolver ID for a computed offset. Struct Viewer
+Struct Viewer switches between project properties, layout fields and
+resolver metadata. It owns the displayed text so catalog replacement
+cannot leave a borrowed row behind. The layout field view follows the
+draft and includes resolved byte offsets and sizes. It shows the
+resolver ID for a computed offset. Struct Viewer
 applies edits by field ID. Each field edit changes a copy of the parsed
 declaration and checks that it can be written and parsed again without
 losing names, types, containers or resolver IDs. The layout editor
 validates the revised draft before enabling Save.
 
-Struct Viewer uses the same type search as Define Field. The picker holds
-catalog indices and closes when the projection changes. The port infers
-element kind from the selected type ID. It exposes layout name and size
+Struct Viewer uses the same type search as Define Field. Count,
+display count, activation and offset selectors search the project's
+saved resolver IDs. The picker retains indices into the active list
+and closes when the projection changes. Search folds ASCII case.
+The port infers element kind from the selected type ID. It exposes layout name and size
 in the same draft. A zero or malformed fixed length stays in the editor
 for correction. The pinned Rust editor clamps it to one.
 
