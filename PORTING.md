@@ -300,15 +300,19 @@ only `manifest.sort_order` in the original metadata through an exclusive
 tries to remove only the newly created empty directory. The Rust command
 allows recursive parent creation and leaves new directories on failure.
 
-The desktop project selector follows the pinned row pencil and Edit
-project panel. The panel edits the clicked folder even if another
-project was selected. Delete discards the draft and asks for confirmation
-using the original name. The panel and inline editor share validation
-and the same rename request. The port keeps its folder markers, F2 inline
-editing and two extra toolbar shortcuts for Rename and Delete to preserve
-existing keyboard navigation. It draws the pinned 16×16 icons from packed
-palette rows in the software renderer and shows panel hints below the
-field when there is no validation message.
+Saved project rows follow the pinned `ProjectEntryView`. Cancel and Save
+precede the inline rename field. Their 36-pixel hit areas shrink together
+in narrow panes. As in `ProjectSelectorViewData::select_project`, choosing
+another row discards the draft. Clicking another row's pencil opens
+**Edit project** for that folder. Delete discards the draft and asks for
+confirmation using the original name. Both editors share validation and
+send the same rename request.
+
+The port keeps its folder markers and two toolbar shortcuts for Rename
+and Delete outside inline editing. Refresh, Browse and New discard the
+inline draft before starting a request. The software renderer draws the
+pinned 16×16 icons from packed palette rows. The panel shows hints below
+the field when there is no validation message.
 
 The desktop Symbol Tree reads the project's catalog and routes create,
 rename and delete through the project symbol executors. The pane keeps
