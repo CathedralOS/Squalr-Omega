@@ -919,6 +919,9 @@ Press End with the log focused to follow new arrivals again.
 Right-click in the log and select **Copy** to copy all retained messages,
 including those outside the visible area. With the log focused, you can
 also press the Menu key and Enter. Copy is disabled when the text is empty.
+Both Output menus can extend over neighboring panes. Moving the pointer
+highlights available actions without changing the selection. Disabled
+actions leave the menu open. Press Escape or click outside to dismiss it.
 
 Click the command line at the bottom of **Output** or press Tab from the
 log. Try `settings general list`, `plugins list` or `help settings`.
