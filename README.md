@@ -610,6 +610,11 @@ desktop tries `New Project (1)`, then higher numbers.
 
 Click the pencil at the end of a row to open **Edit project** for that
 folder. The toolbar pencil and F2 edit the selected name in the list.
+While renaming, use the cancel icon or check mark to the left of the
+name to discard or save your changes. Selecting another row or clicking
+its pencil discards the unfinished name. Refresh, Browse and New stay
+available. In a narrow pane, hover over the check mark for the full
+validation message.
 Both editors trim surrounding whitespace and disable **Save** for
 blank, invalid or duplicate names. Enter or **Save** moves the folder and
 keeps it selected. If only the capitalization of ASCII letters changed,
@@ -1168,15 +1173,15 @@ To check the Windows project reader, run
 `squalr/tests/fixtures/project_selector`. It verifies Unicode folder names,
 skipping missing and invalid metadata, selection across changes to the
 list and refreshing against a missing directory. It uses the fixture paths
-to exercise a 301-row list, reads back the final row’s highlight, folder
-and pencil, and checks that the pencil’s click target ends at the
-scrollbar. It checks that selection survives a change in position.
+to exercise a 301-row list. It checks the final row’s selection border,
+hover tint, folder and pencil, verifies that the pencil’s click target
+ends at the scrollbar and keeps the selection after a change in position.
 The Inventory project in `squalr/tests/fixtures/project_previews` checks
 type icons, pointer paths, the path tooltip in a narrow pane, saved
 values, missing text and the boundary between the name and value
 click targets.
-It also checks that an offscreen duplicate disables **Save** and editing
-the name to a unique value enables it again.
+It checks that an offscreen duplicate disables **Save**, that a narrow
+pane shows the validation tooltip and that a unique name enables **Save**.
 It rejects a broken item, opens a nested project, checks expand,
 collapse and close, and
 reads back the folder, file, selection, inline rename, Add menu,
