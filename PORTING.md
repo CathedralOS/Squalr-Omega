@@ -659,8 +659,15 @@ allocation holds the draft snapshots. Editing after undo discards the
 redo path. If that allocation cannot grow, the desktop logs the failure
 and disables undo and redo for the session.
 
-The input menu follows `output_context_menu_view.rs`. Cut and Copy need
-selected text. Cut waits for successful clipboard publication before
+The [Output menus](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/output/output_context_menu_view.rs)
+share the toolbar's 160-pixel minimum content width and 32-pixel rows.
+Both menus can extend beyond the pane. The client rectangle clips the
+panel and its rows divide the available height if the window is too
+short. Pointer hover and keyboard focus use separate indices. Navigation
+keys leave the underlying log in place while its menu is open.
+
+In the command line menu, Cut and Copy need selected text.
+Cut waits for successful clipboard publication before
 deleting the selection. The keyboard also accepts the Windows shortcuts
 Shift+Delete, Ctrl+Insert and Shift+Insert from egui-winit 0.33.3.
 Only an explicit paste reads the clipboard. On Windows, the Output prompt,
@@ -792,8 +799,12 @@ nested pair. Divider drags keep each neighbor within 10% to 90% of their
 combined space. Weights use integer millionths and cumulative boundaries
 round down to whole pixels.
 
-The title bar is 28 pixels high with two 36-pixel buttons. A pane with
-multiple visible tabs reserves 24 pixels per footer row with two pixels
+Each [dock title bar](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/docking/docked_window_title_bar_view.rs)
+is 28 pixels high. Its two 36-pixel buttons use the pinned maximize and
+close icons. As in Rust, a maximized pane keeps the same icon and adds
+the Fullscreen label. The blue main footer has no fixed status text.
+
+A pane with multiple visible tabs reserves 24 pixels per footer row with two pixels
 between rows. The software renderer measures the 14 fixed titles in
 the selected font at startup and on DPI changes. It measures the whole
 label at the physical font size before converting the width to logical
