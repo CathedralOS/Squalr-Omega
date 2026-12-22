@@ -322,9 +322,13 @@ Rows sharing a locator stay read-only because a project command cannot
 distinguish those definitions.
 
 Define Field uses the pinned gap-relative offset, generated name and
-default `i32` type. The software UI accepts one type expression in place
-of the Rust type and container selectors. It uses the layout parser
-and size resolver, then displays the final module offset and field size.
+default `i32` type. The type picker shows the 18 built-ins in two
+columns and saved layouts in full-width rows. It shares the layout
+editor's type list and ASCII case folding. The container menu offers
+Value and the pointer widths in the active type registry. Direct
+type entry also accepts fixed arrays. Both menus preserve a fixed
+length. The layout parser and size resolver supply the preview of
+the final module offset and field size.
 Only types with a known nonzero extent can be saved. A declaration with
 a second field name, offset, resolver or display format is rejected.
 The form checks for an occupied starting offset because the shared create
