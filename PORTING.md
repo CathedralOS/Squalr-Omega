@@ -321,6 +321,17 @@ range. Both paths leave the module size and later offsets unchanged.
 Rows sharing a locator stay read-only because a project command cannot
 distinguish those definitions.
 
+Removing an unassigned range uses the pinned `ShiftLeft` command.
+The pane retains the module name, offset and length through confirmation,
+then checks them against the selected row again. It only offers removal
+for ranges fully inside the stored module. A gap starting at a field
+of unknown size also stays read-only for removal. These checks prevent
+the range command from clipping the requested length or removing a
+field at the same starting offset. Later stored fields and claims move
+left. Independently defined layouts keep their own offsets. The Size
+column follows the pinned tree's effective extent. The toolbar also
+shows the stored size if the layout or a claim extends beyond it.
+
 Define Field uses the pinned gap-relative offset, generated name and
 default `i32` type. The type picker shows the 18 built-ins in two
 columns and saved layouts in full-width rows. It shares the layout

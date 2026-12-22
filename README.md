@@ -693,8 +693,14 @@ mark. The new field stays selected in the tree.
 Right-click a module or stored field to rename or delete it, or use the
 pencil and trash buttons. Removing one field keeps the module size and
 the offsets of later fields. Deleting a module also removes its fields
-and same-named layout. Both confirmations start on **Cancel**. Edit
-layout-only fields in **Symbol Layout Editor**.
+and same-named layout. Edit layout-only fields in **Symbol Layout Editor**.
+
+To shrink the stored module, right-click an unassigned range and choose
+**Remove Space**, or select it and press Delete. Review the starting
+offset and byte count. Later stored fields shift left by that amount.
+The **Size** column includes any larger layout or field extent. When
+that differs from the stored module size, the toolbar shows the stored
+size. All deletion prompts start on **Cancel**.
 
 **Symbol Resolver Editor** lists the open project's resolvers. **Uses**
 counts references in layout field counts and offsets. Double-click a
