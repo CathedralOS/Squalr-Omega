@@ -342,7 +342,7 @@ shows the stored size if the layout or a claim extends beyond it.
 Define Field uses the pinned gap-relative offset, generated name and
 default `i32` type. The type picker shows the 18 built-ins in two
 columns and saved layouts in full-width rows. It shares the layout
-editor's type list and ASCII case folding. The container menu offers
+editor's type list and Unicode lowercase search. The container menu offers
 Value and the pointer widths in the active type registry. Direct
 type entry also accepts fixed arrays. Both menus preserve a fixed
 length. The layout parser and size resolver supply the preview of
@@ -416,10 +416,15 @@ as other layout edits. If a width is unknown, an offset needs a resolver
 or the expanded draft exceeds 64 entries, only adjacent sequential
 declarations can swap. Union variants move in declaration order.
 
-Define Field shows the 18 built-in types and deduplicated project
-layout IDs in a searchable list and cycles through value and pointer
-choices. Search folds ASCII case. The Rust editor uses a two-column
-popup and Unicode case folding.
+Define Field and Symbol Tree share the pinned two-column built-in
+grid, full-width project rows and type icons. Define Field keeps the
+grid visible inside the editor. The Rust version opens a popup.
+Both lowercase the trimmed query and the complete type ID before
+substring matching.
+The desktop uses the pinned Rust Unicode tables, including dotted I
+expansion and contextual Greek sigma. For example, `ΟΣ` matches `ος`
+and `Straße` does not match `STRASSE`. The main layout list still
+uses the pinned ASCII search.
 
 Struct Viewer switches between project properties, layout fields and
 resolver metadata. It owns the displayed text so catalog replacement
@@ -434,7 +439,8 @@ validates the revised draft before enabling Save.
 Struct Viewer uses the same type search as Define Field. Count,
 display count, activation and offset selectors search the project's
 saved resolver IDs. The picker retains indices into the active list
-and closes when the projection changes. Search folds ASCII case.
+and closes when the projection changes. Resolver searches ignore
+ASCII case.
 The port infers element kind from the selected type ID. It exposes layout name and size
 in the same draft. A zero or malformed fixed length stays in the editor
 for correction. The pinned Rust editor clamps it to one.

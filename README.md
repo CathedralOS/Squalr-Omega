@@ -752,6 +752,10 @@ In a layout draft, use **Actions**, right-click a row or press Shift+F10.
 and **Merge with Below** join adjacent unassigned rows. Double-click an
 unassigned row or choose **Define Field** to name a field, set its byte
 offset within the range and search built-in types and project layouts.
+Built-in types appear in two columns. Saved layouts span both
+columns below them. Use the arrow keys to move between types when
+the list has focus. Type searches ignore case in Unicode names. Searching
+for `été` finds a project layout named `Été`.
 Click **Value** to cycle through pointer widths and byte orders, or
 focus the control and use Left and Right. **Create** updates the draft.
 For example, placing a `u32` at offset 2 in `unassigned[10]` leaves
@@ -797,8 +801,9 @@ the current value edit.
 
 Click the arrow beside a layout kind, data type, container, pointer size
 or display format to choose a value. You can also select the row and
-press Shift+F10. Type part of a name to filter the type list. Choose
-a project layout such as `Point` to nest it in the selected field.
+press Shift+F10. Type or paste part of a name to filter the type list.
+The search box supports select all, copy, cut and paste. Choose a
+project layout such as `Point` to nest it in the selected field.
 Use the wheel or Page Up and Page Down to browse longer lists. Click
 a choice or press Enter to apply it to the draft.
 

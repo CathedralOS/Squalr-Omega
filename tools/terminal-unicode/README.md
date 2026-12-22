@@ -67,6 +67,27 @@ a Rust expansion index with the 0x400000 bit set. The second table
 contains all 102 expansions, each padded with zeroes to three scalars.
 ASCII letters use the direct mapping in `unicode_properties.omg`.
 
+## Generate lowercase mappings
+
+The desktop type picker follows Rust `str::to_lowercase`. Use the same
+`unicode_data.rs` as the uppercase generator.
+
+```sh
+omega run --psi-work-budget 2000000000 --profile lowercase \
+  --run-directories-readonly "$RUST_UNICODE::/rust" \
+  tools/terminal-unicode/build.omg > unicode_lowercase_tables.omg
+```
+
+After a successful run, put the output in
+`squalr-engine-api/src/utils/unicode_lowercase_tables.omg`. Format it
+and check it with `omega source format --check`.
+
+The generator emits 1,462 non-ASCII mappings and one expansion for
+U+0130. The final two tables contain 459 Case_Ignorable ranges and
+156 Cased ranges. Each range has a six-digit start and an exclusive
+six-digit end. The runtime uses these properties to select the final
+form of Greek sigma in the original string.
+
 ## Generate string diagnostic tables
 
 Serde quotes unexpected strings using Rust debug formatting. The CLI,
