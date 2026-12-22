@@ -1083,11 +1083,13 @@ engine session.
 Press Tab or Shift+Tab to move the blue focus outline. The toolbar comes
 first, followed by visible panes from top to bottom and left to right.
 Enter and Space activate the focused control. Down also opens a focused
-menu. Esc dismisses a menu without running its highlighted action.
+menu. With a menu open, move the pointer across the toolbar or press
+Left and Right to switch menus. Moving over a row leaves the keyboard
+choice unchanged. Esc dismisses the menu without running an action.
 
 | Focus | Keyboard controls |
 | --- | --- |
-| Windows menu | Use the arrows to choose a window, then Enter to toggle visibility. |
+| Windows menu | Up and Down move through the panes in menu order. Home and End jump to the first and last panes. Enter toggles visibility. |
 | Pane title | Left and Right switch tabs. Home and End jump to the first and last visible tabs. Enter maximizes or restores. Delete hides the current tab. |
 | Symbol Tree | Up and Down select rows. Right expands a row or enters it. Left collapses an open row or selects its parent. Enter toggles expansion or defines a field in an unassigned range. Tab moves between form controls. Down opens the container or type menu. Type to filter types, use the arrows to select and press Enter to apply. Escape dismisses the menu. F2 renames a module, stored field or standalone symbol. Delete asks for confirmation. Menu or Shift+F10 opens row actions. Escape cancels. |
 | Symbol Resolver Editor | Up and Down select a resolver or expression node. Enter opens the selection. F2 renames a resolver and Delete asks for confirmation. Menu or Shift+F10 opens the row actions. Tab moves between controls. Left and Right change node type. Arrows select an operator. Enter in a text field saves the draft. Escape cancels. |

@@ -861,6 +861,12 @@ selector or the open tree. Exit uses normal desktop shutdown.
 
 The toolbar follows the pinned order of File, Layout, Windows and Help.
 The software desktop keeps its one-click Plugins shortcut after a divider.
+The Windows menu uses the Rust labels and groups, with Debugger Trace
+appended so a hidden trace pane can be reopened. Saved pane IDs keep
+their original order. Short windows wrap the menu into two columns when
+there is room. Keyboard navigation continues down the first column and
+then down the second. Left and Right switch toolbar menus.
+
 The Rust About panel replaces the dock area and leaves the toolbar and
 footer visible. On the software desktop it covers the entire client and
 captures input until dismissed. The dock layout and drafts stay in memory. The link and Open Website button use the same fixed URL. A failed
