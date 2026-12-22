@@ -321,6 +321,15 @@ range. Both paths leave the module size and later offsets unchanged.
 Rows sharing a locator stay read-only because a project command cannot
 distinguish those definitions.
 
+Define Field uses the pinned gap-relative offset, generated name and
+default `i32` type. The software UI accepts one type expression in place
+of the Rust type and container selectors. It uses the layout parser
+and size resolver, then displays the final module offset and field size.
+Only types with a known nonzero extent can be saved. A declaration with
+a second field name, offset, resolver or display format is rejected.
+The form checks for an occupied starting offset because the shared create
+command can replace an existing module field at the same location.
+
 The desktop Symbol Resolver Editor uses the project catalog, resolver
 JSON codec and project symbol command executors. The list follows the
 pinned Rust usage count. A field that references the same resolver for

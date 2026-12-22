@@ -678,6 +678,14 @@ field or unassigned range to see its data type, address, size and path
 in **Struct Viewer**. For children, **Address** is the hexadecimal byte
 offset in the module. A **?** in the tree means the size is unknown.
 
+To define a field, click **+** on an unassigned range or double-click
+the range. Give the field a name and enter an offset from the start of
+that range. The default is decimal. Use the base button or enter a
+prefix such as `0x10` or `0b100`. Enter a type, fixed array or saved
+layout name. For example, `u16[3]` needs six bytes. Check the module
+offset and size in the preview, then press Enter or click the check
+mark. The new field stays selected in the tree.
+
 Right-click a module or stored field to rename or delete it, or use the
 pencil and trash buttons. Removing one field keeps the module size and
 the offsets of later fields. Deleting a module also removes its fields
@@ -1014,7 +1022,7 @@ menu. Esc dismisses a menu without running its highlighted action.
 | --- | --- |
 | Windows menu | Use the arrows to choose a window, then Enter to toggle visibility. |
 | Pane title | Left and Right switch tabs. Home and End jump to the first and last visible tabs. Enter maximizes or restores. Delete hides the current tab. |
-| Symbol Tree | Up and Down select rows. Right expands a module or enters it. Left returns to the parent or collapses it. Enter toggles expansion. F2 renames a module or stored field. Delete asks for confirmation. Menu or Shift+F10 opens row actions. Escape cancels. |
+| Symbol Tree | Up and Down select rows. Right expands a module or enters it. Left returns to the parent or collapses it. Enter expands a module or defines a field in an unassigned range. Tab moves between form controls. F2 renames a module or stored field. Delete asks for confirmation. Menu or Shift+F10 opens row actions. Escape cancels. |
 | Symbol Resolver Editor | Up and Down select a resolver or expression node. Enter opens the selection. F2 renames a resolver and Delete asks for confirmation. Menu or Shift+F10 opens the row actions. Tab moves between controls. Left and Right change node type. Arrows select an operator. Enter in a text field saves the draft. Escape cancels. |
 | Symbol Layout Editor | Up and Down select a row. Enter edits the selected layout, F2 renames it and Delete asks for confirmation with Cancel selected. Tab moves between controls. Enter in a draft text field saves and Escape discards the draft. |
 | Struct Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Menu or Shift+F10 opens symbol choices or project property previews. F2 or Enter edits a writable value. Symbol Tree details are read-only. Escape cancels. Enter applies layout and expression edits to their drafts or saves project properties across the selected files. |
