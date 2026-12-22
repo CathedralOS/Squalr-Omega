@@ -760,7 +760,12 @@ Ctrl+Enter has no action while the scanner is disconnected.
 The existing constraint builder checks the draft. Plugin-specific
 validation of instruction text is still pending.
 
-The mode and format controls use segmented buttons in place of popups.
+The [mode dropdown](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/scanner/element_scanner_toolbar_view.rs)
+uses 28-pixel rows. Omega uses the same dropdown for a single format
+shared by all rows. Rust puts a format button in the value editor.
+In a narrow dock the fields wrap, followed by the settings shortcut.
+Below 224 logical pixels the value editor moves under the comparison
+and its action button. A comparison without a value skips that line.
 Pattern temporarily forces hexadecimal. The session remembers the last
 numeric format when the user leaves Pattern. The settings shortcut
 selects the existing Scan category.
@@ -768,7 +773,7 @@ The [comparison menu](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621
 groups the same 20 operators under Relative, Immediate, Delta and Binary.
 The first of five possible rows owns Add. Other rows own Remove. A
 relative operator omits the operand while retaining its draft. Numeric
-rows share the format buttons above the list. Each draft uses the engine
+rows share the format selected above the list. Each draft uses the engine
 API's 4096-byte UTF-8 limit. The editor refuses an insertion that would
 exceed it. Rust uses an unbounded string. Squalr checks nonempty values
 with the engine constraint builder when inputs change. It leaves blank
