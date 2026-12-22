@@ -76,8 +76,7 @@ and upstream.json.
   Add Struct Viewer runtime properties and scan result selection.
   Add nested variant editing, movement of explicitly positioned fields
   and Unicode type search.
-  Add nested layout expansion, standalone symbol rows and confirmed
-  gap removal to Symbol Tree.
+  Add nested layout expansion and standalone symbol rows to Symbol Tree.
   Add symbol and chain node authoring to the resolver editor and Struct Viewer.
   Complete Element Scanner type selection, value and constraint editing,
   actions and result paging. Implement the remaining panes beyond Project
