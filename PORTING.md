@@ -301,6 +301,13 @@ root names, expansion state and layout sizes. It borrows the catalog to
 build children for visible groups. Module-offset claims can supply a
 root even without a module record. That root is read-only.
 
+Absolute claims appear in a final **Absolute / Unmapped** group, sorted
+by their full saved addresses. Equal addresses retain catalog order.
+There are no gap rows between standalone symbols. The group uses an
+empty internal key, distinct from a real module with the same caption.
+Its row shows a symbol count. The children use their original locator
+keys for rename and delete, and Struct Viewer leaves their module empty.
+
 The tree matches a layout field to a stored entry by offset first,
 then by name. It derives unassigned ranges from the combined fields.
 This differs from the pinned Rust layout path, which can display an
