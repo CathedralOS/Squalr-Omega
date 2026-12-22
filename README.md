@@ -752,6 +752,8 @@ In a layout draft, use **Actions**, right-click a row or press Shift+F10.
 and **Merge with Below** join adjacent unassigned rows. Double-click an
 unassigned row or choose **Define Field** to name a field, set its byte
 offset within the range and search built-in types and project layouts.
+Type searches ignore case in Unicode names. For example, searching
+for `été` finds a project layout named `Été`.
 Click **Value** to cycle through pointer widths and byte orders, or
 focus the control and use Left and Right. **Create** updates the draft.
 For example, placing a `u32` at offset 2 in `unassigned[10]` leaves
