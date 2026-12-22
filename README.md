@@ -741,6 +741,12 @@ variants share the same storage. Sizes accept decimal, `0x` hex and
 bytes of an otherwise empty struct unassigned. The editor reports
 invalid declarations and sizes before saving.
 
+Each field row shows its name, type and hexadecimal byte offset.
+For example, the second row in `Point` shows `y`, `f32` and `0x4`.
+A question mark means the editor cannot determine the position yet.
+Select a field to edit its full declaration. When space is limited,
+the editor keeps the name visible first.
+
 In a layout draft, use **Actions**, right-click a row or press Shift+F10.
 **Split Range** divides an unassigned row in half. **Merge with Above**
 and **Merge with Below** join adjacent unassigned rows. Double-click an
