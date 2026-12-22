@@ -1058,10 +1058,10 @@ Down history and never runs a command.
 Select **Plugins** in the toolbar or its tab in the lower group. Scroll
 with the mouse wheel, drag the scrollbar or click its track. Click a row
 to inspect the plugin and its checkbox to toggle enablement. Use the
-priority buttons or right-click a row to move it one position.
-**Refresh** reads the list from the engine. When a project is open,
-changing enablement or priority in this pane saves the project.
-Without an open project the changes last for the session.
+up and down arrows or right-click a row to move it one position.
+The refresh icon reads the list from the engine. Without an open project
+the toolbar warns that changes last only for the session. Open a project
+to save changes to plugin enablement and priority automatically.
 
 Select **Settings** in the upper middle group. **Memory** opens first.
 Click rows to toggle protection and memory type filters or choose between

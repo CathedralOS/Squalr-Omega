@@ -683,10 +683,14 @@ the desktop saves the open project only after an enablement or priority
 request reports a change. The message loop finishes the save before
 processing the next input. Opening a project refreshes the visible list.
 
-The Windows software renderer uses the pinned 28-pixel toolbar, 88-pixel
+On Windows and Linux, Plugins uses the pinned 28-pixel toolbar, 88-pixel
 rows and 132-pixel details area. When the pane is short, the list gets
-the first row of space and the details are clipped to the remaining area.
-The priority controls use text in place of the Rust icon assets.
+the first row of space. The description takes one or two lines according
+to the font and available space. Only complete detail rows are drawn.
+The 36-pixel refresh button and the priority controls use the pinned
+navigation icons. The context menu and rows dim unavailable directions.
+The toolbar uses the desktop's open-project state to show the warning
+about unsaved changes. The synchronous refresh has no loading spinner.
 
 The Windows and Linux desktops save dock layouts beside the
 executable using the same JSON reader and writer. Settings storage on each
