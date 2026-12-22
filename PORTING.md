@@ -384,11 +384,25 @@ The icon converter uses the pinned data type images and the existing
 software painter. As in Rust, project layout IDs take precedence over
 built-in type names. Omega shows a hexadecimal offset on named fields
 as well as unassigned rows. The declaration editor opens in place.
-Nested variant editing is still pending.
+
 The existing command limits apply, including 64 entries per layout
 and 280 bytes per declaration. The descriptor builder materializes
 gaps and trailing padding as unassigned bytes for structs. Union
 variants start at zero and share the declared extent.
+
+The GUI follows the pinned `symbol_layout_variant_session.rs` lifecycle.
+It uses a separate editor for a variant's fields in place of inline
+expansion. The union supplies the child size and the editor locks the
+backing layout ID. A scalar variant gets a new struct with a unique
+`.variant_N` suffix. The 32-byte nested type ID limit applies. A variant
+whose type is itself a union must be edited in its own layout.
+
+Each union draft keeps up to 64 validated child requests keyed by ID.
+Reopening one uses its normalized declarations, including padding.
+Validation checks the size and catalog capacity for referenced variants.
+Saving writes each referenced child once through the regular layout
+executor before writing the union. As in Rust, these are separate writes.
+If a later write fails, earlier saves may already be on disk.
 
 The layout editor stores the pinned split boundaries as adjacent
 `unassigned[n]` declarations. Splitting gives the first row half the
