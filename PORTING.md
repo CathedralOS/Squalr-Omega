@@ -791,7 +791,7 @@ The Windows renderer converts counted UTF-8 labels to UTF-16 for both
 measurement and drawing. Supplementary characters use surrogate pairs.
 Each malformed sequence consumes its longest valid prefix, or one byte
 for an invalid lead, and emits U+FFFD. Labels up to 256 bytes use a local
-buffer. Longer labels use a temporary page-backed run with space for
+buffer. Longer labels use a temporary `PageBuffer` with space for
 one UTF-16 unit per input byte. The renderer releases the pages after the
 synchronous call. The GDI wrapper keeps the entire slice borrowed while
 passing its address and exact unit count to `DrawTextW`. It rejects
@@ -986,8 +986,9 @@ that snapshot. The closed case has neither. Failed allocation has its
 own diagnostic. A native Linux x86-64 measurement put the inline size of
 `ProjectSymbolsListResponse` at 32 bytes, down from 29,989,000.
 
-Process icon responses reserve an Omega vector in owned pages for the
-requested IDs. Each distinct ID gets an entry, even when the provider
+Process icon responses reserve a typed page buffer for the requested
+IDs and expose only its populated prefix. Each distinct ID gets an
+entry, even when the provider
 finds no process. Rust collects IDs in a hash set. Omega keeps the first
 occurrence of each ID in request order. An empty request needs no pages.
 An invalid count or allocation failure has a distinct result. The request
@@ -1451,17 +1452,17 @@ limit. It unlinks descendant symlinks and refuses a symlink as the root
 of the walk. Rust can remove a root symlink without descending into it.
 
 The `project-items list` response owns a snapshot of the project info,
-an optional copy of the original root and a page-backed run of loaded rows.
-The CLI and Windows Output print the initialized row count and release
+an optional copy of the original root and a typed page buffer of loaded rows.
+The CLI and Windows Output print the populated row count and release
 both allocations after display. Output uses the loaded order, including
 the root, and shows each item's name, type and stored path. It leaves
 Project Explorer's selection and visible rows alone. As with symbol
 listings, the desktop text is specific to the port.
 A closed project and an open project with no rows remain
 distinct. An invalid source count or failed allocation reports a failed
-list. On Linux x86-64 the inline response occupies 72 bytes, down from
-48,466,688. The run holds one row per source item, up to the project's
-current 256 slots. Refreshing display values for requested preview paths
+list. The buffer holds one row per source item, up to the project's
+current 256 slots. An empty list owns one slot and exposes a zero-length
+slice. Refreshing display values for requested preview paths
 remains unported.
 
 The project manifest can store one relative path for each of the 256
