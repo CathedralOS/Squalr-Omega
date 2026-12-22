@@ -770,6 +770,19 @@ allows sequential fields to shift. Union entries can be removed as
 variants. Escape dismisses a menu or cancels the current form. Save the
 layout to write the changes to the project.
 
+To edit the fields of a union variant, double-click its row or select
+it and choose **Edit fields**. Enter on the row also works. A variant
+that uses a struct opens that struct. A scalar variant starts with an
+unassigned range the size of the union. For example, the first variant
+of `Report` gets the layout ID `Report.variant_1` if that ID is free.
+
+Use the check mark to apply the fields to the union draft. Escape
+returns to the union without applying the current edit. You can reopen
+a variant to continue editing. Saving the union writes the variant
+layouts it still references. If several variants use the same struct,
+editing it changes all uses. Cancelling the union discards pending
+variant edits.
+
 Select a layout to see its name, kind and size in **Struct Viewer**.
 While editing, select a field to inspect its type, container, offset
 and size. For example, the second field of `Point` above starts at byte
