@@ -76,8 +76,7 @@ and upstream.json.
   Add Struct Viewer runtime properties and scan result selection.
   Add nested variant editing, movement of explicitly positioned fields
   and Unicode type search.
-  Add resolver node selection in Struct Viewer and support authoring
-  the remaining symbol and chain node kinds.
+  Add symbol and chain node authoring to the resolver editor and Struct Viewer.
   Complete Element Scanner type selection, value and constraint editing,
   actions and result paging. Implement the remaining panes beyond Project
   Explorer, Struct Viewer, Symbol Layout Editor, Symbol Resolver Editor,
