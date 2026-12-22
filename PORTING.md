@@ -53,6 +53,13 @@ The selector draws rows starting at the top of the viewport. It keeps
 the selected file path separately so a refresh can find it at a new
 position or clear the selection if the file disappeared.
 
+Desktop project rows resolve layout names before primitive type names
+and use the element icon for an array. They read `evaluated_pointer_path`
+and `freeze_data_value_interpreter` from the item's saved properties.
+Live refresh and editing through the value cell remain open. Item rows
+match the pinned view's 28-pixel height. The saved project list keeps
+its 32-pixel rows and separate edit buttons.
+
 The desktop Struct Viewer borrows the first selected project
 item's fields. It checks the slot against the stored path and uses the
 intersection of field names for multiple selected rows in tree order.
