@@ -498,8 +498,8 @@ build/desktop/omega-program
 ```
 
 The `desktop_clipboard` profile replaces the current text selection.
-Run it only on an isolated display. It checks Unicode, newline handling
-and text larger than two memory pages.
+Run it only on an isolated display. It checks Unicode, line endings
+in both single-line and multiline fields, and text larger than two memory pages.
 
 ```sh
 omega build --target linux_x86_64 --profile desktop_clipboard --build-dir build/clipboard squalr/build.omg
@@ -1302,6 +1302,14 @@ checked entries to switch to a different set, such as **String (UTF-8)**.
 Choose a mode and value format. Pattern uses hexadecimal and accepts
 wildcards such as `DE AD xx EF`. Returning to Element or Array restores
 your previous format. **Scan settings** opens the Scan tab in Settings.
+
+Instruction types use **Sequence** mode. Press Enter or Shift+Enter to
+start a line. Each field shows three lines and scrolls with the caret.
+Use Up and Down to move by a displayed line, Home and End for its edges,
+and Ctrl+Home or Ctrl+End for the whole draft. Hold Shift to select across
+lines. Pasting preserves line breaks. Long lines wrap to the field width
+without changing the text you copy.
+The desktop still lacks plugin-specific validation for instruction text.
 
 Use **+** to add a row and **−** to remove one. The second row defaults
 to **Less than or equal to**. Relative comparisons such as **Changed**

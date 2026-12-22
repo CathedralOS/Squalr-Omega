@@ -661,7 +661,9 @@ Paste consumes one selection into a growing edit buffer so a larger paste
 never requests the selection twice. The helper owns the selection after a
 successful copy. Missing helpers and invalid UTF-8 fail the operation.
 
-On both systems, CRLF becomes one space, as does each remaining CR or LF.
+On both systems, the editor treats CRLF as one line break and accepts
+lone CR and LF. Multiline fields keep one LF per break. Single-line
+fields use one space per break.
 Empty input and read failures preserve the selection. The fixed-size
 editors still enforce their own insertion limits.
 
@@ -728,11 +730,21 @@ the first cell's new checked state to compatible entries. The visible
 type determines byte width, validation, modes and formats. Removing
 it reveals the earliest remaining selection. The picker shows an empty
 selection as **Select types** and retains the last type for editing.
-Instruction types show Sequence mode with the existing single-line input.
-The mode and format controls use
-segmented buttons in place of popups. Pattern temporarily forces
-hexadecimal. The session remembers the last numeric format when the user
-leaves Pattern. The settings shortcut selects the existing Scan category.
+
+Instruction types use the pinned [74-pixel row](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/scanner/element_scanner_toolbar_view.rs)
+and [three-line text editor](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/data_value_box/data_value_box_view.rs).
+Wrapping uses the host font and prefers spaces and tabs, then UTF-8 scalar
+boundaries. Exact breaks can differ from egui. Mouse selection, keyboard
+movement and drawing use the same measured rows. The editor scrolls to
+keep the caret in view. Enter and Shift+Enter insert a line break.
+Ctrl+Enter has no action while the scanner is disconnected.
+The existing constraint builder checks the draft. Plugin-specific
+validation of instruction text is still pending.
+
+The mode and format controls use segmented buttons in place of popups.
+Pattern temporarily forces hexadecimal. The session remembers the last
+numeric format when the user leaves Pattern. The settings shortcut
+selects the existing Scan category.
 The [comparison menu](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/scan_constraint_selector/scan_compare_type_selector_view.rs)
 groups the same 20 operators under Relative, Immediate, Delta and Binary.
 The first of five possible rows owns Add. Other rows own Remove. A
