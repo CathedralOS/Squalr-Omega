@@ -1093,7 +1093,18 @@ only to its active view. The tab strip, Settings categories and plugin
 list each use a single stop with arrow navigation. This differs from
 egui's spatial focus search. The shortcut table in README.md documents
 the desktop-specific keys for hiding, maximizing, reordering and editing.
-Divider drags and moving a tab between groups still require the pointer.
+
+The software desktop adds keyboard equivalents for the pinned
+`docked_window_view.rs` divider drags and `dock_root_view.rs` drops.
+With a pane title focused, Shift and an arrow move the right or bottom
+divider by about 16 logical pixels. At the outside edge the opposite
+divider moves. Both directions use the same divider and the pointer
+path's weight limits. Ctrl and an arrow move the tab across the midpoint
+of the shared edge. Holding Shift as well splits the tab from its group.
+Moving and splitting ignore key repeats. The same drop operations
+preserve the selected tab and refresh newly exposed Settings and Plugins.
+The blue footer shows a shortcut hint during keyboard title navigation.
+macOS uses Command for these operations.
 
 The Windows message loop reads Shift with `GetKeyState` for the queued
 Tab event. Navigation repeats while a key is down. Outside text entry,
