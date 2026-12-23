@@ -66,8 +66,8 @@ and upstream.json.
 - **GUI.** Finish Output dispatch for the remaining command groups.
   Run the full desktop on native macOS. Verify project opening, item edits,
   settings and layout persistence, rendering and Unicode text measurement.
-  Read XSettings and RandR monitor scales on X11 and update the scale
-  when the window moves between monitors. Support scaling on macOS,
+  Read RandR monitor scales on X11 and handle changes to XSettings
+  and moves between monitors. Support scaling on macOS,
   fractional scaling on Wayland and moving between outputs on older
   Wayland compositors.
   Request the minimum client size on macOS.

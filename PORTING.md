@@ -830,12 +830,17 @@ the window. It keeps the scale on resize and converts input back to the
 logical cell that painted each pixel. At 144 DPI, pixel 626 starts cell 417.
 
 The pinned winit 0.30.13 checks `WINIT_X11_SCALE_FACTOR`, XSettings
-`Xft/DPI`, the `Xft.dpi` resource and RandR monitor dimensions. This port
-supports a decimal override and the resource at startup. It rounds to
-whole DPI and falls back to 96 DPI without a usable setting. It skips
-malformed overrides instead of panicking. Values with more than six
-fractional digits or an initial client wider than 8192 pixels are ignored.
-XSettings, the `randr` override and per-monitor scale changes remain open.
+`Xft/DPI`, the `Xft.dpi` resource and RandR monitor dimensions. Squalr
+checks the first three in order when the hidden window opens. It asks
+[Omega's X11 backend](https://github.com/CathedralOS/Omega/pull/26528)
+for the settings on that screen. The integer uses 1/1024 DPI units.
+Squalr rounds to whole DPI and falls back to the resource when a setting
+is invalid, the snapshot exceeds 64 KiB or the Xlib/XCB bridge is missing.
+
+Without a usable value, Squalr defaults to 96 DPI. It skips malformed
+overrides instead of panicking. Values with more than six fractional
+digits or an initial client wider than 8192 pixels are ignored. RandR,
+the `randr` override and changes of scale after opening remain open.
 
 On Wayland the viewport stores the physical buffer size. A scale change
 remeasures text and redraws the desktop, even if the surface size is
