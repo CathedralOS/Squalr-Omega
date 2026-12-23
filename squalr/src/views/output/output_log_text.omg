@@ -8,6 +8,97 @@ use {system}/virtual_memory/pages.omg;
 use {system}/virtual_memory/virtual_memory.omg as vm;
 use {squalr_engine_api}/src/utils/edit_buffer.omg;
 use {system}/window/desktop.omg as system_desktop;
+use src/views/output/output_log_selection.omg as selection;
+
+// The first and last physical records can be partially selected.
+data Span [copy] {
+    first: u64;
+    limit: u64;
+    skip: u64;
+    end: u64;
+}
+
+machine all(
+    first: u64,
+    limit: u64
+) -> Span {
+    Span { first: first, limit: limit, end: 512, .. }
+}
+
+machine portion<'a>(
+    bytes: @'a [u8],
+    span: Span,
+    position: u64
+) -> @'a [u8] {
+    let start: u64 = match position == span.first {
+        true -> span.skip,
+        false -> 0
+    };
+    let end: u64 = match position +| 1 == span.limit && span.end < bytes.length {
+        true -> span.end,
+        false -> bytes.length
+    };
+    transition start <= end && end <= bytes.length {
+        true -> (@bytes[start..end]),
+        false -> (@bytes[0..0])
+    }
+}
+
+// Convert offsets in a joined message back into the retained records
+// only when copying. A soft wrap or a continuation adds no separator.
+data Chunk [copy] {
+    position: u64;
+    byte: u64;
+}
+
+machine locate(
+    entries: @[|record|::LogRecordedEvent],
+    written: u64,
+    index: u64,
+    offset: u64
+) -> Chunk
+    requires index <= 4096
+    terminates by 4096u64 - index {
+    let slot: u64 = |history|::slot(written, index);
+    let next: u64 = |history|::slot(written, index + 1);
+    transition index < 4096 && slot < entries.length && slot < 4096 {
+        true -> {
+            let bytes: @[u8] = |record|::log_recorded_event_get_message(@entries[slot]);
+            transition {
+                offset <= bytes.length -> Chunk { position: index, byte: offset },
+                next < 4096 && next < entries.length && entries[next].continues_previous -> locate(entries, written, index + 1, offset - bytes.length),
+                _ -> Chunk { position: 4096, .. }
+            }
+        },
+        false -> Chunk { position: 4096, .. }
+    }
+}
+
+machine selected_span(
+    entries: @[|record|::LogRecordedEvent],
+    written: u64,
+    selected: |selection|::Selection
+) -> Span {
+    let range: |selection|::Range = |selection|::ordered(selected);
+    let first: u64 = range.start.message -| |selection|::oldest(written);
+    let last: u64 = range.end.message -| |selection|::oldest(written);
+    transition |selection|::selected(selected) && |selection|::retained(selected, written) && first < 4096 && last < 4096 {
+        true -> {
+            let head: Chunk = locate(entries, written, first, range.start.byte);
+            let tail: Chunk = locate(entries, written, last, range.end.byte);
+            transition head.position <= tail.position && tail.position < 4096 {
+                true -> Span {
+                        first: head.position,
+                        limit: tail.position + 1,
+                        skip: head.byte,
+                        end: tail.byte
+                    },
+                false -> Span { .. }
+            }
+        },
+        false -> Span { .. }
+    }
+}
 
 // Join original messages in chronological order. A line feed separates
 // distinct messages, including empty ones. The first pass counts bytes.
@@ -17,7 +108,7 @@ public machine write(
     buffer: @mutable [u8],
     measure: bool8
 ) -> u64 {
-    write_range(entries, written, buffer, measure, 0, |history|::retained(written))
+    write_range(entries, written, buffer, measure, all(0, |history|::retained(written)))
 }
 
 // The display borrows one logical message at a time. Both consumers
@@ -27,11 +118,10 @@ machine write_range(
     written: u64,
     buffer: @mutable [u8],
     measure: bool8,
-    first: u64,
-    limit: u64
+    span: Span
 ) -> u64 {
-    transition first < limit && first < 4096 && limit <= |history|::retained(written) {
-        true -> append(entries, written, buffer, measure, first, limit, first, 0),
+    transition span.first < span.limit && span.first < 4096 && span.limit <= |history|::retained(written) {
+        true -> append(entries, written, buffer, measure, span, span.first, 0),
         false -> 0
     }
 
@@ -40,8 +130,7 @@ machine write_range(
         written: u64,
         buffer: @mutable [u8],
         measure: bool8,
-        first: u64,
-        limit: u64,
+        span: Span,
         position: u64,
         used: u64
     ) -> u64
@@ -49,18 +138,18 @@ machine write_range(
         terminates by 4096u64 - position {
         let slot: u64 = |history|::slot(written, position);
         transition {
-            position == limit -> used,
+            position == span.limit -> used,
             position >= 4096 || slot >= entries.length || used >= 2147483647 -> 0,
             _ -> {
-                let text: @[u8] = |record|::log_recorded_event_get_message(@entries[slot]);
-                let separate: bool8 = position > first && !entries[slot].continues_previous;
+                let text: @[u8] = portion(|record|::log_recorded_event_get_message(@entries[slot]), span, position);
+                let separate: bool8 = position > span.first && !entries[slot].continues_previous;
                 let start: u64 = match !separate {
                     true -> used,
                     false -> used + 1
                 };
                 transition {
                     text.length > 512 -> 0,
-                    measure -> append(entries, written, buffer, measure, first, limit, position + 1, start + text.length),
+                    measure -> append(entries, written, buffer, measure, span, position + 1, start + text.length),
                     start > buffer.length || text.length > buffer.length - start -> 0,
                     _ -> {
                         match separate && used < buffer.length {
@@ -70,7 +159,7 @@ machine write_range(
                             false -> {}
                         };
                         copy(text, @mutable buffer[start..buffer.length], 0);
-                        append(entries, written, buffer, measure, first, limit, position + 1, start + text.length)
+                        append(entries, written, buffer, measure, span, position + 1, start + text.length)
                     }
                 }
             }
@@ -117,12 +206,32 @@ public machine prepare_range(
 ) -> LogText
     crashes? Abort
     crashes? Trap {
+    prepare_span(entries, written, all(first, limit))
+}
+
+public machine prepare_selected(
+    entries: @[|record|::LogRecordedEvent],
+    written: u64,
+    selected: |selection|::Selection
+) -> LogText
+    crashes? Abort
+    crashes? Trap {
+    prepare_span(entries, written, selected_span(entries, written, selected))
+}
+
+machine prepare_span(
+    entries: @[|record|::LogRecordedEvent],
+    written: u64,
+    span: Span
+) -> LogText
+    crashes? Abort
+    crashes? Trap {
     mutable empty: [u8; 1];
-    let length: u64 = write_range(entries, written, @mutable empty[..], true, first, limit);
+    let length: u64 = write_range(entries, written, @mutable empty[..], true, span);
     transition length > 0 && length <= 2147483647 {
         true -> {
             transition |pages|::allocate_bytes(|vm|::page_round_up_4k(length)) {
-                |pages|::ZeroedAllocation::<u8>::Ready { storage as allocated_pages } -> allocated(entries, written, first, limit, length, move allocated_pages),
+                |pages|::ZeroedAllocation::<u8>::Ready { storage as allocated_pages } -> allocated(entries, written, span, length, move allocated_pages),
                 |pages|::ZeroedAllocation::<u8>::Failed -> LogText::Failed
             }
         },
@@ -132,15 +241,14 @@ public machine prepare_range(
     machine allocated(
         entries: @[|record|::LogRecordedEvent],
         written: u64,
-        first: u64,
-        limit: u64,
+        span: Span,
         length: u64,
         memory: |pages|::PageBuffer<u8>
     ) -> LogText
         crashes? Abort
         crashes? Trap {
         mutable buffer: |edit_buffer|::EditBuffer = |edit_buffer|::open(move memory);
-        let copied: u64 = write_range(entries, written, |pages|::as_mut_slice(@mutable buffer.bytes), false, first, limit);
+        let copied: u64 = write_range(entries, written, |pages|::as_mut_slice(@mutable buffer.bytes), false, span);
         transition copied == length {
             true -> LogText::Ready { buffer: move buffer, length: length },
             false -> {

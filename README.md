@@ -1128,10 +1128,16 @@ At startup the desktop and TUI show **Squalr started**, the CPU's
 vector width and instruction set, and a random message. These entries
 stay in the log when you switch panes or refresh the view.
 Long commands and help text can use several records. Output joins those
-pieces and wraps the message to fit the pane. Copy preserves the original
-line breaks. The pane follows new messages while you are at the bottom.
+pieces and wraps the message to fit the pane.
+The pane follows new messages while you are at the bottom.
 Scroll up with the wheel or drag the scrollbar to read older messages.
 Press End with the log focused to follow new arrivals again.
+
+Drag across the log to select text, double-click a word or Shift-click
+to extend a selection. Hold the pointer above or below the log while dragging
+to scroll through longer messages. Press **Ctrl+C** (**Command+C** on macOS) to copy
+just the selection. Copy preserves original line breaks and skips wraps
+introduced by the pane. You can resize the pane without losing your selection.
 Right-click in the log and select **Copy** to copy all retained messages,
 including those outside the visible area. With the log focused, you can
 also press the Menu key and Enter. Copy is disabled when the text is empty.
@@ -1353,7 +1359,7 @@ Press Enter to restore a maximized pane before rearranging it.
 | Details Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Shift+Left and Shift+Right resize columns. Shift+Home restores automatic widths. Menu or Shift+F10 opens choices or previews. Enter on a project Data Type opens the picker. F2 edits the full value. Symbol Tree details are read-only. Escape cancels. Enter applies layout and expression edits to their drafts or saves project properties across the selected files. |
 | Project Explorer | Up and Down select a project. Home and End jump to either end. Page Up and Page Down move by a pane. F5 refreshes the list. Enter opens the selection. F2 starts a rename, Enter saves and Escape cancels. In the tree, Shift+Tab moves focus to Close. |
 | Element Scanner | Tab and Shift+Tab move between controls. Enter or Down opens the type, mode, format or comparison menu. Use the arrows to move, Enter or Space to select, and Escape to close. Left and Right also change a closed mode or format field. Ctrl+A, Ctrl+X, Ctrl+C and Ctrl+V work in value fields. |
-| Output log | Up and Down scroll by a line. Page Up and Page Down scroll by a pane. Home and End go to the oldest and newest messages. |
+| Output log | Up and Down scroll by a line. Page Up and Page Down scroll by a pane. Home and End go to the oldest and newest messages. Ctrl+C copies selected text. Menu then Enter copies all retained messages. |
 | Output command line | Enter submits. Up and Down recall up to 128 commands. Left, Right, Home and End move the caret. Hold Shift to select or use Ctrl+A to select all. Backspace and Delete remove text. Ctrl+X, Ctrl+C and Ctrl+V cut, copy and paste. Menu or Shift+F10 opens the input menu. |
 | Settings | Left and Right switch categories or adjust a control. Tab skips headings and disabled options. F5 reloads values. |
 | Slider | Left and Right change by one. Page Up and Page Down change by ten. Home and End go to the limits. |
