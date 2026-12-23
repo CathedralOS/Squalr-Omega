@@ -768,8 +768,9 @@ Use the arrow keys and Enter to choose a menu item or Escape to cancel.
 Right-click a row or press **Shift+F10** on the focused row to open its
 menu. **Cut**, **Copy**, and **Delete** use the whole selection if you
 right-click a selected row. Otherwise they apply only to the clicked
-item. Delete opens a list of the items to remove. Hover a name to see
-its project-relative path, especially when two folders contain files
+item. Delete shows the selected names and count. If the selection
+includes a folder, the prompt warns that its contents go too. Hover
+a name to see its project-relative path, especially when two folders contain files
 with the same name. Use the wheel, scrollbar, Up and Down, Page Up and
 Page Down, or Home and End to review the list without moving the tree.
 **Delete** starts focused for items. Enter confirms immediately, including
@@ -879,7 +880,7 @@ To shrink the stored module, right-click an unassigned range and choose
 offset and byte count. Later stored fields shift left by that amount.
 The **Size** column includes any larger layout or field extent. When
 that differs from the stored module size, the toolbar shows the stored
-size. All deletion prompts start on **Cancel**.
+size. Symbol Tree focuses **Cancel** first. **Delete** is on the left.
 
 The **Symbol Resolvers** pane lists the open project's resolvers. **Uses**
 counts references in layout field counts and offsets. Double-click a
