@@ -1221,6 +1221,18 @@ menu. With a menu open, move the pointer across the toolbar or press
 Left and Right to switch menus. Moving over a row leaves the keyboard
 choice unchanged. Esc dismisses the menu without running an action.
 
+To rearrange the workspace, Tab to a pane title. The blue footer shows
+the shortcuts. Use Command in place of Ctrl on macOS.
+
+- **Ctrl+arrow** moves the active tab into the pane across that edge.
+- **Ctrl+Shift+arrow** splits the active tab into a new pane on that side.
+  At least one visible tab must stay in the original pane.
+- **Shift+arrow** moves a divider in the direction of the arrow. Left and
+  Right move the right divider, or the left divider at the window edge.
+  Up and Down do the same for the bottom or top divider.
+
+Press Enter to restore a maximized pane before rearranging it.
+
 | Focus | Keyboard controls |
 | --- | --- |
 | Windows menu | Up and Down move through the panes in menu order. Home and End jump to the first and last panes. Enter toggles visibility. |
