@@ -938,6 +938,15 @@ panes and dividers have no hit areas until the user restores the layout.
 The maximized window follows tab selection and stays out of the settings
 file. Closing the maximized tab also restores the layout.
 
+The desktop requests the pinned [divider cursors](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/docking/docked_window_view.rs#L106-L148)
+and [drop feedback](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/docking/dock_root_view.rs#L150-L152)
+through Omega's window package. The split keeps its resize axis during
+capture. The tab drag uses the same target as the painted preview.
+Squalr chooses the shape after input dispatch, even on motion that
+does not redraw the surface. The available system shapes vary by host.
+For example, Windows uses the same hand for links and draggable titles.
+Wayland compositors without cursor shape support keep their existing cursor.
+
 After a 24-pixel drag the desktop paints the pinned
 [drop previews and buttons](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/docking/dock_root_view.rs#L159-L235)
 over the visible panes. GDI stretches one solid pixel per color with
