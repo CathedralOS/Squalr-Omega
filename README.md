@@ -489,10 +489,13 @@ The desktop can override the minimum. Linux and macOS follow the reported
 client size. Windows uses its native DPI handling, message supplements and
 Shell folder dialog.
 
-X11 reads `Xft.dpi` when the window opens. At 144 DPI the client starts
-at 1920 × 1260 pixels and requests a 768 × 384 minimum. To override the
-scale for a single launch, use `WINIT_X11_SCALE_FACTOR=1.25` for 125%.
-The desktop defaults to 96 DPI if neither setting supplies a usable value.
+On X11, use `WINIT_X11_SCALE_FACTOR=1.25` to request 125% for a single
+launch. Otherwise Squalr reads the screen's `Xft/DPI` setting at startup,
+then falls back to the `Xft.dpi` resource and finally to 96 DPI.
+At 144 DPI the client starts at 1920 × 1260 pixels and requests a
+768 × 384 minimum. The [Omega window package](https://github.com/CathedralOS/Omega/pull/26528)
+uses `libX11-xcb.so.1` when available to read XSettings. Without that
+library, the override and resource still work.
 
 Wayland uses the display's integer scale when drawing. At 2×, the initial
 1280 × 840 layout uses a 2560 × 1680 pixel buffer. Text stays sharp and
