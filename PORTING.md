@@ -81,7 +81,7 @@ borrows the current project entry during painting and stores no path
 in the hover state. The project item menu keeps distinct Cut, Copy
 and Paste symbols where the pinned menu uses the same unknown-type icon.
 
-The desktop Struct Viewer borrows the first selected project
+The desktop Details Viewer borrows the first selected project
 item's fields. It checks the slot against the stored path and uses the
 intersection of field names for multiple selected rows in tree order.
 It omits hidden target and address bookkeeping fields according to
@@ -338,7 +338,7 @@ by their full saved addresses. Equal addresses retain catalog order.
 There are no gap rows between standalone symbols. The group uses an
 empty internal key, distinct from a real module with the same caption.
 Its row shows a symbol count. The children use their original locator
-keys for rename and delete, and Struct Viewer leaves their module empty.
+keys for rename and delete, and Details Viewer leaves their module empty.
 
 The tree matches a layout field to a stored entry by offset first,
 then by name. It derives unassigned ranges from the combined fields.
@@ -358,11 +358,11 @@ counts are pending. Nested rows are read-only.
 Only expanded paths need storage. The tree derives an array index and
 its byte offset directly from the visible row. It caches up to 1,024
 branches and reclaims collapsed paths first. The existing scrollbar
-uses signed 32-bit pixel positions. Struct Viewer builds paths such as
+uses signed 32-bit pixel positions. Details Viewer builds paths such as
 `Points[1].y` from the selected row and its ancestors. If a path exceeds
 284 bytes, the viewer shows an ellipsis and the last member or index.
 
-Struct Viewer projects the selected row's catalog metadata. A child
+Details Viewer projects the selected row's catalog metadata. A child
 selection follows the parent name, entry kind and offset when earlier
 rows change. If the field disappears, selection returns to the module.
 Type and location rows are read-only. Rename a stored field in Symbol
@@ -397,7 +397,7 @@ a second field name, offset, resolver or display format is rejected.
 The form checks for an occupied starting offset because the shared create
 command can replace an existing module field at the same location.
 
-The desktop Symbol Resolver Editor uses the project catalog, resolver
+The desktop Symbol Resolvers pane uses the project catalog, resolver
 JSON codec and project symbol command executors. The list follows the
 pinned Rust usage count. A field that references the same resolver for
 both count and offset contributes two uses. The project limits of 64
@@ -408,7 +408,7 @@ all 18 binary operators and conditionals. Existing symbol and chain
 nodes retain their stored data until explicitly replaced.
 
 The resolver list and expression tree share their selections with
-Struct Viewer. List name changes go through the project upsert
+Details Viewer. List name changes go through the project upsert
 command immediately. The node editor applies changes to the same
 draft as the inline inspector. The picker uses stable kind and
 operator keys and displays their labels. A project switch or external
@@ -416,7 +416,7 @@ catalog mutation discards the draft. Omega preserves the signed
 128-bit range in both editors. Rust clamps the projected literal to
 64 bits. The Omega pane also provides a trash button alongside the
 rename and delete menu. After saving a draft the selected resolver's
-name stays visible in Struct Viewer. Rust clears the viewer on save.
+name stays visible in Details Viewer. Rust clears the viewer on save.
 
 The desktop Symbol Layout Editor uses the project catalog and the
 same upsert and delete executors as Output. The list caches IDs and
@@ -471,17 +471,17 @@ expansion and contextual Greek sigma. For example, `ΟΣ` matches `ος`
 and `Straße` does not match `STRASSE`. The main layout list still
 uses the pinned ASCII search.
 
-Struct Viewer switches between project properties, layout fields and
+Details Viewer switches between project properties, layout fields and
 resolver metadata. It owns the displayed text so catalog replacement
 cannot leave a borrowed row behind. The layout field view follows the
 draft and includes resolved byte offsets and sizes. It shows the
-resolver ID for a computed offset. Struct Viewer
+resolver ID for a computed offset. Details Viewer
 applies edits by field ID. Each field edit changes a copy of the parsed
 declaration and checks that it can be written and parsed again without
 losing names, types, containers or resolver IDs. The layout editor
 validates the revised draft before enabling Save.
 
-Struct Viewer uses the same type search as Define Field. Count,
+Details Viewer uses the same type search as Define Field. Count,
 display count, activation and offset selectors search the project's
 saved resolver IDs. The picker retains indices into the active list
 and closes when the projection changes. Resolver searches ignore
@@ -531,7 +531,7 @@ unprivileged dispatcher still links POSIX filesystem operations. The
 desktop logs command results, including one name per listed project.
 Creating a project from Output skips the selector's inline rename.
 Opening, closing or renaming the active project updates the tree and
-Struct Viewer while focus stays in Output. Session listeners display
+Details Viewer while focus stays in Output. Session listeners display
 results for privileged commands.
 
 Output also queues the parsed `ProjectSymbolsCommand` for the message loop.
@@ -597,7 +597,7 @@ Reordering ignores the hidden root, duplicate paths and missing items.
 The parser checks the 512-byte path limit before copying inline options
 and accepts the full 64-source request capacity. Overflow rejects the
 command before execution. A partial move or deletion refreshes Explorer
-and the Struct Viewer even if persisting the final order failed.
+and the Details Viewer even if persisting the final order failed.
 
 The privileged session and the local cache both register plugin data
 types at startup. Each `registry get-metadata` response filters the sorted
@@ -881,22 +881,25 @@ close icons. As in Rust, a maximized pane keeps the same icon and adds
 the Fullscreen label. The blue main footer has no fixed status text.
 
 A pane with multiple visible tabs reserves 24 pixels per footer row with two pixels
-between rows. The software renderer measures the 14 fixed titles in
-the selected font at startup and on DPI changes. It measures the whole
-label at the physical font size before converting the width to logical
-pixels. Each tab gets 20 pixels of padding and a natural width between
+between rows. The [pane titles](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/main_window/main_window_view.rs#L99-L127)
+and tab labels share the same names. Saved layouts still use stable
+window IDs. The software renderer measures all 14 labels in the heading
+font at startup and on DPI changes. It measures labels and toolbar
+items under the same transform used to draw them. GDI can round glyph
+advances differently on a scaled device and a larger unscaled font.
+Each tab gets 20 pixels of padding and a natural width between
 96 and 160 pixels. As in the Rust footer, a greedy pass counts the rows.
 The second pass balances the tab count and stretches all rows before
 the last to fill the pane.
 
 The footer uses the pinned theme's 2.6-second pulse for tabs that need
 attention. Project Explorer keeps the warning tint until a project opens.
-Struct Viewer tracks new details by revision, including selections with
+Details Viewer tracks new details by revision, including selections with
 the same number of fields. Output looks at new log records and gives
 errors priority over warnings. It follows the write counter because
 the history length stays at 4,096 after the first eviction. The pinned
 Rust cursor uses the length and can miss arrivals in a full history.
-Opening Output or Struct Viewer clears its alert. Hidden tabs retain
+Opening Output or Details Viewer clears its alert. Hidden tabs retain
 their state but do not schedule frames. Alerts are local to the session.
 
 Two cases need extra handling to keep the final tab reachable. For
@@ -927,10 +930,11 @@ POSIX entry and project commands. A missing projects directory starts empty.
 An unreadable directory reports an error. When the list outgrows its
 storage, the desktop retries with enough space for the counted entries.
 
-Linux and macOS share PangoCairo for UTF-8 measurement and drawing. It requests
-the [pinned normal face and size](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/fonts/font_library.rs#L22)
-of Noto Sans at 13 logical pixels and falls back to system Sans. It uses
-that size for titles too. Windows keeps its 15-pixel Segoe UI font.
+Linux and macOS use PangoCairo for UTF-8 measurement and drawing. They
+request [Noto Sans at the pinned sizes](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/fonts/font_library.rs#L22)
+of 13 logical pixels for body text and 14 for pane titles and tabs,
+with system Sans as a fallback. Windows uses Segoe UI at 15 and 16
+logical pixels respectively.
 Fonts come from the host, so glyph coverage and line breaks can differ
 from Rust and between systems.
 

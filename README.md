@@ -649,7 +649,7 @@ title tints both the tab and the title until you drop it or press Esc.
 
 **Project Explorer** pulses until you open a project. If another tab
 covers **Output**, a warning gives the Output tab an amber pulse.
-An error turns it red. **Struct Viewer** pulses when new details arrive
+An error turns it red. **Details Viewer** pulses when new details arrive
 while another tab is selected. Select either tab to clear its alert.
 
 Double-click a title bar or a tab at the bottom of a pane to maximize
@@ -786,7 +786,7 @@ layouts, expand an index such as `[1]` to see that element's fields.
 Nested rows are read-only. Change the layout in **Symbol Layout Editor**.
 
 Select a module, field or unassigned range to see its type, address,
-size and path in **Struct Viewer**. For example, `Points[1].y` identifies
+size and path in **Details Viewer**. For example, `Points[1].y` identifies
 the second point's `y` field. An address inside a module is a hexadecimal
 byte offset from the start of the module. A **?** means the size is unknown.
 
@@ -819,7 +819,7 @@ The **Size** column includes any larger layout or field extent. When
 that differs from the stored module size, the toolbar shows the stored
 size. All deletion prompts start on **Cancel**.
 
-**Symbol Resolver Editor** lists the open project's resolvers. **Uses**
+The **Symbol Resolvers** pane lists the open project's resolvers. **Uses**
 counts references in layout field counts and offsets. Double-click a
 resolver to edit it. Right-click a row for **Rename** and **Delete**,
 or use the pencil and trash buttons.
@@ -830,13 +830,13 @@ resolver, select **Operation** and choose `*`. Select **Left**, choose
 Choose the check mark to save. Switching a node's type replaces its
 entire branch. Escape discards the draft.
 
-**Struct Viewer** follows the resolver selection. Select a saved
+**Details Viewer** follows the resolver selection. Select a saved
 resolver and edit **Name** to rename it immediately. When a draft is
 open, select a node in the tree. Use the arrow beside **Type** or
 **Operator** to choose a replacement. For a **Type Size** node you
 can search the data type list. Double-click **Local Field** or
 **Literal Value** to edit it. Changes appear in the tree immediately
-and stay in the draft until you save it in Symbol Resolver Editor.
+and stay in the draft until you save it in Symbol Resolvers.
 
 **Symbol Layout Editor** lists the open project's reusable structs and
 unions. Filter by layout ID or field declaration. The Uses column counts
@@ -899,7 +899,7 @@ layouts it still references. If several variants use the same struct,
 editing it changes all uses. Cancelling the union discards pending
 variant edits.
 
-Select a layout to see its name, kind and size in **Struct Viewer**.
+Select a layout to see its name, kind and size in **Details Viewer**.
 While editing, select a field to inspect its type, container, offset
 and size. For example, the second field of `Point` above starts at byte
 4 and occupies four bytes. A padding row shows its layout, offset and
@@ -929,7 +929,7 @@ display format. Use **Save** in Symbol Layout Editor to write the draft
 to the project. Select an item in Project Explorer to return to its
 properties.
 
-**Struct Viewer** shows the selected item's stored properties. When you
+**Details Viewer** shows the selected item's stored properties. When you
 select several items, it shows the fields they share, in the order and
 with the values of the first selected row in the tree. Drag the divider
 to resize the name and value columns. Use the wheel or scroll bar to
@@ -1067,7 +1067,7 @@ For an address or pointer item, use
 to save `hexadecimal`. The other short forms are `bool`, `bin` and `dec`.
 Format names are case-sensitive. An invalid or empty format leaves the
 preference unchanged. Other item types store the literal text. This
-command saves the preference in the project file. Struct Viewer still
+command saves the preference in the project file. Details Viewer still
 uses a temporary format for the current selection.
 
 An item at the 64-field limit still accepts replacements. Removing or
@@ -1193,9 +1193,9 @@ choice unchanged. Esc dismisses the menu without running an action.
 | Windows menu | Up and Down move through the panes in menu order. Home and End jump to the first and last panes. Enter toggles visibility. |
 | Pane title | Left and Right switch tabs. Home and End jump to the first and last visible tabs. Enter maximizes or restores. Delete hides the current tab. |
 | Symbol Tree | Up and Down select rows. Right expands a row or enters it. Left collapses an open row or selects its parent. Enter toggles expansion or defines a field in an unassigned range. Tab moves between form controls. Down opens the container or type menu. Type to filter types, use the arrows to select and press Enter to apply. Escape dismisses the menu. F2 renames a module, stored field or standalone symbol. Delete asks for confirmation. Menu or Shift+F10 opens row actions. Escape cancels. |
-| Symbol Resolver Editor | Up and Down select a resolver or expression node. Enter opens the selection. F2 renames a resolver and Delete asks for confirmation. Menu or Shift+F10 opens the row actions. Tab moves between controls. Left and Right change node type. Arrows select an operator. Enter in a text field saves the draft. Escape cancels. |
+| Symbol Resolvers | Up and Down select a resolver or expression node. Enter opens the selection. F2 renames a resolver and Delete asks for confirmation. Menu or Shift+F10 opens the row actions. Tab moves between controls. Left and Right change node type. Arrows select an operator. Enter in a text field saves the draft. Escape cancels. |
 | Symbol Layout Editor | Up and Down select a row. Enter edits the selected layout, F2 renames it and Delete asks for confirmation with Cancel selected. Tab moves between controls. Enter in a draft text field saves and Escape discards the draft. |
-| Struct Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Menu or Shift+F10 opens symbol choices or project property previews. F2 or Enter edits a writable value. Symbol Tree details are read-only. Escape cancels. Enter applies layout and expression edits to their drafts or saves project properties across the selected files. |
+| Details Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Menu or Shift+F10 opens symbol choices or project property previews. F2 or Enter edits a writable value. Symbol Tree details are read-only. Escape cancels. Enter applies layout and expression edits to their drafts or saves project properties across the selected files. |
 | Project Explorer | Up and Down select a project. Home and End jump to either end. Page Up and Page Down move by a pane. F5 refreshes the list. Enter opens the selection. F2 starts a rename, Enter saves and Escape cancels. In the tree, Shift+Tab moves focus to Close. |
 | Element Scanner | Tab and Shift+Tab move between controls. Enter or Down opens the type, mode, format or comparison menu. Use the arrows to move, Enter or Space to select, and Escape to close. Left and Right also change a closed mode or format field. Ctrl+A, Ctrl+X, Ctrl+C and Ctrl+V work in value fields. |
 | Output log | Up and Down scroll by a line. Page Up and Page Down scroll by a pane. Home and End go to the oldest and newest messages. |
@@ -1271,7 +1271,7 @@ It rejects a broken item, opens a nested project, checks expand,
 collapse and close, and
 reads back the folder, file, selection, inline rename, Add menu,
 empty-space menu and Close button pixels from the software renderer.
-It checks the Struct Viewer divider, label, value, read-only previews
+It checks the Details Viewer divider, label, value, read-only previews
 and the numeric and Boolean format menus. It checks the nested preview
 and confirms that a nested field refuses an edit. It rejects a stale
 project path, resolves a Unicode project folder through the
@@ -1402,8 +1402,8 @@ the measured title widths and wrap into rows when needed. Short panes
 compress the rows to keep controls visible. Windows measures and draws
 UTF-8 labels through `DrawTextW`. Glyph coverage depends on the installed
 fonts.
-The desktop currently implements the project selector and tree, Struct Viewer,
-Symbol Tree, Symbol Layout Editor, Symbol Resolver Editor, Output, Plugins and Settings.
+The desktop currently implements the project selector and tree, Details Viewer,
+Symbol Tree, Symbol Layout Editor, Symbol Resolvers, Output, Plugins and Settings.
 In an empty Project Explorer, **Open project folder** opens the same
 picker as **Browse**.
 
