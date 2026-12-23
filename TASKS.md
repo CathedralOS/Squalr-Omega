@@ -45,8 +45,8 @@ and upstream.json.
   application on native Linux and Psi after the host and synchronization
   checks below pass.
 - **CROSS-HOST-NATIVE-TARGETS.** Add the Windows CLI entry leg.
-  Verify the settings storage profile and TUI persistence on native macOS.
-  Resolve the macOS Documents folder for the default projects root.
+  Verify settings storage, TUI persistence and the default project root
+  with and without `HOME` on native macOS.
   Port remaining filesystem operations to `WindowsFilesystemHost`. Complete non-Linux
   live OS process/memory target providers (`macos_*`, `windows_*`) and run
   native host verification across hosted targets.

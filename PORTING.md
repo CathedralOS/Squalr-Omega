@@ -2401,9 +2401,16 @@ The macOS CLI uses a separate entry point so Linux startup needs only
 filesystem metadata access to locate its settings.
 
 The settings reader and exclusive writer use the [Darwin open flags](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/fcntl.h)
-on both Mac architectures. If `project_settings.json` is unavailable,
-the Mac CLI falls back to `./Squalr`. The user's Documents folder still
-needs to be resolved on macOS.
+on both Mac architectures. A valid `project_settings.json` supplies the
+root directly. Otherwise the desktop, CLI and TUI follow the pinned
+`directories` 6.0.0 macOS rule and append `Documents/Squalr` to the home
+directory. Like `dirs-sys` 0.5.0, they prefer a nonempty `HOME`, including
+a relative one. For an empty or missing variable the port uses Apple's
+[`/usr/bin/id -P`](https://github.com/apple-oss-distributions/shell_cmds/blob/main/id/id.c#L602-L614)
+for the real user in place of calling `getpwuid_r` directly. Only the
+home field of a single complete record from a successful lookup is used.
+If lookup fails or the full root exceeds 512 bytes the default remains
+`./Squalr`. No directory has to exist at startup.
 
 The native Linux x86-64 storage check ran in a separate working
 directory with a Unicode executable path. The TUI loaded a delay of 17,

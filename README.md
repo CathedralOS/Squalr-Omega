@@ -23,13 +23,14 @@ In an interactive CLI session, open a project and enter
 Omit the flag to export without launching a file manager. The file
 remains available if the desktop cannot open the folder.
 
-The Linux CLI and TUI read `project_settings.json` beside the executable
-at startup. For example, set
+On Linux and macOS, the CLI, TUI and desktop read `project_settings.json`
+beside the executable at startup. For example, set
 `{"projects_root":"/home/alex/Projects","project_update_interval_ms":200}`.
 If the file is missing or invalid, Squalr uses the `Squalr` folder in
-your XDG Documents directory. When `HOME` is unset or empty, Squalr asks
-`/usr/bin/getent` for your account's home directory. If that lookup fails
-or there is no usable Documents directory, it falls back to `./Squalr`.
+your XDG Documents directory on Linux or `$HOME/Documents/Squalr` on macOS.
+When `HOME` is unset or empty, Squalr looks up your home directory using
+`/usr/bin/getent` on Linux or `/usr/bin/id -P` on macOS. If the lookup
+fails or the full root exceeds 512 bytes, it falls back to `./Squalr`.
 Relative roots start in the working directory.
 Use `project create -n Archive` to create a folder there and
 `project open -n Archive` to open it. Without a name, `project create`
@@ -117,7 +118,7 @@ and native code can run the tests independently of worker support.
 omega build --compare-tests --build-dir build/vector-comparisons --build-input vector_tests.omg --build-input tests/vector_comparisons.omg --build-input src/scanners/vector/simd_lanes.omg --build-input src/scanners/vector/simd_lanes_wide.omg --build-input src/scanners/vector/simd_dispatch.omg squalr-engine-scanning/vector_tests.omg
 ```
 
-The path tests check project root protection, settings decoding, XDG
+The path tests check project root protection, settings decoding, Linux and macOS
 Documents lookup, full paths, generated folder names, the macOS executable
 path buffer and platform-specific file flags on native code and Psi.
 
