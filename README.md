@@ -1016,9 +1016,14 @@ the name and value columns. Narrow columns hide icons to leave room
 for text. Use the wheel or scroll bar to browse longer lists.
 
 Click the value in a writable **Data Type** row or press Enter to search
-built-in types and saved layouts. Click a result or press Enter to save
-it to the selected items. Escape closes the list without saving. Choosing
-the current type leaves the declaration unchanged.
+the session's built-in types, plugin types and saved layouts. For example,
+type `bool` to show `bool8` and `bool32`. The source label tells you where
+each choice comes from. If a layout shares a name with a registered type,
+the list shows just the registered type.
+
+Click a result or press Enter to save it to the selected items. Escape
+closes the list without saving. Choosing the current type leaves the
+declaration unchanged.
 
 Changing the type keeps the first selected item's container and union
 condition. For example, choosing `Point` for `u8[4]` saves `Point[4]`.

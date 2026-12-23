@@ -123,9 +123,15 @@ a changed type produces a new declaration with the first selected
 item's container and active condition. Count and display expressions,
 format and offset revert to the constructor defaults. Choosing the
 same type skips the write. The port also retains F2 for direct edits.
-Plain layout references accept IDs up to 256 bytes. A type embedded
-in an array or another compound declaration has the existing 32-byte
-limit. The picker shares the layout editor's 18 built-in choices.
+Plain references accept IDs up to 256 bytes. A type embedded in an
+array or another compound declaration has the existing 32-byte limit.
+
+The project item picker follows the pinned
+[order of available types](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/struct_viewer/struct_viewer_entry_view.rs#L375-L393).
+It reads up to 128 descriptors from the session registry and appends
+up to 128 saved layouts, skipping IDs already in the registry.
+A registry refresh closes an open project type picker so a click cannot
+apply an option from a different generation.
 
 Clicking another writable project value starts a draft with its text selected.
 The pinned viewer shows a 28-pixel check mark on every writable value.
