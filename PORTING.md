@@ -698,22 +698,33 @@ temporary page allocation for lines over 2048 bytes. If allocation fails
 the caret stays in place. The desktop and TUI share the engine API's
 grapheme implementation. See the [Unicode checks](tools/terminal-unicode/README.md).
 
-The Output command line and Project Explorer name editors follow egui
-0.33.3's `TextEdit` and `Undoer`. Each editor keeps up to 100 checkpoints
-plus the current changing draft, with
-UTF-8 byte offsets for both selection ends. The desktop
-uses Omega window event timestamps
-to check the one-second pause and 30-second continuous edit interval
-when processing input. It needs no periodic wakeup. Editing after undo
-discards the redo path. Output uses a separate growable allocation for
-snapshots. If it cannot grow, the desktop logs the failure and disables
-undo and redo for Output for the session.
+The Output command line, Project Explorer name editors, Details Viewer
+and symbol editors follow egui 0.33.3's `TextEdit` and `Undoer`. Each
+editor keeps up to 100 checkpoints plus the current changing draft,
+with UTF-8 byte offsets for both selection ends. The desktop uses Omega
+window event timestamps to check the one-second pause and 30-second
+continuous edit interval when processing input. It needs no periodic
+wakeup. Editing after undo discards the redo path. Output uses a separate
+growable allocation for snapshots. If it cannot grow, the desktop logs
+the failure and disables undo and redo for Output for the session.
 
 Project Explorer starts a fresh history with the selected name whenever
 an inline editor or **Edit project** opens. The pane shares one archive
 across these mutually exclusive editors. Each snapshot fits the existing
 256-byte name buffer. Undo changes only the draft and selection. The
 same validation and explicit submission still apply.
+
+Details Viewer and each symbol pane reuse one text history across their
+fields. Loading another field resets the history. A picker has a separate
+history for its search query. The page-backed desktop session reserves
+enough space for 101 full drafts per editor, including 4,096 bytes per
+Details Viewer draft. Restoring text revalidates the draft or filters the
+list. Restoring only the selection leaves validation and previews alone.
+Undo never submits a command to write project data.
+
+The desktop uses the window package's AppKit backend ID to select
+`SUPER` for Command shortcuts and selection clicks. Wayland, X11 and
+Win32 use `CONTROL`.
 
 The [Output menus](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/output/output_context_menu_view.rs)
 share the toolbar's 160-pixel minimum content width and 32-pixel rows.
