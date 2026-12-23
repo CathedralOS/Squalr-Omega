@@ -323,8 +323,11 @@ expanded paths before the refresh so nested branches stay open.
 The desktop Delete prompt captures the selected paths in visible tree
 order. Like the [pinned hierarchy view](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/project_explorer/project_hierarchy/project_hierarchy_takeover_host_view.rs),
 it centers filenames in a scrolling list up to 160 logical pixels high.
-The port also shows the captured project-relative path on hover and
-supports keyboard paging. The list scrolls independently of the tree.
+The frame gives way to a plain title below 220 pixels wide or 158 high.
+The port also shows the selected count, warns about folder contents
+when the selection includes a directory and shows the captured
+project-relative path on hover. Keyboard paging scrolls the review
+independently of the tree.
 Enter confirms the initial Delete choice. Escape and Backspace cancel.
 The port requires the warning and actions to fit in the pane before
 accepting confirmation. Oversized selections are refused as a whole.
@@ -372,8 +375,16 @@ places the container and type selectors side by side. The software
 renderer stacks them below 254 logical pixels of pane width. Forms
 scroll independently of the tree and reveal the focused input on Tab.
 The new module, rename and field editors keep the action bar visible
-when at least one input fits under it. A delete prompt keeps the actions
-below its scrolling text and disables deletion when they cannot fit.
+when at least one input fits under it.
+
+The [Symbol Tree confirmation](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_tree/symbol_tree_delete_confirmation_view.rs)
+places Delete on the left and starts with Cancel focused. Project
+Explorer puts Cancel on the left. Both panes center 120 by 28 buttons
+with a 12-pixel gap and shrink them together in narrow docks. Symbol
+Tree keeps the buttons below the scrolling text in short panes and
+disables deletion when they cannot fit. The port shows the byte count
+and offset when removing unassigned space so the user can review
+which range will shift later fields.
 
 At row widths below 268 logical pixels the tree gives the size column
 to the name. Below 184 it also moves the row actions into the context
@@ -1135,7 +1146,9 @@ Linux and macOS use PangoCairo for UTF-8 measurement and drawing. They
 request [Noto Sans at the pinned sizes](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/fonts/font_library.rs#L22)
 of 13 logical pixels for body text and 14 for pane titles and tabs,
 with system Sans as a fallback. Windows uses Segoe UI at 15 and 16
-logical pixels respectively.
+logical pixels respectively. For names in deletion prompts the renderer
+requests bold Ubuntu Mono at 16 logical pixels with a system monospace
+fallback on Linux and macOS. Windows uses Consolas Bold at the same size.
 Fonts come from the host, so glyph coverage and line breaks can differ
 from Rust and between systems.
 
