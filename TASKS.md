@@ -65,7 +65,7 @@ and upstream.json.
   ARM64 hosts.
 - **GUI.** Finish Output dispatch for the remaining command groups.
   Connect the portable window startup to the full desktop on macOS.
-  Port software drawing and Unicode text measurement to macOS.
+  Run the desktop renderer and Unicode text checks on native macOS.
   Read XSettings and RandR monitor scales on X11 and update the scale
   when the window moves between monitors. Support scaling on macOS,
   fractional scaling on Wayland and moving between outputs on older
