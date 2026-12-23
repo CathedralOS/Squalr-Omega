@@ -473,12 +473,18 @@ with [shared slice access checks](https://github.com/CathedralOS/Omega/pull/2542
 for the borrowed pixel buffer. Squalr flushes its offscreen bitmap before
 Omega reads it. On Windows, a window wider or taller than 8192 pixels
 exceeds the portable surface limit and uses the [Win32 copy path](https://github.com/CathedralOS/Omega/pull/25400).
-Build the desktop and frame check with [Omega's client size and monitor bindings](https://github.com/CathedralOS/Omega/pull/25716)
+Build the desktop and frame check with [Omega's Wayland buffer scaling](https://github.com/CathedralOS/Omega/pull/26379).
+It includes the [client size and monitor bindings](https://github.com/CathedralOS/Omega/pull/25716)
 and [minimum size hints](https://github.com/CathedralOS/Omega/pull/26362).
 On Linux, Squalr requests a 1280 × 840 window with a 512 × 256 minimum.
 The desktop can override the minimum. Linux and macOS follow the reported
 client size. Windows uses its native DPI handling, message supplements and
 Shell folder dialog.
+
+Wayland uses the display's integer scale when drawing. At 2×, the initial
+1280 × 840 layout uses a 2560 × 1680 pixel buffer. Text stays sharp and
+buttons keep the same positions in the layout. If the buffer would exceed
+8192 pixels on either axis, Squalr reduces the scale to fit.
 
 Use an Omega compiler with [support for owned provider results](https://github.com/CathedralOS/Omega/pull/25765).
 The desktop receives the paste buffer from the platform clipboard provider.

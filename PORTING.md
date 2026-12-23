@@ -753,9 +753,24 @@ window package. One X11 pixel, Wayland surface unit or AppKit point maps
 to one layout unit. On Linux, Squalr requests the pinned 512 × 256
 minimum before the first frame. X11 uses `WM_NORMAL_HINTS` and Wayland
 uses `xdg_toplevel.set_min_size`. If the desktop chooses a smaller size,
-layout and input still follow the actual client. Fractional scaling and
-high-resolution backing buffers remain open on both platforms. AppKit
-still needs a minimum client size.
+layout and input still follow the actual client. AppKit still needs a
+minimum client size.
+
+On Wayland the viewport stores the physical buffer size. A scale change
+remeasures text and redraws the desktop, even if the surface size is
+unchanged. Squalr keeps pointer coordinates in surface units for hit
+testing and uses the render scale for glyph measurement and caret
+placement. At 2× a pointer at x = 417 still targets layout position 417.
+The new scale and pixel buffer take effect in one surface commit.
+
+Omega follows the [Wayland surface scale preference](https://wayland.freedesktop.org/docs/html/apa.html#protocol-spec-wl_surface-event-preferred_buffer_scale)
+when the compositor supports version 6. On versions 3 through 5 it follows
+the first advertised output while the surface is on that output. Older
+surfaces use 1×. The desktop chooses the largest integer scale up to the
+preference that fits the 8192-pixel limit on each axis, with a minimum of
+1×. Clients larger than that limit at 1× still exceed the renderer's
+capacity. Fractional Wayland scaling and high-resolution backing buffers
+on X11 and AppKit remain open.
 
 The Windows host handles sent messages internally. The pump reads the
 window DPI and client size after dispatch, including when there is no
