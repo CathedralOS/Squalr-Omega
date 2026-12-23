@@ -805,6 +805,17 @@ symbols in address order. Select a symbol to see its saved address and
 type. Use the pencil to rename it or the trash button to delete it.
 The group disappears when you remove its last symbol.
 
+In a narrow Symbol Tree, hover over a name to read the full label and
+size. Field tips also show the hexadecimal location. When the pencil
+and trash buttons disappear, right-click the row or press Shift+F10
+to open its menu.
+
+Use the wheel, scrollbar, Page Up or Page Down to scroll a short form.
+Tab and Shift+Tab bring the next or previous control into view. In a
+narrow **Define Field** form the type selector sits below **Container**.
+The check mark and Cancel stay at the top when there is room for an
+input below them.
+
 To define a field, click **+** on an unassigned range or double-click
 the range. Give the field a name and enter an offset from the start of
 that range. The default is decimal. Use the base button or enter a
@@ -1371,7 +1382,10 @@ field through a second variant and checks both changes after reopening.
 It rejects a duplicate ID and confirms deletion. It also uses the
 compact resolver editor to create a multiplication expression, checks
 the selected operator and row pixels, reopens the project, verifies the
-operator and right operand, and deletes the resolver. It edits a module
+operator and right operand, and deletes the resolver. In a 180 × 112
+Symbol Tree it creates and renames a module, selects an `i8` field
+from the type menu, reopens the project and checks the saved type,
+row labels and tooltip before deleting the module. It also edits a module
 and a standalone symbol, adds a layout and a resolver with a definition
 longer than 32 KiB, then forces a module rename to fail on disk. It checks
 the original name, layout order and registry generation before retrying
