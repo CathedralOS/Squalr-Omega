@@ -998,6 +998,9 @@ For example, use `{"projects_root":"D:/Projects","project_update_interval_ms":20
 By default the desktop looks in the Squalr folder under Documents.
 
 The **Output** pane shows the session's most recent 4096 log records.
+At startup the desktop and TUI show **Squalr started**, the CPU's
+vector width and instruction set, and a random message. These entries
+stay in the log when you switch panes or refresh the view.
 Long commands and help text can use several records. Copying the log
 joins those pieces without adding line breaks.
 It wraps text to fit and follows new messages while you are at the bottom.

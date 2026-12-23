@@ -29,6 +29,19 @@ session owns its history and clears it at initialization. Space for all
 4096 event slots is part of the engine allocation. Messages and targets
 still use the event format's 512-byte and 256-byte limits.
 
+The desktop and TUI call the engine's startup logger once, before the
+first frame. As in [SqualrEngine::initialize](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine/src/squalr_engine.rs#L95-L108),
+the three Info records carry the startup notice, CPU vector width and
+a message chosen from the pinned list. Omega's `cpu_supports` selects
+the feature in Rust's priority order for the executing architecture.
+The log describes hardware support, independent of the instructions
+chosen for any particular operation.
+
+The message selector uses 16 bytes from Omega's system random service.
+It sets the UUID v4 version and variant bits, then computes the same
+little-endian remainder as Rust one byte at a time. If the host random
+service fails, the first entry is used. CLI output stays unchanged.
+
 The Windows Project Explorer follows the pinned project list executor.
 It enumerates immediate child directories in filesystem order and uses
 the shared ProjectInfo decoder on each `project.json`. Both the desktop
