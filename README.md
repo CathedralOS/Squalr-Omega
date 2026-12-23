@@ -572,6 +572,19 @@ omega build --target linux_x86_64 --profile desktop_render --build-dir build/des
 build/desktop-render/omega-program
 ```
 
+On a Mac, install the [Homebrew Pango package](https://formulae.brew.sh/formula/pango)
+for the architecture of the build. The renderer loads Cairo, PangoCairo,
+Pango and GLib from the Homebrew `opt` links under `/opt/homebrew` on
+Apple Silicon and `/usr/local` on Intel. These libraries are external to
+the app bundle. Run the check from a graphical login session. Substitute
+`macos_x86_64` for an Intel build.
+
+```sh
+brew install pango
+omega build --target macos_arm64 --profile desktop_render --build-dir build/desktop-render squalr/build.omg
+build/desktop-render/squalr.app/Contents/MacOS/squalr
+```
+
 The same profile builds for `linux_arm64` and `windows_x86_64`. On Windows
 run `build/desktop-render/omega-program.exe`. It checks clipping, text and
 fractional scale boundaries. It opens Help → About and checks the toolbar,

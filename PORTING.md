@@ -900,9 +900,9 @@ pane uses one row so its toolbar remains clickable. The same rectangles
 drive painting, selection and drag targets.
 
 Squalr selects its software renderer at build time. On Windows, GDI
-writes a top-down DIB. On Linux, Cairo writes an RGB24 image. Both
-provide tightly packed 32-bit rows and keep the pixels alive until
-Omega's window host returns from presentation. Linux rejects an image
+writes a top-down DIB. On Linux and macOS, Cairo writes an RGB24 image.
+Both painters provide tightly packed 32-bit rows and keep the pixels alive
+until Omega's window host returns from presentation. Cairo rejects an image
 larger than the host limit of 8192 pixels on either axis. Rectangle
 fills and clips use the same edge rounding as pointer hit testing.
 The render profile supplies explicit DPI values to check these rules
@@ -915,12 +915,19 @@ shared with the CLI and TUI. A missing projects directory starts empty.
 An unreadable directory reports an error. When the list outgrows its
 storage, the desktop retries with enough space for the counted entries.
 
-Linux uses PangoCairo for both UTF-8 measurement and drawing. It requests
+Linux and macOS share PangoCairo for UTF-8 measurement and drawing. It requests
 the [pinned normal face and size](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/fonts/font_library.rs#L22)
 of Noto Sans at 13 logical pixels and falls back to system Sans. It uses
 that size for titles too. Windows keeps its 15-pixel Segoe UI font.
 Fonts come from the host, so glyph coverage and line breaks can differ
 from Rust and between systems.
+
+The Mac `desktop_render` profile presents the same offscreen pixels through
+AppKit. Its Mach-O imports use [Homebrew's standard prefixes](https://docs.brew.sh/Installation)
+and require the matching architecture of Pango and its dependencies.
+The macOS renderer has been cross-built for ARM64 and x86-64. Native
+execution, display scaling and the complete desktop session still need
+verification on a Mac.
 
 The Windows renderer converts counted UTF-8 labels to UTF-16 for both
 measurement and drawing. Supplementary characters use surrogate pairs.
