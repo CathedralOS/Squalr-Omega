@@ -80,7 +80,7 @@ and upstream.json.
   Test export folder opening in the Linux and macOS desktop sessions.
   Add Struct Viewer runtime properties and scan result selection.
   Apply resolver-driven visibility, offsets and display counts in Symbol Tree.
-  Add symbol and chain node authoring to the resolver editor and Struct Viewer.
+  Add chain node authoring to the resolver editor and Struct Viewer.
   Complete Element Scanner validation for instruction types, actions and
   result paging. Implement the remaining panes beyond Project
   Explorer, Struct Viewer, Symbol Tree, Symbol Layout Editor, Symbol Resolver Editor,
