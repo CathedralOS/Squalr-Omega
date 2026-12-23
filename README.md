@@ -1001,9 +1001,9 @@ The **Output** pane shows the session's most recent 4096 log records.
 At startup the desktop and TUI show **Squalr started**, the CPU's
 vector width and instruction set, and a random message. These entries
 stay in the log when you switch panes or refresh the view.
-Long commands and help text can use several records. Copying the log
-joins those pieces without adding line breaks.
-It wraps text to fit and follows new messages while you are at the bottom.
+Long commands and help text can use several records. Output joins those
+pieces and wraps the message to fit the pane. Copy preserves the original
+line breaks. The pane follows new messages while you are at the bottom.
 Scroll up with the wheel or drag the scrollbar to read older messages.
 Press End with the log focused to follow new arrivals again.
 Right-click in the log and select **Copy** to copy all retained messages,

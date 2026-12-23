@@ -507,12 +507,14 @@ synthesizes missing metadata. The Windows filesystem walker refuses a
 reparse root and removes nested links without traversing their targets.
 Only successful deletion sends the project-deleted notification.
 
-The desktop Output view reads the session ring directly. It keeps a
-height per slot, remeasures new arrivals and recalculates wrapping on
-width and DPI changes. As in the pinned `output_view.rs`, it uses the
-severity colors and follows the end of the log until the reader scrolls
-away. Wrapped line breaks use the system font and DrawTextW. The prompt
-uses the bottom 28 logical pixels, with four pixels between it and the log.
+The desktop Output view reads the session ring directly. It caches each
+message's height in its first retained slot. Appends update new messages
+and any partial messages at the ends of the ring. Width and DPI changes
+recalculate all heights. The same text goes to measurement and painting
+with DrawTextW on Windows and Pango on Linux and macOS. As in the pinned
+`output_view.rs`, severity controls the color and the view follows the end
+of the log until the reader scrolls away. The prompt uses the bottom 28
+logical pixels, with four pixels between it and the log.
 
 The desktop and TUI share the growable edit buffer in the engine API.
 The desktop keeps the 128 most recent commands followed by the editable
@@ -621,10 +623,9 @@ if the inline buffer is too small.
 
 The Rust log stores a string per message. Here a long command echo or
 diagnostic occupies multiple 512-byte records, each ending at a UTF-8
-boundary. Each piece starts a new display row and counts toward the
-4096-record limit. Copy rejoins continuations without inserting a line
-break. If the oldest piece has been evicted, only the retained suffix
-is available.
+boundary. Each piece counts toward the 4096-record limit. Output and
+Copy rejoin the pieces before wrapping or copying the message. If the
+oldest piece has been evicted, only the retained suffix is available.
 
 Session warnings include the invocation number and the middleware's
 verbatim rejection or suppression reason. Stale registry errors include
