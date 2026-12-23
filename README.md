@@ -739,7 +739,12 @@ Use the arrow keys and Enter to choose a menu item or Escape to cancel.
 Right-click a row or press **Shift+F10** on the focused row to open its
 menu. **Cut**, **Copy**, and **Delete** use the whole selection if you
 right-click a selected row. Otherwise they apply only to the clicked
-item. Delete asks you to confirm the paths first.
+item. Delete opens a list of the items to remove. Hover a name to see
+its project-relative path, especially when two folders contain files
+with the same name. Use the wheel, scrollbar, Up and Down, Page Up and
+Page Down, or Home and End to review the list without moving the tree.
+**Delete** starts focused for items. Enter confirms immediately, including
+folder contents. Press Escape to cancel.
 
 Choose **Paste** on a folder to put items inside it. Choose **Paste** on
 a file to insert them immediately after that file. To reorder siblings,
@@ -1403,8 +1408,10 @@ containing malformed UTF-8. After reopening, it checks the saved text
 and the bytes of big-endian integers and floats on both files.
 It also checks sibling reordering,
 nested and root drops, insertion across folders, moving a selection and
-refusing a name collision. It cancels an item deletion, checks a small
-pane, then deletes two sibling folders including selected descendants.
+refusing a name collision. It scrolls the item deletion list in a short
+pane, checks the path tooltip, scrollbar and buttons after resizing,
+and cancels. It verifies that a collapsed pane cannot submit a deletion,
+then deletes two sibling folders including selected descendants.
 It reopens the project to verify the remaining folder and its saved order,
 then checks partial deletion when one name disappears during confirmation.
 It checks Cancel before confirming deletion of the renamed project.

@@ -299,11 +299,15 @@ pane header. Rejected names stay editable. Successful renames remap
 expanded paths before the refresh so nested branches stay open.
 
 The desktop Delete prompt captures the selected paths in visible tree
-order and shows their filenames. Enter confirms, Escape and Backspace
-cancel. The port also requires the warning and actions to fit in the pane
-before accepting confirmation. Oversized selections are refused as a
-whole. The desktop checks the project root again before submitting the
-captured selection. Other edits and live previews are pending.
+order. Like the [pinned hierarchy view](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/project_explorer/project_hierarchy/project_hierarchy_takeover_host_view.rs),
+it centers filenames in a scrolling list up to 160 logical pixels high.
+The port also shows the captured project-relative path on hover and
+supports keyboard paging. The list scrolls independently of the tree.
+Enter confirms the initial Delete choice. Escape and Backspace cancel.
+The port requires the warning and actions to fit in the pane before
+accepting confirmation. Oversized selections are refused as a whole.
+The desktop checks the project root again before submitting the captured
+selection. Other edits and live previews are pending.
 
 The Windows New Folder action takes one valid Windows name under a loaded
 project directory. The executor checks the ancestors again before
