@@ -647,6 +647,11 @@ keeps it selected. If only the capitalization of ASCII letters changed,
 the editor closes and keeps the original spelling. Escape or **Cancel**
 discards the edit and leaves the folder in place.
 
+While editing a project or item name, press Ctrl+Z to undo and Ctrl+Y
+or Ctrl+Shift+Z to redo. Undo restores the selection along with the text.
+Each rename starts with its own history. Saving ends that history, so
+Ctrl+Z cannot reverse a saved rename.
+
 The trash button in **Edit project** discards the draft and asks you to
 confirm deletion of the original folder. You can also use the toolbar
 trash button or press Delete on the selected row. **Cancel** has focus
