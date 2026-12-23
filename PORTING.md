@@ -116,7 +116,18 @@ preference on address and pointer items. Windows Output and the Linux
 CLI can edit `freeze_display_format` directly. Connecting the viewer
 menu to this hidden property still requires runtime value projection.
 
-Clicking a writable project value starts a draft with its text selected.
+The desktop uses the searchable type selector for a writable text
+property named `symbolic_struct_definition_reference`. As in the pinned
+[type selection callback](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/struct_viewer/struct_viewer_entry_view.rs#L158-L180),
+a changed type produces a new declaration with the first selected
+item's container and active condition. Count and display expressions,
+format and offset revert to the constructor defaults. Choosing the
+same type skips the write. The port also retains F2 for direct edits.
+Plain layout references accept IDs up to 256 bytes. A type embedded
+in an array or another compound declaration has the existing 32-byte
+limit. The picker shares the layout editor's 18 built-in choices.
+
+Clicking another writable project value starts a draft with its text selected.
 The pinned viewer shows a 28-pixel check mark on every writable value.
 The port shows it during an edit and ignores a second click from the
 opening double-click if the button has appeared under the pointer.
