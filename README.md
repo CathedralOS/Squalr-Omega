@@ -1015,6 +1015,17 @@ each property name shows its data type. Drag the divider to resize
 the name and value columns. Narrow columns hide icons to leave room
 for text. Use the wheel or scroll bar to browse longer lists.
 
+Click the value in a writable **Data Type** row or press Enter to search
+built-in types and saved layouts. Click a result or press Enter to save
+it to the selected items. Escape closes the list without saving. Choosing
+the current type leaves the declaration unchanged.
+
+Changing the type keeps the first selected item's container and union
+condition. For example, choosing `Point` for `u8[4]` saves `Point[4]`.
+Other modifiers, including explicit offsets and display formats, reset
+when you choose a new type. Press F2 to edit the complete declaration
+instead.
+
 Click the format button to preview a field’s saved value, even when
 the field is read-only. Numbers offer **BIN**, **DEC** and **HEX**.
 Booleans also offer **T/F** for `true` and `false`. The other formats
@@ -1029,7 +1040,7 @@ how the editor reads it. For example, if the field displays decimal
 the editor, which will save as decimal 16. Escape closes the menu without
 changing the draft. Neither action writes to the file until you save.
 
-Click a writable value once to select its text for replacement. You can
+Click another writable value once to select its text for replacement. You can
 also double-click a property name or select the row and press F2 or
 Enter. Type a replacement string, number or Boolean. In **T/F**, enter
 `true` or `false` in any letter case, or enter decimal digits. In the other
@@ -1290,7 +1301,7 @@ Press Enter to restore a maximized pane before rearranging it.
 | Symbol Tree | Up and Down select rows. Right expands a row or enters it. Left collapses an open row or selects its parent. Enter toggles expansion or defines a field in an unassigned range. Tab moves between form controls. Down opens the container or type menu. Type to filter types, use the arrows to select and press Enter to apply. Escape dismisses the menu. F2 renames a module, stored field or standalone symbol. Delete asks for confirmation. Menu or Shift+F10 opens row actions. Escape cancels. |
 | Symbol Resolvers | Up and Down select a resolver or expression node. Enter opens the selection. F2 renames a resolver and Delete asks for confirmation. Menu or Shift+F10 opens the row actions. Tab moves between controls. Left and Right change node type. Arrows select an operator. Enter in a text field saves the draft. Escape cancels. |
 | Symbol Layout Editor | Up and Down select a row. Enter edits the selected layout, F2 renames it and Delete asks for confirmation with Cancel selected. Tab moves between controls. Enter in a draft text field saves and Escape discards the draft. |
-| Details Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Menu or Shift+F10 opens symbol choices or project property previews. F2 or Enter edits a writable value. Symbol Tree details are read-only. Escape cancels. Enter applies layout and expression edits to their drafts or saves project properties across the selected files. |
+| Details Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Menu or Shift+F10 opens choices or previews. Enter on a project Data Type opens the picker. F2 edits the full value. Symbol Tree details are read-only. Escape cancels. Enter applies layout and expression edits to their drafts or saves project properties across the selected files. |
 | Project Explorer | Up and Down select a project. Home and End jump to either end. Page Up and Page Down move by a pane. F5 refreshes the list. Enter opens the selection. F2 starts a rename, Enter saves and Escape cancels. In the tree, Shift+Tab moves focus to Close. |
 | Element Scanner | Tab and Shift+Tab move between controls. Enter or Down opens the type, mode, format or comparison menu. Use the arrows to move, Enter or Space to select, and Escape to close. Left and Right also change a closed mode or format field. Ctrl+A, Ctrl+X, Ctrl+C and Ctrl+V work in value fields. |
 | Output log | Up and Down scroll by a line. Page Up and Page Down scroll by a pane. Home and End go to the oldest and newest messages. |
@@ -1408,9 +1419,10 @@ and a standalone symbol, adds a layout and a resolver with a definition
 longer than 32 KiB, then forces a module rename to fail on disk. It checks
 the original name, layout order and registry generation before retrying
 and reopening the project to verify the saved catalog. It removes those
-entries and checks the empty catalog
-after another reopen. It sets and
-clears properties, grows a file past 64 KiB, checks that selection follows
+entries and checks the empty catalog after another reopen. It uses the
+Details Viewer type picker on two items, reopens both and checks their
+array length and union condition. It sets and clears properties, grows
+a file past 64 KiB, checks that selection follows
 a batch rename with colliding filenames and forces a failed save. It
 reopens the files to verify the text and the previous value of the
 failed edit. It then creates two child projects and rejects invalid and
