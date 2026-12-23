@@ -1242,10 +1242,20 @@ release, loss of capture or exit.
 The pinned Memory view ties both query checkboxes to the same boolean.
 The port makes the alternatives exclusive. All memory clears
 `only_query_usermode` and user-mode memory sets it. The custom range row
-is disabled because the pinned view has no handler. The software sliders
-use the pinned ranges, the 128-pixel track and a square 20-pixel handle.
-A click sets a value immediately and dragging continues outside the pane.
-Narrow panes stack slider and menu labels above the controls.
+is disabled because the pinned view has no handler. Settings and Plugins
+share the pinned 16-pixel check mark. The software sliders use the
+[pinned slider](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/slider.rs)
+ranges, a 128 by 8 pixel track and a round 20-pixel handle. A click sets a
+value immediately and dragging continues outside the pane.
+
+Narrow panes stack slider and menu labels above the controls. The dropdown
+uses the same button and rows as the other desktop combo boxes. It stays
+inside the pane when all 26-pixel rows fit above or below the field. When
+space is tight, it uses the full client for placement and paints over
+neighboring panes. A client shorter than the entire list still divides
+its available height among the choices. The keyboard focus outline, hover
+and click targets all use that placement. The first click outside the
+menu closes it without activating a control behind it.
 
 In the TUI, the seven-row Info block reads the engine mode, process and
 project state. The Plugins pane calls
