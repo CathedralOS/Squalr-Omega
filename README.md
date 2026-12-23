@@ -459,6 +459,11 @@ when available. For providers without counts it checks the duration,
 distance and spacing of left clicks.
 [Omega's drag capture](https://github.com/CathedralOS/Omega/pull/25364)
 keeps a drag active outside the window and signals when another window takes over.
+The [native pointer](https://github.com/CathedralOS/Omega/pull/26417)
+shows which way a divider moves, where you can drag tabs and which
+destinations accept a drop. The command bar and active text editors
+use the text cursor. On Wayland this requires cursor shape support
+from the compositor.
 The command bar groups undo steps using [input timestamps](https://github.com/CathedralOS/Omega/pull/25351)
 from the window package. Queued input keeps its event time even if a
 project operation delays delivery.
