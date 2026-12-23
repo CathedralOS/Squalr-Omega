@@ -558,6 +558,9 @@ run `build/desktop-render/omega-program.exe`. It checks clipping, text and
 fractional scale boundaries. It opens Help → About, verifies the logo and
 buttons, closes the panel and renders the docked desktop at 96 and 144 DPI.
 It samples all three frames and presents them in a temporary window.
+At both scales it checks that clicking Save avoids text selection, that
+a drag from the search box into the list selects whole Unicode characters,
+and that a double-click selects a word.
 Exit code 0 means all frames passed. Exit code 77 means the window could
 not open. The check leaves projects and settings alone.
 
@@ -1095,6 +1098,11 @@ Press Esc to dismiss an open menu.
 
 **Layout → Reset Layout** restores the default splits and tabs while preserving the
 engine session.
+
+In an active project name, property, symbol editor or picker search box,
+click to place the caret, drag to select text, or Shift-click to extend
+the selection. You can drag past the edge of the field and release there.
+Double-click a word to select it.
 
 Press Tab or Shift+Tab to move the blue focus outline. The toolbar comes
 first, followed by visible panes from top to bottom and left to right.

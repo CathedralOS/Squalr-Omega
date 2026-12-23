@@ -637,10 +637,14 @@ so a drag can start immediately. [egui counts completed clicks](https://github.c
 and also distinguishes triple clicks. Squalr consumes the pair and has
 no separate triple-click action.
 
-The input uses the rendered font and horizontal scroll offset to locate
-the nearest caret position at a UTF-8 scalar boundary. Mouse selection
-uses Omega’s `DragCapture` while the left button is held. Capture loss
-cancels the drag without committing a drop. Escape, loss of focus and
+Desktop text fields use the rendered font and horizontal scroll offset to
+locate the nearest caret position at a UTF-8 scalar boundary. Project names,
+properties, symbol editors and picker searches share the same focused field
+for pointer selection and clipboard commands. A press inside editable text
+starts a drag. The desktop keeps the anchor in that field and uses the
+release position even if the pointer crossed a button or list in the meantime.
+Omega’s `DragCapture` holds the pointer while the left button is down.
+Capture loss cancels the drag without committing a drop. Escape, loss of focus and
 mode cancellation dismiss transient UI as well. If the provider refuses
 capture, the desktop cancels the drag immediately to avoid a stuck drag.
 Double clicks and Ctrl-based word editing follow
