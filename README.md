@@ -443,8 +443,9 @@ Older compilers can consume a command option twice and reject a valid edit.
 The desktop uses [Omega window input](https://github.com/CathedralOS/Omega/pull/24265)
 for navigation, text editing, pointer motion, buttons and scrolling.
 The command bar, project name field and property editor share logical
-keys and edit UTF-8 at scalar boundaries. On macOS, use Command for the
-desktop shortcuts and selection clicks shown with Ctrl below. Each pane
+keys and edit UTF-8 at scalar boundaries. On macOS, use Command for most
+Ctrl shortcuts and selection clicks. Text navigation and deletion have
+[their own macOS shortcuts](#macos-desktop). Each pane
 sets its own wheel step distance. Pixel and surface scroll events carry
 distances directly.
 Squalr uses [`WindowHost::open_hidden`](https://github.com/CathedralOS/Omega/pull/25504) to prepare the titled client,
@@ -545,10 +546,20 @@ build/desktop/squalr.app/Contents/MacOS/squalr
 
 The app looks for settings beside the executable inside the bundle.
 Set `projects_root` in `Contents/MacOS/project_settings.json` to use an
-existing project directory. Without project settings the Mac build
-uses `./Squalr` relative to the working directory. Back up settings
-before replacing the bundle. The desktop uses AppKit for its window
-and the native pasteboard for text.
+existing project directory. Without project settings, the default is
+`Documents/Squalr` under your home directory. If the home directory lookup
+fails or the path exceeds 512 bytes, Squalr falls back to `./Squalr`.
+Back up settings before replacing the bundle. The desktop uses AppKit
+for its window and the native pasteboard for text.
+
+In single-line editors, use Option+Left or Option+Right to move by word
+and Command+Left or Command+Right to jump to the start or end. Add Shift
+to extend the selection. Option+Backspace and Option+Delete remove a word.
+Command+Backspace and Command+Delete clear to the start or end.
+
+Command+A selects all. Control+A and Control+E move to the start and end.
+Control+B and Control+F move one character at a time. Control+P and
+Control+N reach the start and end of a single line.
 
 #### Desktop input checks
 
@@ -571,7 +582,7 @@ Run the input checks without opening a window or building the renderer.
 Change the target to test another desktop configuration in Psi.
 
 ```sh
-omega run --tests --target linux_x86_64 --build-input input_tests.omg --build-input window_dependency.omg --build-input src/ui/keyboard.omg --build-input src/ui/geometry.omg --build-input src/ui/pointer.omg --build-input src/ui/text_cursor.omg --build-input src/views/output/output_command_state.omg --build-input tests/window_input.omg squalr/input_tests.omg
+omega run --tests --target linux_x86_64 --build-input input_tests.omg --build-input window_dependency.omg --build-input src/ui/keyboard.omg --build-input src/ui/geometry.omg --build-input src/ui/input_time.omg --build-input src/ui/pointer.omg --build-input src/ui/text_cursor.omg --build-input src/views/output/output_command_state.omg --build-input tests/window_input.omg squalr/input_tests.omg
 ```
 
 Keep the same input files and replace `run --tests --target linux_x86_64`
@@ -584,7 +595,7 @@ to run the checks another way.
 
 The `native_input` profile supports x86-64 and ARM64 on Windows, Linux and
 macOS. Run `build/window-input/omega-program` (on Windows, `omega-program.exe`)
-on the selected host. Exit code 0 means all six input checks passed.
+on the selected host. Exit code 0 means all input checks passed.
 The executable needs neither a display nor an Omega installation.
 
 The native frame check opens the same hidden Squalr client as the app,
@@ -1254,10 +1265,13 @@ double-click a word. Right-click the input for **Cut**, **Copy** and
 text or inserts at the caret. Line breaks become spaces. Press Enter
 to run the edited command.
 
-Use Ctrl+Left and Ctrl+Right to move by word. Hold Shift to extend the
-selection. Ctrl+Backspace and Ctrl+Delete remove the previous or next
-word. Ctrl+W also deletes the previous word. Ctrl+H removes one character.
-Ctrl+U clears back to the start of the line and Ctrl+K clears to the end.
+On Windows and Linux, use Ctrl+Left and Ctrl+Right to move by word.
+Hold Shift to extend the selection. Ctrl+Backspace and Ctrl+Delete remove
+the previous or next word.
+
+On all platforms, Ctrl+W deletes the previous word and Ctrl+H removes
+one character. Ctrl+U clears back to the start of the line and Ctrl+K
+clears to the end.
 
 Press Ctrl+Z to undo an edit. Ctrl+Y and Ctrl+Shift+Z redo it. A pause
 of one second separates groups of changes. Undo restores the text, caret

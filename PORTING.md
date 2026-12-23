@@ -796,7 +796,7 @@ Omega’s `DragCapture` holds the pointer while the left button is down.
 Capture loss cancels the drag without committing a drop. Escape, loss of focus and
 mode cancellation dismiss transient UI as well. If the provider refuses
 capture, the desktop cancels the drag immediately to avoid a stuck drag.
-Double clicks and Ctrl-based word editing follow
+Double clicks and word editing follow
 egui 0.33.3's `text_cursor_state.rs`. The editor walks word segments
 from unicode-segmentation 1.12.0, stops at periods and tests underscores
 and alphanumeric characters using the pinned Rust core properties.
@@ -832,7 +832,12 @@ Undo never submits a command to write project data.
 
 The desktop uses the window package's AppKit backend ID to select
 `SUPER` for Command shortcuts and selection clicks. Wayland, X11 and
-Win32 use `CONTROL`.
+Win32 use `CONTROL`. Single-line editors keep Control and Alt separate
+from that shortcut modifier, following egui 0.33.3's
+[cursor movement](https://github.com/emilk/egui/blob/0.33.3/crates/egui/src/text_selection/cursor_range.rs)
+and [deletion rules](https://github.com/emilk/egui/blob/0.33.3/crates/egui/src/widgets/text_edit/builder.rs).
+On AppKit, Option moves by word and Command moves to the line boundary.
+Command+W, Command+H, Command+U and Command+K leave the draft intact.
 
 The [Output menus](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/output/output_context_menu_view.rs)
 share the toolbar's 160-pixel minimum content width and 32-pixel rows.
