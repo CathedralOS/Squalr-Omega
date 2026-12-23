@@ -813,10 +813,11 @@ symbols in address order. Select a symbol to see its saved address and
 type. Use the pencil to rename it or the trash button to delete it.
 The group disappears when you remove its last symbol.
 
-In a narrow Symbol Tree, hover over a name to read the full label and
-size. Field tips also show the hexadecimal location. When the pencil
-and trash buttons disappear, right-click the row or press Shift+F10
-to open its menu.
+Icons beside field names identify the data type or saved layout.
+In a narrow row, the expand button takes the place of the layout icon.
+Hover over a name to read the full label and size. Field tips also show
+the hexadecimal location. When the pencil and trash buttons disappear,
+right-click the row or press Shift+F10 to open its menu.
 
 Use the wheel, scrollbar, Page Up or Page Down to scroll a short form.
 Tab and Shift+Tab bring the next or previous control into view. In a
@@ -1399,9 +1400,10 @@ the selected operator and row pixels, reopens the project, verifies the
 operator and right operand, and deletes the resolver. In a 180 × 112
 Symbol Tree it creates and renames a module, selects an `i8` field
 from the type menu, reopens the project and checks the saved type,
-row labels and tooltip before deleting the module. It reopens a layout
-with two arrays of unions, checks the next field's offset and changes a
-resolver to test ambiguous and unknown conditions. It also edits a module
+icon, row labels and tooltip before deleting the module. It reopens a
+layout with two arrays of unions and checks the next field's offset.
+It checks the icons and expand button in a 600 × 360 tree, then changes
+a resolver to test ambiguous and unknown conditions. It also edits a module
 and a standalone symbol, adds a layout and a resolver with a definition
 longer than 32 KiB, then forces a module rename to fail on disk. It checks
 the original name, layout order and registry generation before retrying

@@ -355,6 +355,12 @@ to the name. Below 184 it also moves the row actions into the context
 menu. Hovering a row shows its caption, size and, for a field, location.
 The column headings disappear when they would crowd out the first row.
 
+The tree shares the layout editor's type icons. A saved layout name
+takes precedence over a built-in type of the same name. Expandable rows
+show the type beside the expand button when the size column is visible
+and at least 64 logical pixels remain for the name. In a compact row
+the button keeps its hit area and takes the icon's place.
+
 Absolute claims appear in a final **Absolute / Unmapped** group, sorted
 by their full saved addresses. Equal addresses retain catalog order.
 There are no gap rows between standalone symbols. The group uses an
