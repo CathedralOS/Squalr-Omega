@@ -641,8 +641,9 @@ release and renders the docked desktop at 96 and 144 DPI. It samples
 all three frames and presents them in a temporary window. It also checks
 the dock drag preview over dark and light backgrounds at both scales,
 including its border, rounded corner, highlight and tab insertion marker.
-At both scales it checks the search icon, hint and caret, then verifies
-that typing removes the hint. Clicking the check mark, its padding or
+At both scales, it checks the type icons, fixed divider, hover tint and
+selection border in a scrolled Details Viewer. It also checks the search
+icon, hint and caret, then verifies that typing removes the hint. Clicking the check mark, its padding or
 the search icon leaves text selection alone. Dragging from the search
 box into the list selects whole Unicode characters. Double-clicking
 selects a word.
@@ -1027,12 +1028,15 @@ applying one.
 
 **Details Viewer** shows the selected item's stored properties. When you
 select several items, it shows the fields they share, in the order and
-with the values of the first selected row in the tree. The icon beside
-each property name shows its data type. Drag the highlighted divider to
-resize the name and value columns. Double-click it to restore automatic
-widths. With the viewer focused, Shift+Left and Shift+Right move the
-divider and Shift+Home resets it. Narrow columns hide icons to leave room
-for text. Use the wheel or scroll bar to browse longer lists.
+with the values of the first selected row in the tree. A blue border
+marks the selected field. The left column shows each property's type.
+The divider beside the icons is fixed.
+
+Drag the divider between names and values to resize those columns.
+Double-click it to restore automatic widths. With the viewer focused,
+Shift+Left and Shift+Right move the divider and Shift+Home resets it.
+Narrow columns hide icons to leave room for text. Use the wheel or
+scroll bar to browse longer lists.
 
 Click the value in a writable **Data Type** row or press Enter to search
 the session's built-in types, plugin types and saved layouts. For example,
@@ -1418,8 +1422,9 @@ It rejects a broken item, opens a nested project, checks expand,
 collapse and close, and
 reads back the folder, file, selection, inline rename, Add menu,
 empty-space menu and Close button pixels from the software renderer.
-It checks the Details Viewer divider and hover highlight, label, value, read-only previews,
-commit tooltip and the numeric and Boolean format menus. It also checks
+It checks the Details Viewer icon column, both dividers, row hover and
+selection border, label, value, read-only previews, commit tooltip and
+the numeric and Boolean format menus. It also checks
 the text border, format label and check mark in a 220-pixel pane.
 It verifies the nested preview and confirms that a nested field refuses
 an edit. It rejects a stale
