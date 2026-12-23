@@ -337,6 +337,19 @@ root names, expansion state and layout sizes. It borrows the catalog to
 build children for visible groups. Module-offset claims can supply a
 root even without a module record. That root is read-only.
 
+The [pinned Define Field view](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_tree/symbol_tree_define_field_view.rs)
+places the container and type selectors side by side. The software
+renderer stacks them below 254 logical pixels of pane width. Forms
+scroll independently of the tree and reveal the focused input on Tab.
+The new module, rename and field editors keep the action bar visible
+when at least one input fits under it. A delete prompt keeps the actions
+below its scrolling text and disables deletion when they cannot fit.
+
+At row widths below 268 logical pixels the tree gives the size column
+to the name. Below 184 it also moves the row actions into the context
+menu. Hovering a row shows its caption, size and, for a field, location.
+The column headings disappear when they would crowd out the first row.
+
 Absolute claims appear in a final **Absolute / Unmapped** group, sorted
 by their full saved addresses. Equal addresses retain catalog order.
 There are no gap rows between standalone symbols. The group uses an
