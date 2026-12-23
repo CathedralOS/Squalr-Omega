@@ -908,19 +908,25 @@ their original order. Short windows wrap the menu into two columns when
 there is room. Keyboard navigation continues down the first column and
 then down the second. Left and Right switch toolbar menus.
 
-The Rust About panel replaces the dock area and leaves the toolbar and
-footer visible. On the software desktop it covers the entire client and
-captures input until dismissed. The dock layout and drafts stay in memory. The link and Open Website button use the same fixed URL. A failed
-browser request leaves the panel open and shows an error.
+About replaces the dock between the live toolbar and the blue footer,
+as in the pinned `main_window_view.rs`. The layout and drafts stay in memory.
+The toolbar remembers the editor that had focus when the menu opened.
+Closing About restores that editor only if the pane is still active.
+An open toolbar menu receives clicks and keys before the card. Windows and
+Layout can update the dock behind About. The desktop's Select Project and
+Plugins shortcuts close About so the pane they focus is visible.
+The link and Open Website button use the same fixed URL. For pointer input
+the press and release must land on the same control. A failed browser
+request leaves the panel open and shows an error.
 
 The [Rust About panel](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/main_window/about_take_over_view.rs)
 reads the package version at compile time. This build displays the version
 from the pinned `squalr/Cargo.toml` and selects platform and architecture
 for the target. Update the version and the decoded `app_icon_small.png`
 in `squalr/src/ui/draw/logo.omg` when the pin changes. The software renderer
-uses square corners, the normal UI face and nearest-neighbor logo sampling.
-The logo shrinks or disappears in short clients so the controls still fit
-at the minimum window size.
+uses stepped corners for the ten-pixel card radius, the normal UI face
+and nearest-neighbor logo sampling. Short windows shrink or hide the logo
+and omit the subtitle when necessary to keep the controls accessible.
 
 The pinned egui 0.33.3 focus handling uses Tab, Shift+Tab, Enter and
 Space. The software desktop uses the same keys. Its focus order follows

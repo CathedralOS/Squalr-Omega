@@ -555,9 +555,10 @@ build/desktop-render/omega-program
 
 The same profile builds for `linux_arm64` and `windows_x86_64`. On Windows
 run `build/desktop-render/omega-program.exe`. It checks clipping, text and
-fractional scale boundaries. It opens Help → About, verifies the logo and
-buttons, closes the panel and renders the docked desktop at 96 and 144 DPI.
-It samples all three frames and presents them in a temporary window.
+fractional scale boundaries. It opens Help → About and checks the toolbar,
+footer, rounded card, logo and buttons. It closes the panel on button
+release and renders the docked desktop at 96 and 144 DPI. It samples
+all three frames and presents them in a temporary window.
 At both scales it checks that clicking Save avoids text selection, that
 a drag from the search box into the list selects whole Unicode characters,
 and that a double-click selects a word.
@@ -572,9 +573,13 @@ as Table...** writes the open project to `export/<project name>.json`
 and requests the system file manager. **File → Exit Squalr** closes the app.
 
 Choose **Help → About** to see the application version, platform and
-architecture. The website link and **Open Website** both request the
-default browser. Press Tab or Shift+Tab to move between the link and
-the buttons. **Close** or Esc returns to the same workspace.
+architecture. The toolbar stays available above the panel. The website
+link and **Open Website** both request the default browser. Press Tab or
+Shift+Tab to move between the link and the buttons. Esc closes an open
+menu first. **Close** or Esc on the panel returns to the workspace.
+If you opened About from a text field, you can resume typing when you
+return, provided the field is still visible. **File → Select Project**
+and **Plugins** leave About to show the selected pane.
 
 The blue title bar marks the pane with keyboard focus. A maximized
 pane keeps its blue title while you use the toolbar. Dragging a tab or
