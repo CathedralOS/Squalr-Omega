@@ -66,7 +66,8 @@ and upstream.json.
 - **GUI.** Finish Output dispatch for the remaining command groups.
   Connect the portable window startup to the full desktop on macOS.
   Port software drawing and Unicode text measurement to macOS.
-  Use the display scale, high-resolution backing buffers and minimum client size on Linux and macOS.
+  Use the display scale and high-resolution backing buffers on Linux and macOS.
+  Request the minimum client size on macOS.
   Verify resize, drag cancellation and double clicks on macOS.
   Preserve the X11 selection when a suspended `xclip` owner replies after
   the reader has timed out or Squalr has closed.

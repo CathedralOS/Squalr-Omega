@@ -473,10 +473,12 @@ with [shared slice access checks](https://github.com/CathedralOS/Omega/pull/2542
 for the borrowed pixel buffer. Squalr flushes its offscreen bitmap before
 Omega reads it. On Windows, a window wider or taller than 8192 pixels
 exceeds the portable surface limit and uses the [Win32 copy path](https://github.com/CathedralOS/Omega/pull/25400).
-Use [Omega's client size and monitor bindings](https://github.com/CathedralOS/Omega/pull/25716)
-to build the desktop or the frame check. Linux and macOS follow the client
-size reported by the window host. Windows uses its native DPI handling,
-message supplements and Shell folder dialog.
+Build the desktop and frame check with [Omega's client size and monitor bindings](https://github.com/CathedralOS/Omega/pull/25716)
+and [minimum size hints](https://github.com/CathedralOS/Omega/pull/26362).
+On Linux, Squalr requests a 1280 × 840 window with a 512 × 256 minimum.
+The desktop can override the minimum. Linux and macOS follow the reported
+client size. Windows uses its native DPI handling, message supplements and
+Shell folder dialog.
 
 Use an Omega compiler with [support for owned provider results](https://github.com/CathedralOS/Omega/pull/25765).
 The desktop receives the paste buffer from the platform clipboard provider.
@@ -1325,9 +1327,10 @@ The Windows desktop requests a 1280 × 840 client with a 512 × 256
 minimum in logical pixels, subject to the monitor's available space.
 The window follows the monitor's scale and draws into a 32-bit software
 bitmap at the client's physical resolution with Win32 GDI. Tabs use
-the measured title widths and wrap into rows when needed. Very short
-panes fit the tabs in one row. Windows measures and draws UTF-8 labels
-through `DrawTextW`. Glyph coverage depends on the installed fonts.
+the measured title widths and wrap into rows when needed. Short panes
+compress the rows to keep controls visible. Windows measures and draws
+UTF-8 labels through `DrawTextW`. Glyph coverage depends on the installed
+fonts.
 The desktop currently implements the project selector and tree, Struct Viewer,
 Symbol Tree, Symbol Layout Editor, Symbol Resolver Editor, Output, Plugins and Settings.
 In an empty Project Explorer, **Open project folder** opens the same
