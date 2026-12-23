@@ -442,8 +442,10 @@ Older compilers can consume a command option twice and reject a valid edit.
 The desktop uses [Omega window input](https://github.com/CathedralOS/Omega/pull/24265)
 for navigation, text editing, pointer motion, buttons and scrolling.
 The command bar, project name field and property editor share logical
-keys and edit UTF-8 at scalar boundaries. Each pane sets its own wheel
-step distance. Pixel and surface scroll events carry distances directly.
+keys and edit UTF-8 at scalar boundaries. On macOS, use Command for the
+desktop shortcuts and selection clicks shown with Ctrl below. Each pane
+sets its own wheel step distance. Pixel and surface scroll events carry
+distances directly.
 Squalr uses [`WindowHost::open_hidden`](https://github.com/CathedralOS/Omega/pull/25504) to prepare the titled client,
 restores its layout at the monitor's DPI, then calls `WindowHost::show`.
 The same host handles polling, frame submission and shutdown.
@@ -935,6 +937,13 @@ remove the reference. Choose **Default** to remove an explicit
 display format. Use **Save** in Symbol Layout Editor to write the draft
 to the project. Select an item in Project Explorer to return to its
 properties.
+
+In **Details Viewer**, **Symbol Tree**, **Symbol Layout Editor** and
+**Symbol Resolvers**, press Ctrl+Z to undo and Ctrl+Shift+Z or Ctrl+Y to
+redo. This restores the selection and text in the current field.
+Reopening a field starts a fresh history. Type and resolver search boxes
+keep their own history, so undoing a query updates the choices without
+applying one. Save and Apply still follow the usual steps.
 
 **Details Viewer** shows the selected item's stored properties. When you
 select several items, it shows the fields they share, in the order and
