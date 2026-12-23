@@ -490,6 +490,11 @@ The desktop can override the minimum. Linux and macOS follow the reported
 client size. Windows uses its native DPI handling, message supplements and
 Shell folder dialog.
 
+Use **Ctrl+Plus** or **Ctrl+=** to zoom in, **Ctrl+Minus** to zoom out and
+**Ctrl+0** to reset. On macOS, use Command in place of Ctrl. Zoom changes
+the whole desktop in 10% steps from 20% to 500% without resizing the
+window. Each launch starts at 100% of the monitor's scale.
+
 On X11, use `WINIT_X11_SCALE_FACTOR=1.25` to request 125% for a single
 launch. Otherwise Squalr reads the screen's `Xft/DPI` setting at startup,
 then falls back to the `Xft.dpi` resource and finally to 96 DPI.
@@ -1522,7 +1527,9 @@ For a Windows DPI check, build with
 `omega build --profile desktop_dpi_check squalr/build.omg` and run
 `squalr/build/omega-program.exe`. The check creates a hidden window on
 the current monitor, verifies the title and visibility, then draws offscreen
-at 100%, 125%, 150%, 175% and 200%. Exit code 0 confirms window sizing,
+at 100%, 125%, 150%, 175% and 200%. It also checks 90% and 110% zoom in
+one fixed client size and renders full frames at 20% and 500%.
+Exit code 0 confirms window sizing,
 scaled text, pixel coverage and clicks on the rendered checkbox. The check
 exercises capture loss, cancellation and shutdown. It posts Unicode characters
 and two F2 presses to the hidden window and checks that only the first

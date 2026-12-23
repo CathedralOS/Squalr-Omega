@@ -963,6 +963,15 @@ preference that fits the 8192-pixel limit on each axis, with a minimum of
 capacity. Fractional Wayland scaling and high-resolution backing buffers
 on AppKit remain open.
 
+Desktop zoom follows the keyboard shortcuts and limits in the pinned
+[egui 0.33.3 zoom handler](https://github.com/emilk/egui/blob/0.33.3/crates/egui/src/gui_zoom.rs).
+The session counts tenths above or below 100% and rounds the combined
+monitor scale and zoom to the nearest integer DPI. The native client size
+and Wayland buffer scale stay independent of zoom. Pointer events use the
+same rounded transform as drawing, including on Wayland where coordinates
+arrive in surface units. Zoom shortcuts are inactive during a drag to
+keep the anchor in the same coordinate system.
+
 The Windows host handles sent messages internally. The pump reads the
 window DPI and client size after dispatch, including when there is no
 queued message. On a DPI change, it preserves the logical size where
