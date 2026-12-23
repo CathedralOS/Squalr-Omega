@@ -1193,6 +1193,14 @@ their original order. Short windows wrap the menu into two columns when
 there is room. Keyboard navigation continues down the first column and
 then down the second. Left and Right switch toolbar menus.
 
+The [toolbar headings](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/toolbar_menu/toolbar_header_item_view.rs)
+and enabled commands activate on release. Pointer capture keeps a held
+command from switching to a neighboring menu. Release checks the original
+menu, row and bounds and whether Export is still available. A resize
+that moves the row cancels the click. Escape, lost capture and focus
+loss also cancel. Clicking outside still dismisses the popup on press
+and consumes the click. Keyboard activation remains immediate.
+
 About replaces the dock between the live toolbar and the blue footer,
 as in the pinned `main_window_view.rs`. The layout and drafts stay in memory.
 The toolbar remembers the editor that had focus when the menu opened.
