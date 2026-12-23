@@ -856,6 +856,13 @@ row pencil to rename it. In a narrow pane, hover over a clipped layout
 name to read the full name, kind, entry count and usage count. Hovering
 over the pencil identifies the rename action.
 
+When a dock is too short to show a full row, use the mouse wheel or
+drag the scrollbar to move through the whole form. Tab and Shift+Tab
+bring the focused input or row into view. The draft toolbar and the
+**Define Field** buttons stay visible when there is room. In a narrow
+union editor, the pencil opens **Edit fields** and **…** opens
+**Actions**. Hover over a button to see its function.
+
 For example, create a struct named `Point`, set **Size in bytes** to
 `8`, replace the first field with `x:f32` and use **+** to add `y:f32`.
 Choose the check mark to save. Another layout can now declare a field
@@ -1340,7 +1347,9 @@ the opening brace. The same project edits should pass.
 The check requires that root. It lists the empty directory, creates
 a project at the root and opens it with no arguments. In the layout
 editor it rejects an undersized struct, checks the leading and trailing
-gap pixels, cancels a field definition and saves the original offset.
+gap pixels, then scrolls the same draft in a 120-point dock. It checks
+that the toolbar, selected type and Cancel button paint inside the dock,
+cancels the field definition and saves the original offset.
 It reopens the layout, checks the padding and field filter, increases
 the size, defines a field in the new space and verifies it after another
 project reload. In a union it checks the indented rows and cancels a
