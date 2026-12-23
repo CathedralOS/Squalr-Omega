@@ -750,8 +750,12 @@ the 512 × 256 minimum or a change of scale.
 The frame check and desktop use the same viewport selection. On Linux
 and macOS the viewport follows the client size reported by Omega's
 window package. One X11 pixel, Wayland surface unit or AppKit point maps
-to one layout unit. Fractional scaling, high-resolution backing buffers
-and enforcing the minimum size on these hosts remain open.
+to one layout unit. On Linux, Squalr requests the pinned 512 × 256
+minimum before the first frame. X11 uses `WM_NORMAL_HINTS` and Wayland
+uses `xdg_toplevel.set_min_size`. If the desktop chooses a smaller size,
+layout and input still follow the actual client. Fractional scaling and
+high-resolution backing buffers remain open on both platforms. AppKit
+still needs a minimum client size.
 
 The Windows host handles sent messages internally. The pump reads the
 window DPI and client size after dispatch, including when there is no
@@ -844,8 +848,14 @@ Two cases need extra handling to keep the final tab reachable. For
 example, four 96-pixel tabs followed by two 160-pixel tabs fit in three
 rows of 288 pixels. The pinned loop takes two, two and one, omitting
 the sixth tab. Here the final row takes both remaining tabs and shrinks
-them proportionally to 144 pixels each. If the pane is too short for all
-the rows, it uses a single compressed row clipped to the available height.
+them proportionally to 144 pixels each.
+
+On short panes the port reserves at least half the space below the title
+for controls, except when even a single tab row needs more room. It
+compresses the tabs across the remaining rows. For example, at 512 × 256
+the default right pane fits five long tabs in three rows. The top left
+pane uses one row so its toolbar remains clickable. The same rectangles
+drive painting, selection and drag targets.
 
 Squalr selects its software renderer at build time. On Windows, GDI
 writes a top-down DIB. On Linux, Cairo writes an RGB24 image. Both
