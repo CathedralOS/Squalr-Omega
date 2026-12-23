@@ -403,9 +403,19 @@ pinned Rust usage count. A field that references the same resolver for
 both count and offset contributes two uses. The project limits of 64
 resolvers and 128 nodes per definition apply. The editor visits nodes
 in expression order and reuses the slots of replaced descendants.
-It edits signed 128-bit decimal literals, local fields, type sizes,
-all 18 binary operators and conditionals. Existing symbol and chain
-nodes retain their stored data until explicitly replaced.
+It edits signed 128-bit decimal literals, local fields, relative and
+global symbol fields, type sizes, all 18 binary operators and
+conditionals. The two symbol field kinds start with `Symbol.Field`.
+Global fields also start with the module name `module`. The editor
+trims the module and splits the path on dots, skipping empty segments.
+It preserves Unicode field names and formats offsets in uppercase hex.
+
+Each definition shares eight path slots between symbol and chain nodes.
+Replacing a branch can reuse its paths when no other branch needs them.
+A path edit must fit 64 links and 256 bytes of both input and display
+text. If the edit would overflow, the draft keeps the previous path.
+Longer saved paths are read-only. Existing chain nodes retain their
+stored data until explicitly replaced.
 
 The resolver list and expression tree share their selections with
 Details Viewer. List name changes go through the project upsert

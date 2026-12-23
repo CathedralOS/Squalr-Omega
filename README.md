@@ -830,6 +830,11 @@ resolver, select **Operation** and choose `*`. Select **Left**, choose
 Choose the check mark to save. Switching a node's type replaces its
 entire branch. Escape discards the draft.
 
+For a field such as `Weather.today`, choose **Relative Symbol** and
+enter the dotted name in **Relative Path**. Choose **Global Symbol**
+to enter a **Module** and **Path** separately. Tab moves from the
+module to the path. You can edit the same fields in **Details Viewer**.
+
 **Details Viewer** follows the resolver selection. Select a saved
 resolver and edit **Name** to rename it immediately. When a draft is
 open, select a node in the tree. Use the arrow beside **Type** or
