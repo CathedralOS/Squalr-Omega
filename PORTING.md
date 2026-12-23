@@ -480,6 +480,14 @@ as other layout edits. If a width is unknown, an offset needs a resolver
 or the expanded draft exceeds 64 entries, only adjacent sequential
 declarations can swap. Union variants move in declaration order.
 
+The desktop uses the two 36-point arrow buttons from the pinned
+`symbol_layout_field_row_view.rs`. Validation maps each declaration
+to its position in byte order so hovering and painting can use the
+same neighbors without parsing the text. A struct with unresolved
+positions keeps the sequential fallback in its context menu. Rows
+narrower than 184 logical pixels give the full width to the editor
+and keep movement in the menu.
+
 Define Field and Symbol Tree share the pinned two-column built-in
 grid, full-width project rows and type icons. Define Field keeps the
 grid visible inside the editor. The Rust version opens a popup.
