@@ -441,6 +441,15 @@ Hovering a clipped name or a row with a hidden summary reveals both in a
 tooltip. Project Explorer and the layout list share tooltip placement
 within the client area.
 
+The pinned [takeover panel](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_layout_editor/symbol_layout_editor_view/takeovers/takeover_panel.rs)
+scrolls the form vertically. Omega keeps the list scrollbar when at
+least one complete row fits below the controls. In shorter docks one
+scrollbar covers the entire form. The draft header or Define Field
+buttons stay fixed if that leaves 56 points for the other controls.
+The four field menu actions use two columns below 112 points of height.
+Narrow toolbars use icons with tooltips. The saved declaration and
+keyboard order are independent of the dock dimensions.
+
 The editor keeps one editable declaration per row and checks that
 stored fields can round-trip through the command grammar. Validation
 also prepares the field name, type preview and byte offset for display.
