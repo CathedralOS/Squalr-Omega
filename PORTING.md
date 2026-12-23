@@ -1191,6 +1191,18 @@ of the shared edge. Holding Shift as well splits the tab from its group.
 Moving and splitting ignore key repeats. The same drop operations
 preserve the selected tab and refresh newly exposed Settings and Plugins.
 The blue footer shows a shortcut hint during keyboard title navigation.
+
+The [pinned Details Viewer](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/struct_viewer/struct_viewer_view.rs)
+reserves 32 logical pixels for icons and at least 80 per text column
+while dragging. The software desktop applies these limits to the
+scrollable viewport, excluding its scrollbar. Below 192 pixels the
+minima no longer fit, so it retains proportional resizing from 10% to
+90%. The divider highlights on hover and during the drag. As a keyboard
+alternative, Shift+Left and Shift+Right move it by five percentage points
+per press. Shift+Home and a double-click on the divider restore automatic
+sizing, including the extra space for type pickers. The footer shows the
+shortcuts while the viewer has keyboard focus. Text editors and menus
+keep their own key handling.
 macOS uses Command for these operations.
 
 The Windows message loop reads Shift with `GetKeyState` for the queued

@@ -1012,8 +1012,10 @@ applying one.
 **Details Viewer** shows the selected item's stored properties. When you
 select several items, it shows the fields they share, in the order and
 with the values of the first selected row in the tree. The icon beside
-each property name shows its data type. Drag the divider to resize
-the name and value columns. Narrow columns hide icons to leave room
+each property name shows its data type. Drag the highlighted divider to
+resize the name and value columns. Double-click it to restore automatic
+widths. With the viewer focused, Shift+Left and Shift+Right move the
+divider and Shift+Home resets it. Narrow columns hide icons to leave room
 for text. Use the wheel or scroll bar to browse longer lists.
 
 Click the value in a writable **Data Type** row or press Enter to search
@@ -1314,7 +1316,7 @@ Press Enter to restore a maximized pane before rearranging it.
 | Symbol Tree | Up and Down select rows. Right expands a row or enters it. Left collapses an open row or selects its parent. Enter toggles expansion or defines a field in an unassigned range. Tab moves between form controls. Down opens the container or type menu. Type to filter types, use the arrows to select and press Enter to apply. Escape dismisses the menu. F2 renames a module, stored field or standalone symbol. Delete asks for confirmation. Menu or Shift+F10 opens row actions. Escape cancels. |
 | Symbol Resolvers | Up and Down select a resolver or expression node. Enter opens the selection. F2 renames a resolver and Delete asks for confirmation. Menu or Shift+F10 opens the row actions. Tab moves between controls. Left and Right change node type. Arrows select an operator. Enter in a text field saves the draft. Escape cancels. |
 | Symbol Layout Editor | Up and Down select a row. Enter edits the selected layout, F2 renames it and Delete asks for confirmation with Cancel selected. Tab moves between controls. Enter in a draft text field saves and Escape discards the draft. |
-| Details Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Menu or Shift+F10 opens choices or previews. Enter on a project Data Type opens the picker. F2 edits the full value. Symbol Tree details are read-only. Escape cancels. Enter applies layout and expression edits to their drafts or saves project properties across the selected files. |
+| Details Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Shift+Left and Shift+Right resize columns. Shift+Home restores automatic widths. Menu or Shift+F10 opens choices or previews. Enter on a project Data Type opens the picker. F2 edits the full value. Symbol Tree details are read-only. Escape cancels. Enter applies layout and expression edits to their drafts or saves project properties across the selected files. |
 | Project Explorer | Up and Down select a project. Home and End jump to either end. Page Up and Page Down move by a pane. F5 refreshes the list. Enter opens the selection. F2 starts a rename, Enter saves and Escape cancels. In the tree, Shift+Tab moves focus to Close. |
 | Element Scanner | Tab and Shift+Tab move between controls. Enter or Down opens the type, mode, format or comparison menu. Use the arrows to move, Enter or Space to select, and Escape to close. Left and Right also change a closed mode or format field. Ctrl+A, Ctrl+X, Ctrl+C and Ctrl+V work in value fields. |
 | Output log | Up and Down scroll by a line. Page Up and Page Down scroll by a pane. Home and End go to the oldest and newest messages. |
@@ -1392,7 +1394,7 @@ It rejects a broken item, opens a nested project, checks expand,
 collapse and close, and
 reads back the folder, file, selection, inline rename, Add menu,
 empty-space menu and Close button pixels from the software renderer.
-It checks the Details Viewer divider, label, value, read-only previews,
+It checks the Details Viewer divider and hover highlight, label, value, read-only previews,
 commit tooltip and the numeric and Boolean format menus. It also checks
 the text border, format label and check mark in a 220-pixel pane.
 It verifies the nested preview and confirms that a nested field refuses
