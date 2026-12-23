@@ -657,6 +657,10 @@ If a project is already open, it stays open. **File → Export Project
 as Table...** writes the open project to `export/<project name>.json`
 and requests the system file manager. **File → Exit Squalr** closes the app.
 
+The menu headings, commands and **Plugins** shortcut activate when you
+release the mouse over the same control. Drag away and release to cancel.
+With a menu open, move the pointer over another heading to switch menus.
+
 Choose **Help → About** to see the application version, platform and
 architecture. The toolbar stays available above the panel. The website
 link and **Open Website** both request the default browser. Press Tab or
