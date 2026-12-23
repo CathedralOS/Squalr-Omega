@@ -827,7 +827,15 @@ size. All deletion prompts start on **Cancel**.
 The **Symbol Resolvers** pane lists the open project's resolvers. **Uses**
 counts references in layout field counts and offsets. Double-click a
 resolver to edit it. Right-click a row for **Rename** and **Delete**,
-or use the pencil and trash buttons.
+or use the pencil and trash buttons. Hover over a clipped name to see
+the full ID and usage count, even when the **Uses** column is hidden.
+
+In a short dock, **Tree** shows the resolver ID and expression. Select
+a row and click **Node** to edit its type and value. Double-clicking a
+row or pressing Enter jumps straight to its input or operator. Tab and
+Shift+Tab switch views as you move between controls. Hover over the
+check mark to read a validation error. Correct an invalid value before
+changing nodes, or press Escape to discard the draft.
 
 To build an expression such as `count * 4`, click **+**, name the
 resolver, select **Operation** and choose `*`. Select **Left**, choose
@@ -1355,7 +1363,10 @@ the size, defines a field in the new space and verifies it after another
 project reload. In a union it checks the indented rows and cancels a
 scalar variant edit. It moves a field in one variant, renames the same
 field through a second variant and checks both changes after reopening.
-It rejects a duplicate ID and confirms deletion. It edits a module
+It rejects a duplicate ID and confirms deletion. It also uses the
+compact resolver editor to create a multiplication expression, checks
+the selected operator and row pixels, reopens the project, verifies the
+operator and right operand, and deletes the resolver. It edits a module
 and a standalone symbol, adds a layout and a resolver with a definition
 longer than 32 KiB, then forces a module rename to fail on disk. It checks
 the original name, layout order and registry generation before retrying
