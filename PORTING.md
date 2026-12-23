@@ -472,6 +472,16 @@ The layout editor stores the pinned split boundaries as adjacent
 `unassigned[n]` declarations. Splitting gives the first row half the
 bytes rounded down. Defining a field preserves any leading and trailing
 bytes and checks that the replacement fits before altering the draft.
+
+The visible rows follow the pinned `symbol_layout_draft_field_tree_view.rs`.
+For known struct spans the editor maps each row to a declaration or to
+an implicit gap. Selecting a gap, inspecting it in Details Viewer or
+cancelling Define Field leaves the original draft intact. Moving,
+splitting, merging or defining a range prepares the replacement
+declarations in byte order before publishing them together. Unresolved
+structs and unions keep their declaration order. A draft with more than
+64 expanded rows falls back to declarations.
+
 Move actions find the next field or unassigned range in byte order,
 breaking ties by declaration order as in the pinned Rust editor.
 The Omega editor rewrites the draft in that order and keeps separate
