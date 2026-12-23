@@ -889,12 +889,18 @@ the desktop saves the open project only after an enablement or priority
 request reports a change. The message loop finishes the save before
 processing the next input. Opening a project refreshes the visible list.
 
-On Windows and Linux, Plugins uses the pinned 28-pixel toolbar, 88-pixel
-rows and 132-pixel details area. When the pane is short, the list gets
-the first row of space. The description takes one or two lines according
-to the font and available space. Only complete detail rows are drawn.
-The 36-pixel refresh button and the priority controls use the pinned
-navigation icons. The context menu and rows dim unavailable directions.
+The desktop Plugins pane follows the pinned
+[plugin list and details](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/plugins/plugins_view.rs)
+with a 28-pixel toolbar, 88-pixel rows and a 132-pixel details area.
+When the pane is short, the list gets the first row of space. Each
+status label wraps with its value when it fits on a new line. Longer
+text, including unbroken plugin IDs, wraps at UTF-8 character boundaries.
+The port adds a separate scrollbar and Page Up and Page Down for details
+that exceed the available height. Its hit area is valid only for the
+selection and bounds used for the last paint.
+
+The refresh button, checkbox and priority arrows use the pinned tooltips.
+The context menu and rows dim unavailable directions.
 The toolbar uses the desktop's open-project state to show the warning
 about unsaved changes. The synchronous refresh has no loading spinner.
 
