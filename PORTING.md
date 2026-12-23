@@ -486,6 +486,13 @@ display count, activation and offset selectors search the project's
 saved resolver IDs. The picker retains indices into the active list
 and closes when the projection changes. Resolver searches ignore
 ASCII case.
+
+The software viewer draws type icons beside stored property names.
+Symbol fields show type, pointer size and operator icons beside the
+selected value and in the picker, keeping the label column available
+for long names. The Rust viewer uses a separate icon column. The port
+hides icons when the remaining cell is narrower than 80 logical pixels.
+
 The port infers element kind from the selected type ID. It exposes layout name and size
 in the same draft. A zero or malformed fixed length stays in the editor
 for correction. The pinned Rust editor clamps it to one.
