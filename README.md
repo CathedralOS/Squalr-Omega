@@ -933,9 +933,10 @@ properties.
 
 **Details Viewer** shows the selected item's stored properties. When you
 select several items, it shows the fields they share, in the order and
-with the values of the first selected row in the tree. Drag the divider
-to resize the name and value columns. Use the wheel or scroll bar to
-browse longer lists.
+with the values of the first selected row in the tree. The icon beside
+each property name shows its data type. Drag the divider to resize
+the name and value columns. Narrow columns hide icons to leave room
+for text. Use the wheel or scroll bar to browse longer lists.
 
 Click the format button to preview a field’s saved value, even when
 the field is read-only. Numbers offer **BIN**, **DEC** and **HEX**.
