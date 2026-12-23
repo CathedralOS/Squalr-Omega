@@ -849,7 +849,9 @@ and stay in the draft until you save it in Symbol Resolvers.
 unions. Filter by layout ID or field declaration. The Uses column counts
 references in symbol claims, module fields and other layouts. Choose
 **New layout** to add one, double-click a row to edit it or use the
-row pencil to rename it.
+row pencil to rename it. In a narrow pane, hover over a clipped layout
+name to read the full name, kind, entry count and usage count. Hovering
+over the pencil identifies the rename action.
 
 For example, create a struct named `Point`, set **Size in bytes** to
 `8`, replace the first field with `x:f32` and use **+** to add `y:f32`.

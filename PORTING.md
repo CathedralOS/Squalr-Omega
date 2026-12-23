@@ -432,6 +432,15 @@ The desktop Symbol Layout Editor uses the project catalog and the
 same upsert and delete executors as Output. The list caches IDs and
 reference counts. A project switch or a catalog mutation reloads the
 list and discards the old draft. Read-only commands preserve it.
+
+As in the pinned [layout row](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_layout_editor/symbol_layout_editor_view/rows/symbol_layout_row_view.rs),
+each summary sits beside the rename button. The software painter measures
+the summary in the active font and gives the remaining width to the name.
+If that would leave fewer than 96 pixels of text, the name gets the row.
+Hovering a clipped name or a row with a hidden summary reveals both in a
+tooltip. Project Explorer and the layout list share tooltip placement
+within the client area.
+
 The editor keeps one editable declaration per row and checks that
 stored fields can round-trip through the command grammar. Validation
 also prepares the field name, type preview and byte offset for display.
