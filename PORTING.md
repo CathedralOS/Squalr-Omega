@@ -1277,6 +1277,16 @@ intact. Opening the pane or switching tabs still reads all three lists.
 Sliders update the engine while dragging and save the final value on
 release, loss of capture or exit.
 
+The desktop uses the pinned [Settings tabs](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/tab_menu/tab_menu_view.rs)
+and [group box](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/groupbox.rs)
+geometry. Each tab is 96 by 28 logical points. Below 288 points the tabs
+share the available width so all three remain reachable. A matching release
+switches the category and refreshes the values. General and Scan use groups
+up to 412 points wide. Memory fills the available width. The border starts
+halfway down the title, with 12 points of padding around the controls.
+The port reserves space for the scrollbar and uses a fixed 24-point title
+line with the desktop heading font.
+
 The pinned Memory view ties both query checkboxes to the same boolean.
 The port makes the alternatives exclusive. All memory clears
 `only_query_usermode` and user-mode memory sets it. The custom range row

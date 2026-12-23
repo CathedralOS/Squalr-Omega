@@ -1310,6 +1310,9 @@ the toolbar warns that changes last only for the session. Open a project
 to save changes to plugin enablement and priority automatically.
 
 Select **Settings** in the upper middle group. **Memory** opens first.
+The category tabs stay at the top as you scroll through groups of related
+controls. Press and release on the same tab to switch categories. Drag off
+the tab before releasing to keep your current settings and scroll position.
 Click rows to toggle protection and memory type filters or choose between
 all memory and user-mode memory. **General** controls the engine request
 delay. **Scan** controls page size, read intervals, project file watching,
