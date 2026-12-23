@@ -871,6 +871,14 @@ A question mark means the editor cannot determine the position yet.
 Select a field to edit its full declaration. When space is limited,
 the editor keeps the name visible first.
 
+For structs with known field sizes and offsets, the draft shows the
+fields in byte order. Unused space appears immediately as an
+`UNASSIGNED` row. For example, in a 16-byte struct with only
+`Peak:u32 @ +4`, the first four bytes and the last eight bytes are
+available. Select either range to see its offset and size in Details
+Viewer. Double-click the range or press Enter to define a field in it.
+Cancel leaves the existing declarations unchanged.
+
 In a layout draft, use **Actions**, right-click a row or press Shift+F10.
 **Split Range** divides an unassigned row in half. **Merge with Above**
 and **Merge with Below** join adjacent unassigned rows. Double-click an
@@ -1313,9 +1321,11 @@ To exercise the multi-page settings reader, add 8800 spaces before
 the opening brace. The same project edits should pass.
 The check requires that root. It lists the empty directory, creates
 a project at the root and opens it with no arguments. In the layout
-editor it rejects an undersized struct, saves one with an explicit
-offset, reopens it, checks the padding and field filter, rejects a
-duplicate ID and confirms deletion. It edits a module
+editor it rejects an undersized struct, checks the leading and trailing
+gap pixels, cancels a field definition and saves the original offset.
+It reopens the layout, checks the padding and field filter, increases
+the size, defines a field in the new space and verifies it after another
+project reload. It rejects a duplicate ID and confirms deletion. It edits a module
 and a standalone symbol, adds a layout and a resolver with a definition
 longer than 32 KiB, then forces a module rename to fail on disk. It checks
 the original name, layout order and registry generation before retrying
