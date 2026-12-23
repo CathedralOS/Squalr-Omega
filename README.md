@@ -473,13 +473,19 @@ with [shared slice access checks](https://github.com/CathedralOS/Omega/pull/2542
 for the borrowed pixel buffer. Squalr flushes its offscreen bitmap before
 Omega reads it. On Windows, a window wider or taller than 8192 pixels
 exceeds the portable surface limit and uses the [Win32 copy path](https://github.com/CathedralOS/Omega/pull/25400).
-Build the desktop and frame check with [Omega's Wayland buffer scaling](https://github.com/CathedralOS/Omega/pull/26379).
-It includes the [client size and monitor bindings](https://github.com/CathedralOS/Omega/pull/25716)
+Build the desktop and frame check with [Omega's X11 resource and sizing support](https://github.com/CathedralOS/Omega/pull/26391).
+It includes [Wayland buffer scaling](https://github.com/CathedralOS/Omega/pull/26379),
+[client size and monitor bindings](https://github.com/CathedralOS/Omega/pull/25716)
 and [minimum size hints](https://github.com/CathedralOS/Omega/pull/26362).
 On Linux, Squalr requests a 1280 × 840 window with a 512 × 256 minimum.
 The desktop can override the minimum. Linux and macOS follow the reported
 client size. Windows uses its native DPI handling, message supplements and
 Shell folder dialog.
+
+X11 reads `Xft.dpi` when the window opens. At 144 DPI the client starts
+at 1920 × 1260 pixels and requests a 768 × 384 minimum. To override the
+scale for a single launch, use `WINIT_X11_SCALE_FACTOR=1.25` for 125%.
+The desktop defaults to 96 DPI if neither setting supplies a usable value.
 
 Wayland uses the display's integer scale when drawing. At 2×, the initial
 1280 × 840 layout uses a 2560 × 1680 pixel buffer. Text stays sharp and
@@ -547,7 +553,7 @@ Run with a desktop session on the selected host. Exit code 77 means the
 window could not open.
 
 ```sh
-omega build --target linux_x86_64 --build-dir build/window-frame --build-input frame_tests.omg --build-input display_dependency.omg --build-input src/ui/viewport.omg --build-input src/ui/windows_display.omg --build-input src/ui/geometry.omg --build-input src/ui/dpi.omg --build-input window_dependency.omg --build-input src/ui/draw/frame_presentation.omg --build-input src/ui/window_startup.omg --build-input tests/window_frame.omg squalr/frame_tests.omg
+omega build --target linux_x86_64 --build-dir build/window-frame --build-input frame_tests.omg --build-input display_dependency.omg --build-input src/ui/viewport.omg --build-input src/ui/linux_display.omg --build-input src/ui/windows_display.omg --build-input src/ui/geometry.omg --build-input src/ui/dpi.omg --build-input window_dependency.omg --build-input src/ui/draw/frame_presentation.omg --build-input src/ui/window_startup.omg --build-input tests/window_frame.omg squalr/frame_tests.omg
 build/window-frame/omega-program
 ```
 

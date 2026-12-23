@@ -66,8 +66,10 @@ and upstream.json.
 - **GUI.** Finish Output dispatch for the remaining command groups.
   Connect the portable window startup to the full desktop on macOS.
   Port software drawing and Unicode text measurement to macOS.
-  Support display scaling on X11 and macOS, fractional scaling on Wayland
-  and moving between outputs on older Wayland compositors.
+  Read XSettings and RandR monitor scales on X11 and update the scale
+  when the window moves between monitors. Support scaling on macOS,
+  fractional scaling on Wayland and moving between outputs on older
+  Wayland compositors.
   Request the minimum client size on macOS.
   Verify resize, drag cancellation and double clicks on macOS.
   Preserve the X11 selection when a suspended `xclip` owner replies after
