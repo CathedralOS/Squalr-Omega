@@ -1268,10 +1268,12 @@ module, `ps delete-layout` with a type ID or `ps delete-resolver` with
 a resolver ID.
 
 Click to place the caret, drag or Shift-click to select text, or
-double-click a word. Right-click the input for **Cut**, **Copy** and
-**Paste**. Cut and Copy require a selection. Paste replaces selected
-text or inserts at the caret. Line breaks become spaces. Press Enter
-to run the edited command.
+double-click a word. To select more than fits on screen, hold the pointer
+past either end of the input while dragging. The text scrolls until you
+move back inside, release the button or reach the end of the text.
+Right-click the input for **Cut**, **Copy** and **Paste**. Cut and Copy
+require a selection. Paste replaces selected text or inserts at the
+caret. Line breaks become spaces. Press Enter to run the edited command.
 
 On Windows and Linux, use Ctrl+Left and Ctrl+Right to move by word.
 Hold Shift to extend the selection. Ctrl+Backspace and Ctrl+Delete remove
@@ -1318,7 +1320,8 @@ engine session.
 
 In an active project name, property, symbol editor or picker search box,
 click to place the caret, drag to select text, or Shift-click to extend
-the selection. You can drag past the edge of the field and release there.
+the selection. Hold the pointer beyond either edge to keep scrolling
+through a long name or query without moving the mouse.
 Double-click a word to select it.
 
 Press Tab or Shift+Tab to move the blue focus outline. The toolbar comes
