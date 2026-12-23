@@ -924,9 +924,17 @@ panes and dividers have no hit areas until the user restores the layout.
 The maximized window follows tab selection and stays out of the settings
 file. Closing the maximized tab also restores the layout.
 
-The renderer uses a solid outline for the split preview and a bar for
-insertion between tabs. The desktop uses the pinned 24-pixel drag
-threshold. The Windows menu toggles visibility without deleting the
+After a 24-pixel drag the desktop paints the pinned
+[drop previews and buttons](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/docking/dock_root_view.rs#L159-L235)
+over the visible panes. GDI stretches one solid pixel per color with
+constant alpha. Cairo uses an RGBA source. The fill and highlight use
+disjoint horizontal strips within each layer so the corners do not
+darken from overlapping draws. Corners use whole logical pixels and the
+1.5-pixel outer preview stroke rounds to two. The
+[tab marker](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/docking/docked_window_footer_view.rs#L551-L575)
+takes 7% of the tab width, bounded to 6–10 pixels and clipped to the tab.
+
+The Windows menu toggles visibility without deleting the
 window or its saved ratio.
 A hidden active tab yields to the first visible sibling. A split divides
 the available space among visible children in proportion to their weights.

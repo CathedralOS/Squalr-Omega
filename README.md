@@ -572,7 +572,9 @@ run `build/desktop-render/omega-program.exe`. It checks clipping, text and
 fractional scale boundaries. It opens Help → About and checks the toolbar,
 footer, rounded card, logo and buttons. It closes the panel on button
 release and renders the docked desktop at 96 and 144 DPI. It samples
-all three frames and presents them in a temporary window.
+all three frames and presents them in a temporary window. It also checks
+the dock drag preview over dark and light backgrounds at both scales,
+including its border, rounded corner, highlight and tab insertion marker.
 At both scales it checks that clicking Save avoids text selection, that
 a drag from the search box into the list selects whole Unicode characters,
 and that a double-click selects a word.
@@ -609,10 +611,12 @@ it. Double-click again or use the square button to restore the split
 layout. You can switch tabs while maximized. The next launch always
 opens the split layout.
 
-Drag a divider to resize adjacent panes. Drag a title bar or tab at
-least 24 pixels to show the drop buttons. The center button joins a
-group and the four outer buttons split it. Drop on the left or right
-half of another tab to insert before or after it. Press Esc or release
+Drag a divider to resize adjacent panes. Drag a title or tab at least
+24 pixels to show the drop buttons. Hover over the center button to
+preview joining a group or an outer button to preview a split. The
+translucent blue area shows where the pane will go. Over a tab, a blue
+stripe marks insertion before or after it. Release to drop, or press
+Esc or release outside a target to cancel.
 outside a target to cancel.
 
 Use **X** to hide the active tab. Open **Windows** to hide or show any
