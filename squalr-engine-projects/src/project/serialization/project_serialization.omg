@@ -2,6 +2,7 @@ use {system}/virtual_memory/virtual_memory.omg as vm;
 use {omega}/language/core/math/nat.omg;
 use {omega}/language/core/collections/byte_observation.omg;
 use src/project/serialization/directory_entry.omg;
+use {system}/filesystem/platforms/posix/directory_records.omg as records;
 use {omega}/language/core/authority/filesystem_authority.omg;
 use {squalr_engine_api}/src/structures/projects/project.omg;
 use {squalr_engine_api}/src/structures/projects/project_items/built_in_types/project_item_type_directory.omg;
@@ -648,10 +649,18 @@ machine load_project_tree(
         crashes? Trap {
         mutable root_path: [u8; 512];
         let root_len: u64 = resolve_project_root_directory_path(project_directory_path, @mutable root_path);
-        let dir_fd: i32 = |project_info_serialization|::posix_open_plain(project_directory_path, 0);
-        transition root_len <= 512 && dir_fd >= 0 {
-            true -> blocks? root_make(dir_fd, root_path, root_len, context),
-            _ -> (false)
+        transition root_len <= 512 && project_directory_path.length > 0 && |byte_observation|::no_nul(project_directory_path) {
+            true -> {
+                let dir_fd: i32 = |posix_filesystem_host|::PosixFilesystemHost::open(
+                    project_directory_path as + |filesystem_host|::Path,
+                    |directory_entry|::Host::layout().directory
+                );
+                transition dir_fd >= 0 {
+                    true -> blocks? root_make(dir_fd, root_path, root_len, context),
+                    false -> false
+                }
+            },
+            false -> false
         }
     }
 
@@ -666,7 +675,7 @@ machine load_project_tree(
         terminates?
         crashes? Abort
         crashes? Trap {
-        let root_fd: i32 = |posix_filesystem_host|::PosixFilesystemHost::open_at(dir_fd, "project_items", 0);
+        let root_fd: i32 = |posix_filesystem_host|::PosixFilesystemHost::open_at(dir_fd, "project_items", |directory_entry|::Host::layout().directory);
         transition root_fd >= 0 {
             true -> blocks? root_insert(dir_fd, root_path, root_len, context, root_fd),
             _ -> blocks? root_create(dir_fd, root_path, root_len, context)
@@ -703,7 +712,7 @@ machine load_project_tree(
         terminates?
         crashes? Abort
         crashes? Trap {
-        let root_fd: i32 = |posix_filesystem_host|::PosixFilesystemHost::open_at(dir_fd, "project_items", 0);
+        let root_fd: i32 = |posix_filesystem_host|::PosixFilesystemHost::open_at(dir_fd, "project_items", |directory_entry|::Host::layout().directory);
         transition root_fd >= 0 {
             true -> blocks? root_insert(dir_fd, root_path, root_len, context, root_fd),
             _ -> close_dir(dir_fd)
@@ -792,19 +801,41 @@ machine load_project_tree(
         let length: u64 = context.directories[top].length;
         transition {
             offset < length && length <= 512 -> {
-                let entry: |directory_entry|::DirentEntry = |directory_entry|::parse_linux_dirent(@context.directories[top].records[..], length, offset);
-                transition entry.valid && entry.next_off > offset && entry.next_off <= length && entry.name_len <= 256 {
-                    true -> {
-                        // Commit the parent's continuation before descending.
-                        context.directories[top].offset = entry.next_off;
-                        let opened: OpenChild = open_child(context, top, entry.kind, @entry.name[0..entry.name_len]);
-                        transition opened {
-                            OpenChild::Skip -> blocks? walk(context),
-                            OpenChild::Refused -> (false),
-                            OpenChild::Opened { fd, path_length, json } -> blocks? inspect_child(context, fd, path_length, json)
+                let layout: |directory_entry|::Layout = |directory_entry|::Host::layout();
+                transition |directory_entry|::parse(layout, @context.directories[top].records[0..length], offset) {
+                    |records|::DirectoryRecord::Malformed -> false,
+                    |records|::DirectoryRecord::Dot { next } -> {
+                        transition next > offset && next <= length {
+                            true -> {
+                                context.directories[top].offset = next;
+                                blocks? walk(context)
+                            },
+                            false -> false
                         }
                     },
-                    false -> (false)
+                    |records|::DirectoryRecord::Child { next, name_start, name_length, dtype } -> {
+                        transition next > offset && next <= length && name_start < next && name_length < next - name_start {
+                            true -> {
+                                // Keep the parent's batch intact while using the borrowed name.
+                                context.directories[top].offset = next;
+                                let opened: OpenChild = open_child(
+                                    @context.project,
+                                    @mutable context.pending_child,
+                                    context.directories[top].item_index,
+                                    context.directories[top].fd,
+                                    dtype,
+                                    @context.directories[top].records[name_start..name_start + name_length],
+                                    layout.nonblocking
+                                );
+                                transition opened {
+                                    OpenChild::Skip -> blocks? walk(context),
+                                    OpenChild::Refused -> false,
+                                    OpenChild::Opened { fd, path_length, json } -> blocks? inspect_child(context, fd, path_length, json)
+                                }
+                            },
+                            false -> false
+                        }
+                    }
                 }
             },
             offset == length -> blocks? fill(context, top),
@@ -843,29 +874,28 @@ machine load_project_tree(
     }
 
     machine open_child(
-        context: @mutable ProjectLoadContext,
-        top: u64,
+        project: @|project|::Project,
+        child_path: @mutable [u8; 512],
+        index: u64,
+        directory_fd: i32,
         kind: u8,
-        name: @[u8]
-    ) -> OpenChild
-        requires top < 256 {
+        name: @[u8],
+        nonblocking: i32
+    ) -> OpenChild {
         // A directory can have a .json suffix. Follow links and check
         // unknown directory entries before interpreting the extension.
         let json: bool8 = is_project_item_file_path(name);
         transition {
-            |directory_entry|::is_dot_or_dotdot(name) -> OpenChild::Skip,
             kind != 0 && kind != 4 && kind != 10 && !json -> OpenChild::Skip,
             kind != 0 && kind != 4 && kind != 8 && kind != 10 -> OpenChild::Refused,
             _ -> {
-                let index: u64 = context.directories[top].item_index;
-                let pair: @|project_item_pair|::ProjectItemPair = |project|::project_get_project_item_pair(@context.project, index);
+                let pair: @|project_item_pair|::ProjectItemPair = |project|::project_get_project_item_pair(project, index);
                 let path: @[u8] = |project_item_ref|::project_item_ref_get_project_item_path(@pair.project_item_ref);
                 transition path.length < 512 && name.length <= 511 - path.length {
                     true -> {
-                        let length: u64 = append_path_component(path, name, @mutable context.pending_child);
-                        // Linux O_NONBLOCK prevents a link to a FIFO from
-                        // stalling the walk before we can inspect its mode.
-                        let fd: i32 = |posix_filesystem_host|::PosixFilesystemHost::open_at(context.directories[top].fd, name, 2048);
+                        let length: u64 = append_path_component(path, name, child_path);
+                        // Do not block on a FIFO before checking its mode.
+                        let fd: i32 = |posix_filesystem_host|::PosixFilesystemHost::open_at(directory_fd, name, nonblocking);
                         transition {
                             fd >= 0 -> OpenChild::Opened { fd: fd, path_length: length, json: json },
                             kind == 10 && !json -> OpenChild::Skip,
