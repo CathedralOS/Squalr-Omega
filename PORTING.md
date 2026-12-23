@@ -638,11 +638,20 @@ Only successful deletion sends the project-deleted notification.
 The desktop Output view reads the session ring directly. It caches each
 message's height in its first retained slot. Appends update new messages
 and any partial messages at the ends of the ring. Width and DPI changes
-recalculate all heights. The same text goes to measurement and painting
-with DrawTextW on Windows and Pango on Linux and macOS. As in the pinned
+recalculate all heights. Measurement, painting and pointer hits use the same
+UTF-8 line breaks. The log and multiline fields share a word wrapper that
+uses host glyph widths. Breaks can differ from egui, particularly for text
+without spaces. As in the pinned
 `output_view.rs`, severity controls the color and the view follows the end
 of the log until the reader scrolls away. The prompt uses the bottom 28
 logical pixels, with four pixels between it and the log.
+
+The pinned desktop renders each message as a selectable egui label. In
+Omega the log tracks the first record's sequence number and a byte offset
+in the joined message at each end of a selection. Evicting either endpoint
+clears the selection before a reused slot can point at unrelated text.
+The copy shortcut joins selected messages with a line feed. Continuations
+and display wraps add no bytes. The context menu still copies the full log.
 
 The desktop and TUI share the growable edit buffer in the engine API.
 The desktop keeps the 128 most recent commands followed by the editable
