@@ -637,6 +637,13 @@ so a drag can start immediately. [egui counts completed clicks](https://github.c
 and also distinguishes triple clicks. Squalr consumes the pair and has
 no separate triple-click action.
 
+The layout filter and type and resolver pickers follow the pinned
+[SearchBoxView](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/search_box.rs).
+The tinted 16-pixel icon and its padding take 32 logical pixels. The
+software renderer omits the icon in rows narrower than 96 pixels to leave
+room for the query. Drawing and pointer selection use the same field
+bounds. Hints disappear on the first character and never enter the draft.
+
 Desktop text fields use the rendered font and horizontal scroll offset to
 locate the nearest caret position at a UTF-8 scalar boundary. Project names,
 properties, symbol editors and picker searches share the same focused field

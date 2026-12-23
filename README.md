@@ -575,9 +575,11 @@ release and renders the docked desktop at 96 and 144 DPI. It samples
 all three frames and presents them in a temporary window. It also checks
 the dock drag preview over dark and light backgrounds at both scales,
 including its border, rounded corner, highlight and tab insertion marker.
-At both scales it checks that clicking Save avoids text selection, that
-a drag from the search box into the list selects whole Unicode characters,
-and that a double-click selects a word.
+At both scales it checks the search icon, hint and caret, then verifies
+that typing removes the hint. It also checks that clicking Save or the
+search icon avoids text selection, that dragging from the search box
+into the list selects whole Unicode characters and that double-clicking
+selects a word.
 Exit code 0 means all frames passed. Exit code 77 means the window could
 not open. The check leaves projects and settings alone.
 
