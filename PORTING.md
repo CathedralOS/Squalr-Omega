@@ -1157,7 +1157,12 @@ file. Closing the maximized tab also restores the layout.
 The desktop requests the pinned [divider cursors](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/docking/docked_window_view.rs#L106-L148)
 and [drop feedback](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/docking/dock_root_view.rs#L150-L152)
 through Omega's window package. The split keeps its resize axis during
-capture. The tab drag uses the same target as the painted preview.
+capture. As in the pinned [dock footer](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/docking/docked_window_footer_view.rs),
+pressing an inactive tab leaves the selected pane and alerts intact.
+Releasing on the original tab selects it. Once the drag crosses the
+threshold, only a valid drop changes the layout. The drop uses the same
+target as the painted preview. The title buttons capture independently
+and require release on the same button of the same pane.
 Squalr chooses the shape after input dispatch, even on motion that
 does not redraw the surface. The available system shapes vary by host.
 For example, Windows uses the same hand for links and draggable titles.
