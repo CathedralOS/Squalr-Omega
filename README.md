@@ -727,8 +727,10 @@ Ctrl+Z cannot reverse a saved rename.
 
 The trash button in **Edit project** discards the draft and asks you to
 confirm deletion of the original folder. You can also use the toolbar
-trash button or press Delete on the selected row. **Cancel** has focus
-initially. Press Escape to dismiss the prompt. **Confirming Delete
+trash button or press Delete on the selected row. Check the project name
+and directory before you confirm. Hover over the directory to see a
+wider path preview. **Cancel** has focus initially. Press Escape to
+dismiss the prompt. **Confirming Delete
 permanently removes the project directory and all its files.**
 
 Double-click a project or select it and press Enter to open its item tree.
