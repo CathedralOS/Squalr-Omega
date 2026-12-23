@@ -797,8 +797,11 @@ to grow or shrink a range from the same starting item. With no row
 focused, Down starts at the first row and Up starts at the last.
 
 Drag a selected row to move the group. A line marks an insertion before
-or after a row. A box marks a destination folder. Drop below the list to
-move items to the end of the project root. Escape cancels the drag.
+or after a row. A box marks a destination folder. Use the wheel while
+dragging, or hold the pointer just inside the top or bottom of the list
+to scroll. Move toward the middle to stop scrolling. Release over the
+marker to move the selection, or press Escape to cancel. Drop below
+the last row to move items to the end of the project root.
 A move never overwrites an existing name. If only some items move, the
 tree refreshes and shows **Move incomplete**.
 
