@@ -116,10 +116,15 @@ preference on address and pointer items. Windows Output and the Linux
 CLI can edit `freeze_display_format` directly. Connecting the viewer
 menu to this hidden property still requires runtime value projection.
 
-The Windows viewer shows **Save** while a value is being edited. The
-pinned viewer uses a check mark beside writable fields. The Windows
-button hides when it would crowd out the input or the format label.
-Submitting by mouse and pressing Enter use the same edit dispatcher.
+Clicking a writable project value starts a draft with its text selected.
+The pinned viewer shows a 28-pixel check mark on every writable value.
+The port shows it during an edit and ignores a second click from the
+opening double-click if the button has appeared under the pointer.
+Symbol edits apply to their draft. Project edits use the same dispatcher
+as Enter. Drawing and pointer selection share the text bounds, excluding
+both buttons and the gaps between them. At 97 logical pixels the value
+column fits the input, a compact format label and the check mark. Below
+that width the format selector takes priority and Enter still submits.
 
 Like the pinned details callback, the editor parses one value from the
 first field and applies it to the selected paths in tree order. It

@@ -625,9 +625,9 @@ all three frames and presents them in a temporary window. It also checks
 the dock drag preview over dark and light backgrounds at both scales,
 including its border, rounded corner, highlight and tab insertion marker.
 At both scales it checks the search icon, hint and caret, then verifies
-that typing removes the hint. It also checks that clicking Save or the
-search icon avoids text selection, that dragging from the search box
-into the list selects whole Unicode characters and that double-clicking
+that typing removes the hint. Clicking the check mark, its padding or
+the search icon leaves text selection alone. Dragging from the search
+box into the list selects whole Unicode characters. Double-clicking
 selects a word.
 Exit code 0 means all frames passed. Exit code 77 means the window could
 not open. The check leaves projects and settings alone.
@@ -966,8 +966,9 @@ and size. For example, the second field of `Point` above starts at byte
 length. Dimmed values such as the computed field size are read-only.
 
 Double-click an editable value or select it and press F2 or Enter.
-Type the replacement and press Enter or click **Apply**. For example,
-change **Length** on a `tint:u8[4]` field to `3` to make it `tint:u8[3]`.
+Type the replacement and press Enter or click the check mark to apply
+it to the draft. For example, change **Length** on a `tint:u8[4]` field
+to `3` to make it `tint:u8[3]`.
 The field declaration and its byte size update together. Escape cancels
 the current value edit.
 
@@ -996,7 +997,7 @@ In **Details Viewer**, **Symbol Tree**, **Symbol Layout Editor** and
 redo. This restores the selection and text in the current field.
 Reopening a field starts a fresh history. Type and resolver search boxes
 keep their own history, so undoing a query updates the choices without
-applying one. Save and Apply still follow the usual steps.
+applying one.
 
 **Details Viewer** shows the selected item's stored properties. When you
 select several items, it shows the fields they share, in the order and
@@ -1019,9 +1020,10 @@ how the editor reads it. For example, if the field displays decimal
 the editor, which will save as decimal 16. Escape closes the menu without
 changing the draft. Neither action writes to the file until you save.
 
-Double-click a property or select it and press F2 or Enter. Type a
-replacement string, number or Boolean. In **T/F**, enter `true` or
-`false` in any letter case, or enter decimal digits. In the other
+Click a writable value once to select its text for replacement. You can
+also double-click a property name or select the row and press F2 or
+Enter. Type a replacement string, number or Boolean. In **T/F**, enter
+`true` or `false` in any letter case, or enter decimal digits. In the other
 Boolean formats, enter digits in the selected base. The `0b` and `0x`
 prefixes are optional in **BIN** and **HEX**, respectively. Any nonzero
 value is true. For example, `2` is true in **DEC** and invalid in **BIN**.
@@ -1029,9 +1031,11 @@ value is true. For example, `2` is true in **DEC** and invalid in **BIN**.
 Numbers use the selected base. Hexadecimal and binary show the bits of
 floating-point values. For example, enter `3F800000` in HEX to set an f32
 to 1.
-Click **Save** or press Enter to apply the edit. If the column is too
-narrow for the button, use Enter or widen the column. Invalid input stays
-in the editor for correction. Press Escape to cancel.
+
+Click the check mark or press Enter to save. In a narrow column the
+format label opens the same menu even when the arrow is hidden. If
+there's no room for the check mark, use Enter or widen the column.
+Invalid input stays in the editor for correction. Press Escape to cancel.
 
 Both viewers show `string_utf8{null_terminated}` up to the first zero
 byte. Malformed UTF-8 appears as `�`. Viewing the field and editing
@@ -1353,9 +1357,11 @@ It rejects a broken item, opens a nested project, checks expand,
 collapse and close, and
 reads back the folder, file, selection, inline rename, Add menu,
 empty-space menu and Close button pixels from the software renderer.
-It checks the Details Viewer divider, label, value, read-only previews
-and the numeric and Boolean format menus. It checks the nested preview
-and confirms that a nested field refuses an edit. It rejects a stale
+It checks the Details Viewer divider, label, value, read-only previews,
+commit tooltip and the numeric and Boolean format menus. It also checks
+the text border, format label and check mark in a 220-pixel pane.
+It verifies the nested preview and confirms that a nested field refuses
+an edit. It rejects a stale
 project path, resolves a Unicode project folder through the
 Windows Shell, checks cancellation and malformed paths, then opens and
 closes the project with no saved rows. No dialog appears during the check.
@@ -1417,8 +1423,9 @@ saving `0x00` in hex changes both files. It checks that a failed numeric
 save keeps the draft for correction. It also types floating-point
 bits before switching to hexadecimal. It checks that a shared edit
 refuses different array lengths and that entering one value for six
-leaves both files intact. It replaces a shared null-terminated string
-containing malformed UTF-8. After reopening, it checks the saved text
+leaves both files intact. It opens a shared null-terminated string with
+one click, replaces malformed UTF-8 and saves with the check mark.
+After reopening, it checks the saved text
 and the bytes of big-endian integers and floats on both files.
 It also checks sibling reordering,
 nested and root drops, insertion across folders, moving a selection and
