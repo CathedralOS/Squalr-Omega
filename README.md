@@ -1260,6 +1260,13 @@ Select **Plugins** in the toolbar or its tab in the lower group. Scroll
 with the mouse wheel, drag the scrollbar or click its track. Click a row
 to inspect the plugin and its checkbox to toggle enablement. Use the
 up and down arrows or right-click a row to move it one position.
+Hover over the checkbox, priority arrows or refresh button for help.
+
+In a narrow pane the selected plugin's details wrap onto extra lines.
+Scroll over the details or drag their scrollbar to read the full
+description, status and plugin ID. The list keeps its place. Selecting
+another plugin starts at the top of its details.
+
 The refresh icon reads the list from the engine. Without an open project
 the toolbar warns that changes last only for the session. Open a project
 to save changes to plugin enablement and priority automatically.
@@ -1314,7 +1321,7 @@ Press Enter to restore a maximized pane before rearranging it.
 | Settings | Left and Right switch categories or adjust a control. Tab skips headings and disabled options. F5 reloads values. |
 | Slider | Left and Right change by one. Page Up and Page Down change by ten. Home and End go to the limits. |
 | Dropdown | Press Enter to open the list, move with the arrows, then Enter to commit or Esc to cancel. |
-| Plugin list | Up, Down, Home and End select a plugin. Space toggles it. Left raises its priority and Right lowers it. The Menu key opens the priority menu. F5 refreshes the list. |
+| Plugin list | Up, Down, Home and End select a plugin. Page Up and Page Down scroll its details. Space toggles it. Left raises its priority and Right lowers it. The Menu key opens the priority menu. F5 refreshes the list. |
 
 Run `omega build --compare-tests squalr/build.omg` to check the layout,
 keyboard navigation, scrolling, label conversion, DPI scaling and hit areas.
@@ -1329,6 +1336,8 @@ commands outside the pane, verifies that two views refresh independently,
 compares text widths and pixels against a UTF-16 reference and measures
 a long label. It sends keyboard actions through the standalone engine,
 checks the focus outline and verifies plugin selection after reordering.
+It scrolls the selected plugin's details in a narrow pane and checks
+that widening the pane brings the whole description back into view.
 It also submits a 623-byte priority command through Output and checks
 that the engine moves the requested plugin first and resets to defaults.
 It also checks that local and forwarded log messages share the last
