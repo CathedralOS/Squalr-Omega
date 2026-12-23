@@ -899,8 +899,10 @@ selecting it first. In a narrow pane, use **Move field up** or
 **Move field down** in the row menu. For example, in a
 16-byte struct containing only `Peak:u32 @ +4`, moving up places
 `Peak` at byte 0. Moving down from its original position places it
-at byte 12. The selection follows the field. In a union, the arrows
-change the order of the variants. Save the layout to keep your changes.
+at byte 12. The selection follows the field. In a union, arrows on a
+variant move the whole variant. Arrows on an indented row move only
+that field or range within its backing struct. Save the layout to keep
+your changes.
 
 The field menu can also insert a row below the selection or ask for
 confirmation to **Unassign** a field. Unassigning preserves the
@@ -909,9 +911,13 @@ allows sequential fields to shift. Union entries can be removed as
 variants. Escape dismisses a menu or cancels the current form. Save the
 layout to write the changes to the project.
 
-To edit the fields of a union variant, double-click its row or select
-it and choose **Edit fields**. Enter on the row also works. A variant
-that uses a struct opens that struct. A scalar variant starts with an
+Each union variant shows its fields and unused bytes indented underneath.
+Use Up and Down to walk the rows. Selecting a row shows its properties
+in **Details Viewer**. Double-click or press Enter to edit that field
+or define a field in an unused range. Right-click to open its actions.
+You can also select the variant and choose **Edit fields**.
+
+A variant that uses a struct opens that struct. A scalar variant starts with an
 unassigned range the size of the union. For example, the first variant
 of `Report` gets the layout ID `Report.variant_1` if that ID is free.
 
@@ -1337,7 +1343,10 @@ editor it rejects an undersized struct, checks the leading and trailing
 gap pixels, cancels a field definition and saves the original offset.
 It reopens the layout, checks the padding and field filter, increases
 the size, defines a field in the new space and verifies it after another
-project reload. It rejects a duplicate ID and confirms deletion. It edits a module
+project reload. In a union it checks the indented rows and cancels a
+scalar variant edit. It moves a field in one variant, renames the same
+field through a second variant and checks both changes after reopening.
+It rejects a duplicate ID and confirms deletion. It edits a module
 and a standalone symbol, adds a layout and a resolver with a definition
 longer than 32 KiB, then forces a module rename to fail on disk. It checks
 the original name, layout order and registry generation before retrying
