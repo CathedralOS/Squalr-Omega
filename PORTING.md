@@ -749,12 +749,25 @@ the 512 × 256 minimum or a change of scale.
 
 The frame check and desktop use the same viewport selection. On Linux
 and macOS the viewport follows the client size reported by Omega's
-window package. One X11 pixel, Wayland surface unit or AppKit point maps
-to one layout unit. On Linux, Squalr requests the pinned 512 × 256
+window package. One Wayland surface unit or AppKit point maps to one
+layout unit. On Linux, Squalr requests the pinned 512 × 256
 minimum before the first frame. X11 uses `WM_NORMAL_HINTS` and Wayland
 uses `xdg_toplevel.set_min_size`. If the desktop chooses a smaller size,
 layout and input still follow the actual client. AppKit still needs a
 minimum client size.
+
+On X11, both the client dimensions and pointer positions are physical
+pixels. The desktop converts the initial and minimum sizes before showing
+the window. It keeps the scale on resize and converts input back to the
+logical cell that painted each pixel. At 144 DPI, pixel 626 starts cell 417.
+
+The pinned winit 0.30.13 checks `WINIT_X11_SCALE_FACTOR`, XSettings
+`Xft/DPI`, the `Xft.dpi` resource and RandR monitor dimensions. This port
+supports a decimal override and the resource at startup. It rounds to
+whole DPI and falls back to 96 DPI without a usable setting. It skips
+malformed overrides instead of panicking. Values with more than six
+fractional digits or an initial client wider than 8192 pixels are ignored.
+XSettings, the `randr` override and per-monitor scale changes remain open.
 
 On Wayland the viewport stores the physical buffer size. A scale change
 remeasures text and redraws the desktop, even if the surface size is
@@ -770,7 +783,7 @@ surfaces use 1×. The desktop chooses the largest integer scale up to the
 preference that fits the 8192-pixel limit on each axis, with a minimum of
 1×. Clients larger than that limit at 1× still exceed the renderer's
 capacity. Fractional Wayland scaling and high-resolution backing buffers
-on X11 and AppKit remain open.
+on AppKit remain open.
 
 The Windows host handles sent messages internally. The pump reads the
 window DPI and client size after dispatch, including when there is no
