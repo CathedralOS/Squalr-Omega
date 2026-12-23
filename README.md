@@ -682,15 +682,16 @@ while another tab is selected. Select either tab to clear its alert.
 Double-click a title bar or a tab at the bottom of a pane to maximize
 it. Double-click again or use the square button to restore the split
 layout. You can switch tabs while maximized. The next launch always
-opens the split layout.
+opens the split layout. Close and maximize take effect when you release
+over the same button. Move off the button before releasing to cancel.
 
 Drag a divider to resize adjacent panes. Drag a title or tab at least
 24 pixels to show the drop buttons. Hover over the center button to
 preview joining a group or an outer button to preview a split. The
 translucent blue area shows where the pane will go. Over a tab, a blue
-stripe marks insertion before or after it. Release to drop, or press
-Esc or release outside a target to cancel.
-outside a target to cancel.
+stripe marks insertion before or after it. Dragging an inactive tab
+keeps the current pane visible until you drop it. Press Esc or release
+outside a target to cancel without clearing the tab's alert.
 
 Use **X** to hide the active tab. Open **Windows** to hide or show any
 tab. A hidden group gives its space to its visible neighbors and keeps
