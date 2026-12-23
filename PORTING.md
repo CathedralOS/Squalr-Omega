@@ -370,12 +370,21 @@ gaps coalesce. Unknown field sizes display a question mark. Rename
 uses the pane's text editor. The create form rejects duplicate module
 names to avoid resizing an existing module by accident.
 
-Saved structs, unions and fixed arrays of those layouts expand in place.
-The tree uses static offsets. Nested padding contributes to offsets but
+Saved structs, unions and arrays of those layouts expand in place.
+The tree evaluates referenced expressions once per catalog refresh
+using built-in and saved type sizes. Expressions that require runtime
+values remain unresolved. A nested union hides inactive members only
+when exactly one variant is active and all conditions are known.
+
+Nested arrays use the resolved storage count for byte offsets and the
+display count for expansion. Known previews are limited to the stored
+length and 256 elements. An unresolved preview falls back to the
+declared container. A nested field with an unknown offset appears at
+its parent's address. Only fields with a known offset and size advance
+the next sequential offset. Nested padding contributes to offsets but
 has no row. A cycle ends the current path, so siblings can still expand
-the same layout. Primitive arrays, pointers and arrays with runtime
-lengths remain leaves. Resolver-driven visibility, offsets and display
-counts are pending. Nested rows are read-only.
+the same layout. Primitive arrays and pointers remain leaves. Nested
+rows are read-only.
 
 Only expanded paths need storage. The tree derives an array index and
 its byte offset directly from the visible row. It caches up to 1,024

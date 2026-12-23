@@ -791,9 +791,17 @@ decimal and binary while keeping the same size. Choose the check mark
 or press Enter in a text field to save.
 
 Click the plus sign or double-click a module to expand it. Do the same
-on a field with a saved layout to see its members. For a fixed array of
+on a field with a saved layout to see its members. For an array of
 layouts, expand an index such as `[1]` to see that element's fields.
 Nested rows are read-only. Change the layout in **Symbol Layout Editor**.
+
+The tree uses saved expressions for offsets, array lengths, previews and
+union conditions even when no target is open. For example, if `pair`
+evaluates to 2, `cells:Cell[4] display resolver(pair)` shows two elements
+and reserves space for all four. Nested array previews show up to 256
+elements when their display count is known. A union shows just its active
+member when exactly one condition is true and all conditions are known.
+Otherwise you can inspect all its members.
 
 Select a module, field or unassigned range to see its type, address,
 size and path in **Details Viewer**. For example, `Points[1].y` identifies
@@ -1391,7 +1399,9 @@ the selected operator and row pixels, reopens the project, verifies the
 operator and right operand, and deletes the resolver. In a 180 × 112
 Symbol Tree it creates and renames a module, selects an `i8` field
 from the type menu, reopens the project and checks the saved type,
-row labels and tooltip before deleting the module. It also edits a module
+row labels and tooltip before deleting the module. It reopens a layout
+with two arrays of unions, checks the next field's offset and changes a
+resolver to test ambiguous and unknown conditions. It also edits a module
 and a standalone symbol, adds a layout and a resolver with a definition
 longer than 32 KiB, then forces a module rename to fail on disk. It checks
 the original name, layout order and registry generation before retrying
