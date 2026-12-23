@@ -455,9 +455,18 @@ gaps and trailing padding as unassigned bytes for structs. Union
 variants start at zero and share the declared extent.
 
 The GUI follows the pinned `symbol_layout_variant_session.rs` lifecycle.
-It uses a separate editor for a variant's fields in place of inline
-expansion. The union supplies the child size and the editor locks the
-backing layout ID. A scalar variant gets a new struct with a unique
+As in the pinned [field tree](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_layout_editor/symbol_layout_editor_view/rows/symbol_layout_draft_field_tree_view.rs),
+each variant is followed by its fields and gaps, indented 20 logical
+pixels. The union supplies the child size. Variants sharing a struct
+reuse the same field order. The painter reads labels only for visible
+children, preferring pending definitions over the project catalog.
+The tree can display all 64 variants with 64 children apiece.
+
+The software editor stages child arrow moves directly in the union.
+Opening a child, requesting its menu or submitting a property edit
+enters the variant editor at that row. This editor retains a separate
+Apply and Cancel step and locks the backing layout ID.
+A scalar variant gets a new struct with a unique
 `.variant_N` suffix. The 32-byte nested type ID limit applies. A variant
 whose type is itself a union must be edited in its own layout.
 
