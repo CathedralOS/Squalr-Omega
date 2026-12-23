@@ -353,6 +353,14 @@ inline draft before starting a request. The software renderer draws the
 pinned 16×16 icons from packed palette rows. The panel shows hints below
 the field when there is no validation message.
 
+The [project delete confirmation](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/project_explorer/project_selector/project_delete_confirmation_take_over_view.rs)
+shows the directory from the captured selection, excluding the metadata
+filename. The software view reserves up to four lines for the path and
+offers a tooltip over the directory. Below 240 logical pixels wide or
+266 high, it drops the group border to keep the warning and buttons in
+view. Below 190 wide or 138 high, neither Enter nor a click can confirm.
+The item list keeps its own scroll position and shares the action buttons.
+
 The desktop Symbol Tree reads the project's catalog and routes create,
 rename and delete through the project symbol executors. The pane keeps
 root names, expansion state and layout sizes. It borrows the catalog to
