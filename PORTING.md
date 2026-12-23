@@ -490,10 +490,13 @@ The port infers element kind from the selected type ID. It exposes layout name a
 in the same draft. A zero or malformed fixed length stays in the editor
 for correction. The pinned Rust editor clamps it to one.
 
-The Rust editor has distinct dynamic container choices. Here the user
-adds or clears a count resolver on an array or pointer array to switch
-between dynamic and inferred lengths. A sequential field can acquire an
-offset resolver. A static offset must first be removed in the declaration.
+The draft keeps the dynamic container selected while its count resolver
+is empty. As in Rust, Save requires the resolver. The port also supports
+inferred **Pointer Array** declarations and lets users set a count
+resolver directly on either inferred array type. Editing a raw declaration
+replaces the draft choice with the container written there. A sequential
+field can acquire an offset resolver. A static offset must first be removed
+in the declaration.
 Selecting Default clears the stored display clause. All choices and
 direct text edits go through the same draft validation and explicit Save.
 

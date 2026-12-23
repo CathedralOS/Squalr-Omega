@@ -919,8 +919,10 @@ project layout such as `Point` to nest it in the selected field.
 Use the wheel or Page Up and Page Down to browse longer lists. Click
 a choice or press Enter to apply it to the draft.
 
-Choose **Array** or **Pointer Array** and enter a **Count Resolver** to
-use a dynamic length. Fixed and dynamic arrays can also have a **Display
+Choose **Dynamic Array** or **Dynamic Pointer Array**, then enter a
+**Count Resolver**. Save stays disabled until you supply the resolver
+or choose another container. Choose **Array** or **Pointer Array** for
+an inferred length. Fixed and dynamic arrays can also have a **Display
 Count Resolver**. Union variants accept an **Active When Resolver**.
 Use the arrow beside a resolver field to search saved resolvers by name.
 This also works for a computed **Offset Resolver**. Clear the text to
