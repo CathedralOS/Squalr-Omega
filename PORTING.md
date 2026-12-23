@@ -1202,13 +1202,20 @@ divider by about 16 logical pixels. At the outside edge the opposite
 divider moves. Both directions use the same divider and the pointer
 path's weight limits. Ctrl and an arrow move the tab across the midpoint
 of the shared edge. Holding Shift as well splits the tab from its group.
+On macOS, use Command in place of Ctrl for moving and splitting tabs.
 Moving and splitting ignore key repeats. The same drop operations
 preserve the selected tab and refresh newly exposed Settings and Plugins.
 The blue footer shows a shortcut hint during keyboard title navigation.
 
 The [pinned Details Viewer](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/struct_viewer/struct_viewer_view.rs)
 reserves 32 logical pixels for icons and at least 80 per text column
-while dragging. The software desktop applies these limits to the
+while dragging. As in the pinned [field row](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/struct_viewer/struct_viewer_entry_view.rs),
+each row is 32 logical pixels tall. A fixed four-pixel divider separates
+the icon and name. The name and value share a second, draggable divider.
+Below 112 pixels on the name side, the software desktop hides the icon
+and fixed divider so the name can use the full width.
+
+The software desktop applies the drag limits to the
 scrollable viewport, excluding its scrollbar. Below 192 pixels the
 minima no longer fit, so it retains proportional resizing from 10% to
 90%. The divider highlights on hover and during the drag. As a keyboard
@@ -1217,7 +1224,6 @@ per press. Shift+Home and a double-click on the divider restore automatic
 sizing, including the extra space for type pickers. The footer shows the
 shortcuts while the viewer has keyboard focus. Text editors and menus
 keep their own key handling.
-macOS uses Command for these operations.
 
 The Windows message loop reads Shift with `GetKeyState` for the queued
 Tab event. Navigation repeats while a key is down. Outside text entry,
