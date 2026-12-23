@@ -885,11 +885,14 @@ focus the control and use Left and Right. **Create** updates the draft.
 For example, placing a `u32` at offset 2 in `unassigned[10]` leaves
 two unassigned bytes before the field and four after it.
 
-Use **Move field up** or **Move field down** to swap a field with
-the next field or unassigned range in byte order. For example, in a
+Click the up or down arrow on a field row to swap it with the next
+field or unassigned range in byte order. You can move a row without
+selecting it first. In a narrow pane, use **Move field up** or
+**Move field down** in the row menu. For example, in a
 16-byte struct containing only `Peak:u32 @ +4`, moving up places
 `Peak` at byte 0. Moving down from its original position places it
-at byte 12. The selection follows the field.
+at byte 12. The selection follows the field. In a union, the arrows
+change the order of the variants. Save the layout to keep your changes.
 
 The field menu can also insert a row below the selection or ask for
 confirmation to **Unassign** a field. Unassigning preserves the
