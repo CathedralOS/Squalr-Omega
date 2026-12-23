@@ -698,8 +698,12 @@ the restored layout.
 **Project Explorer** lists saved projects by folder name. Click a row to
 select it. Use Home and End to jump to the first and last projects, or
 Page Up and Page Down to move a screen at a time. Hover over a toolbar
-icon for its name. **Refresh** or F5 rereads the list and keeps the
-selection by path. **New** creates a folder and a `project.json`, then
+icon for its name. Project Explorer buttons activate when you release
+the mouse over the same button. To cancel a click, drag away before
+releasing. This also works on **Delete** in the confirmation dialog.
+
+**Refresh** or F5 rereads the list and keeps the selection by path.
+**New** creates a folder and a `project.json`, then
 selects the suggested name for editing. If `New Project` exists, the
 desktop tries `New Project (1)`, then higher numbers.
 
