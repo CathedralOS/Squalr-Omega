@@ -64,8 +64,8 @@ and upstream.json.
   Verify interactive terminal modes and resize events on macOS and
   ARM64 hosts.
 - **GUI.** Finish Output dispatch for the remaining command groups.
-  Connect the portable window startup to the full desktop on macOS.
-  Run the desktop renderer and Unicode text checks on native macOS.
+  Run the full desktop on native macOS. Verify project opening, item edits,
+  settings and layout persistence, rendering and Unicode text measurement.
   Read XSettings and RandR monitor scales on X11 and update the scale
   when the window moves between monitors. Support scaling on macOS,
   fractional scaling on Wayland and moving between outputs on older

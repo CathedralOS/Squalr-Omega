@@ -692,8 +692,8 @@ In the command line menu, Cut and Copy need selected text.
 Cut waits for successful clipboard publication before
 deleting the selection. The keyboard also accepts the Windows shortcuts
 Shift+Delete, Ctrl+Insert and Shift+Insert from egui-winit 0.33.3.
-Only an explicit paste reads the clipboard. On Windows, the Output prompt,
-project name input and property editor request counted UTF-8 through Omega's
+Only an explicit paste reads the clipboard. On Windows and macOS, the
+Output prompt, project name input and property editor request counted UTF-8 through Omega's
 `ClipboardRead`. A short destination triggers a fresh read into a larger
 allocation. If the clipboard changes, only the successful read supplies
 the text.
@@ -908,10 +908,9 @@ fills and clips use the same edge rounding as pointer hit testing.
 The render profile supplies explicit DPI values to check these rules
 independently of the scale reported by the window manager.
 
-Windows and Linux share the desktop event loop, dock layout, Output
-prompt and Project Explorer. The Linux entry skips Windows DPI setup.
-Project enumeration and item edits use the Linux command executors
-shared with the CLI and TUI. A missing projects directory starts empty.
+Windows, Linux and macOS share the desktop event loop, dock layout,
+Output prompt and Project Explorer. Linux and macOS use the same
+POSIX entry and project commands. A missing projects directory starts empty.
 An unreadable directory reports an error. When the list outgrows its
 storage, the desktop retries with enough space for the counted entries.
 
@@ -922,12 +921,14 @@ that size for titles too. Windows keeps its 15-pixel Segoe UI font.
 Fonts come from the host, so glyph coverage and line breaks can differ
 from Rust and between systems.
 
-The Mac `desktop_render` profile presents the same offscreen pixels through
-AppKit. Its Mach-O imports use [Homebrew's standard prefixes](https://docs.brew.sh/Installation)
+The Mac app and `desktop_render` profile present offscreen pixels through
+AppKit. Their Mach-O imports use [Homebrew's standard prefixes](https://docs.brew.sh/Installation)
 and require the matching architecture of Pango and its dependencies.
-The macOS renderer has been cross-built for ARM64 and x86-64. Native
-execution, display scaling and the complete desktop session still need
-verification on a Mac.
+The desktop locates its settings through dyld and uses the same Darwin
+file flags as the CLI. The layout check has a separate settings filename.
+The Mac desktop and renderer cross-build for ARM64 and x86-64. They
+still need native verification, including display scaling, project I/O
+and the pasteboard.
 
 The Windows renderer converts counted UTF-8 labels to UTF-16 for both
 measurement and drawing. Supplementary characters use surrogate pairs.
@@ -1485,8 +1486,14 @@ Project open, rename and item reload stage the directory tree in a shared
 session workspace. The directory walk borrows it and closes outstanding
 directories on failure. Only the live item prefix is copied into the open
 project. The depth-first walk resumes each parent's directory batch after
-visiting a child, holding one descriptor per active level. The loader uses
-`Filesystem::metadata` on the open child descriptor. A directory named
+visiting a child, holding one descriptor per active level. The POSIX
+loader borrows child names directly from the parent's directory records.
+Omega decodes the record lengths and dot entries. Linux starts names at
+byte 19. The [Darwin 64-bit record](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/dirent.h)
+adds a name length before the type, so names start at byte 21.
+The loader opens directories with the host's `O_DIRECTORY` and children
+with `O_NONBLOCK` so a FIFO cannot stall metadata inspection.
+It calls `Filesystem::metadata` on the open child descriptor. A directory named
 `folder.json` is still a directory. A non-directory with the JSON
 extension must resolve to a regular file, including through a symlink.
 Other attachments are ignored. The 512-byte path and 256-item limits
@@ -1795,8 +1802,8 @@ its Linux environment. It waits for the helper to exit to reap the
 child, so a file manager that stays in the foreground can delay the
 next prompt.
 
-The macOS provider uses `/usr/bin/open`. Native verification is blocked
-by the CLI's stack use. With the same compiler from Omega PR #16930,
+The macOS provider uses `/usr/bin/open`. The desktop can now reach it.
+Native CLI verification remains blocked by stack use. With the same compiler from Omega PR #16930,
 `omega build --target macos_arm64 squalr-cli/build.omg` reported a
 1,431,207,520-byte call path for Squalr `af9a788` and 992,184,880 bytes
 for `0a2a285` with borrowed project symbols. With one catalog per list

@@ -231,7 +231,7 @@ omega build --profile project_details --compare-tests squalr-tests/build.omg
 ```
 
 To exercise on-disk loading, saving, directory traversal, project export
-and symbol registry updates on Linux without starting the scan workers,
+and symbol registry updates on Linux or macOS without starting the scan workers,
 run the storage profile. It saves an item with four 4096-byte Unicode
 fields and reloads it both directly and through the nested project tree.
 It also reloads a 256-path manifest larger than 128 KiB and rejects
@@ -423,7 +423,7 @@ workspaces, package-local aliases, dependency diamonds and independent roots.
 | `plugins/*` | Existing headless plugin package boundaries; implementation unported |
 | `squalr-cli`, `squalr-tests` | CLI application and headless acceptance application |
 | `squalr-tui` | Terminal workspaces, project list and item tree, Settings and Plugins |
-| `squalr` | Windows and Linux desktop docking, software drawing, project list and item tree, Output log and prompt, Plugins and Settings |
+| `squalr` | Windows and Linux desktop docking, software drawing, project list and item tree, Output log and prompt, Plugins and Settings. macOS cross-builds share the desktop. |
 
 Preserve the CLI command model, terminal workspaces and graphical workflows of
 the pinned Rust source. Use software rendering for the GUI. The installer stays
@@ -519,6 +519,28 @@ omega build --target linux_x86_64 --build-dir build/desktop squalr/build.omg
 build/desktop/omega-program
 ```
 
+#### macOS desktop
+
+The full app cross-builds for Apple Silicon and Intel. It still needs
+a native Mac run. Use a writable build directory and install
+[Homebrew Pango](https://formulae.brew.sh/formula/pango) for the target
+architecture. Substitute `macos_x86_64` for Intel.
+
+```sh
+brew install pango
+omega build --target macos_arm64 --build-dir build/desktop squalr/build.omg
+build/desktop/squalr.app/Contents/MacOS/squalr
+```
+
+The app looks for settings beside the executable inside the bundle.
+Set `projects_root` in `Contents/MacOS/project_settings.json` to use an
+existing project directory. Without project settings the Mac build
+uses `./Squalr` relative to the working directory. Back up settings
+before replacing the bundle. The desktop uses AppKit for its window
+and the native pasteboard for text.
+
+#### Desktop input checks
+
 The `desktop_clipboard` profile replaces the current text selection.
 Run it only on an isolated display. It checks Unicode, line endings
 in both single-line and multiline fields, and text larger than two memory pages.
@@ -529,6 +551,10 @@ that the clipboard owner can still answer.
 omega build --target linux_x86_64 --profile desktop_clipboard --build-dir build/clipboard squalr/build.omg
 build/clipboard/omega-program
 ```
+
+For the Mac clipboard check, use an isolated login session. Build with
+`--target macos_arm64` or `--target macos_x86_64` and run
+`build/clipboard/squalr.app/Contents/MacOS/squalr`.
 
 Run the input checks without opening a window or building the renderer.
 Change the target to test another desktop configuration in Psi.
@@ -1352,11 +1378,12 @@ client, a two-button drag, releasing only the left button, a half-step
 wheel movement, caret placement, reverse selection,
 double-click word selection and horizontal scrolling at each scale.
 
-For a restart check on Windows or Linux x86-64, build with
+For a restart check on Windows, Linux or macOS, build with
 `omega build --profile desktop_layout_check squalr/build.omg`. Run the
-program twice from a fresh, writable build directory. On Linux, use the
-Cairo and PangoCairo runtime libraries from the renderer check. No display
-server is needed. The program saves `docking_settings.test.json` beside
+program twice from a fresh, writable build directory. On macOS the
+executable is `squalr.app/Contents/MacOS/squalr` inside the build directory.
+Linux and macOS use the renderer's Cairo and PangoCairo libraries.
+The check saves `docking_settings.test.json` beside
 the executable. The first run moves Settings,
 resizes the split to 72/28, hides Project Explorer, maximizes Plugins and
 checks that a failed save can be retried, then saves and reloads the file.
