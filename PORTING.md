@@ -818,6 +818,16 @@ the selection stops advancing, the pointer returns or capture ends.
 The interval follows the port's animation cadence. The pinned egui
 `TextEdit` reevaluates the drag on each frame. Both show the beginning
 of a long single-line draft when focus leaves the editor.
+
+Project Explorer recomputes the destination on wheel input and resize,
+using the same row and insertion bands as the [pinned project list](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/project_explorer/project_hierarchy/project_hierarchy_list_view.rs).
+The desktop also supports reaching offscreen rows without a wheel. Holding
+a dragged item in the top or bottom 14 points of the list for 200 ms
+starts scrolling seven points every 40 ms. The edge regions shrink to a
+third of the height on very short lists. The scroll track and neighboring
+panes stay outside both regions. Each step updates the marker and cursor.
+Only release can queue a move.
+
 Omega’s `DragCapture` holds the pointer while the left button is down.
 Capture loss cancels the drag without committing a drop. Escape, loss of focus and
 mode cancellation dismiss transient UI as well. If the provider refuses
