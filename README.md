@@ -1280,7 +1280,11 @@ all memory and user-mode memory. **General** controls the engine request
 delay. **Scan** controls page size, read intervals, project file watching,
 page source, alignment, threading and debug validation. Click or drag a
 slider to change its value. Scroll with the wheel or the scrollbar.
-Press Esc to dismiss an open menu.
+
+In a small dock, the page source and alignment menus can extend over
+the next pane. Click an option or use the arrow keys and Enter. Hovering
+leaves the keyboard choice unchanged. Press Esc or click outside the
+menu to close it without changing a setting.
 
 **Layout → Reset Layout** restores the default splits and tabs while preserving the
 engine session.
@@ -1328,7 +1332,8 @@ Press Enter to restore a maximized pane before rearranging it.
 
 Run `omega build --compare-tests squalr/build.omg` to check the layout,
 keyboard navigation, scrolling, label conversion, DPI scaling and hit areas.
-For an offscreen Windows check, build with
+The Windows check also samples the Settings check mark, slider and menu
+when the dock is too short to fit all the options. Build it with
 `omega build --profile desktop_check squalr/build.omg` and run
 `squalr/build/omega-program.exe`. Exit code 0 confirms the split preview,
 tab insertion marker, maximize and restore buttons, and checkbox rendering
