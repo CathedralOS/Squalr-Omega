@@ -792,6 +792,15 @@ properties, symbol editors and picker searches share the same focused field
 for pointer selection and clipboard commands. A press inside editable text
 starts a drag. The desktop keeps the anchor in that field and uses the
 release position even if the pointer crossed a button or list in the meantime.
+While the pointer stays beyond a captured text field, the desktop uses
+the last painted scroll position to extend the selection at most once
+per 40 ms.
+Single-line editors scroll horizontally. A multiline editor advances one
+displayed line at a time above or below the field. The timer stops when
+the selection stops advancing, the pointer returns or capture ends.
+The interval follows the port's animation cadence. The pinned egui
+`TextEdit` reevaluates the drag on each frame. Both show the beginning
+of a long single-line draft when focus leaves the editor.
 Omega’s `DragCapture` holds the pointer while the left button is down.
 Capture loss cancels the drag without committing a drop. Escape, loss of focus and
 mode cancellation dismiss transient UI as well. If the provider refuses
