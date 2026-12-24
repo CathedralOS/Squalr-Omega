@@ -733,6 +733,13 @@ outside a target to cancel without clearing the tab's alert.
 Use **X** to hide the active tab. Open **Windows** to hide or show any
 tab. A hidden group gives its space to its visible neighbors and keeps
 its position for when you reopen it.
+
+If a saved workspace contains only some panes, Squalr keeps their split
+sizes and tab order. Open an omitted pane from **Windows** to add it
+beside one of its usual neighbors. If none remain, it joins another
+group. A standalone pane keeps its full height until it has another
+visible tab.
+
 The desktop saves tab order, active tabs, visibility and split sizes in
 `docking_settings.json` beside the executable. **Layout → Reset Layout** also saves
 the restored layout.
@@ -1775,7 +1782,13 @@ the executable. The first run moves Settings,
 resizes the split to 72/28, hides Project Explorer, maximizes Plugins and
 checks that a failed save can be retried, then saves and reloads the file.
 The next run restores the split layout and reads Settings and Plugins
-from the engine. Both runs should exit with code 0. On Windows, rebuild
+from the engine.
+
+The check also creates `docking_settings.partial.test.json` with just
+Project Explorer and Output. It opens Plugins beside Output and saves
+the layout. After a restart the split should still be 37/63, with
+Project Explorer and Plugins active and the other Output tabs hidden.
+Both runs should exit with code 0. On Windows, rebuild
 without the profile to open the GUI.
 
 The Windows desktop requests a 1280 × 840 client with a 512 × 256

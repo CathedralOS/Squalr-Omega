@@ -1566,14 +1566,25 @@ the message.
 
 The desktop reads and writes the pinned `DockSettingsConfig` JSON beside
 the executable. The reader accepts `Split`, `Tab` and standalone `Window`
-nodes. It removes the retired symbol table, adds missing tabs beside
-their pinned anchors and repairs invalid selections. It rounds positive
-split fractions to millionths. The writer emits a standalone window for a
-singleton group. The Rust loader can keep partial layouts. Here a missing
-base window, an unknown or repeated window, a split with fewer than two
-children or a ratio outside the supported range causes a fallback to the
-default layout. This keeps the finite window set addressable by the menu.
-The reader stages a complete tree before replacing the live layout.
+nodes. Like the [pinned settings loader](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/models/docking/settings/dockable_window_settings.rs#L124-L168),
+it keeps partial layouts, removes the retired symbol table and adds
+missing tabs to existing groups anchored by Output, Element Scanner
+and Details Viewer. Standalone windows stay standalone. A hidden or
+misplaced active tab falls back to the first visible member.
+
+The [Rust visibility toggle](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/models/docking/docking_manager.rs)
+requires a window that already exists in the tree. Omega also lets the
+Windows menu and direct shortcuts restore omitted panes. The pane joins
+the first available neighbor from its default group, then falls back to
+a visible group or the first hidden group. When a standalone anchor
+gains a sibling, the other missing tabs in its migration list stay
+hidden so they do not appear on the next launch.
+
+The reader rounds positive split fractions to millionths. The writer
+emits a standalone window for a singleton group. An unknown or repeated
+window, a split with fewer than two children, an unsupported ratio or a
+tree left empty after migration causes a fallback to the default layout.
+The reader stages the tree before replacing the live layout.
 
 Like engine settings, the layout uses page-backed buffers and atomic
 sibling replacement on Windows. The desktop coalesces drag changes until
