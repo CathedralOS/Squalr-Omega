@@ -646,18 +646,26 @@ draft as the inline inspector. The picker uses stable kind and
 operator keys and displays their labels. A project switch or external
 catalog mutation discards the draft. Omega preserves the signed
 128-bit range in both editors. Rust clamps the projected literal to
-64 bits. The Omega pane also provides a trash button alongside the
-rename and delete menu. After saving a draft the selected resolver's
+64 bits. After saving a draft the selected resolver's
 name stays visible in Details Viewer. Rust clears the viewer on save.
+
+The [resolver list](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_resolver_editor/symbol_resolver_list_view.rs)
+reserves 36 points at the right for Rename. Double-clicking the rest of
+the row opens the expression. Delete remains on the context menu and
+keyboard. The list and expression tree apply clicks on release over the
+original control. A catalog refresh invalidates the press even if a
+different resolver takes the same place.
 
 The pinned [resolver tree](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_resolver_editor/symbol_resolver_node_tree_view.rs)
 scrolls independently of Details Viewer. Omega also offers inline node
 editing. Below 358 points of dock height, the ID, one complete tree row
 and the inline controls no longer fit together. **Tree** and **Node**
 then share the same selection and draft, with separate scroll positions.
-The check mark and Cancel remain in the header. The list hides **Uses**
-when it would leave fewer than 96 points for the ID. The row tooltip
-includes the usage count in that case.
+The check mark and Cancel remain in the header. The renderer measures
+each usage count and aligns it eight points before the pencil. Below
+176 points of row width or with fewer than 64 points left for the ID,
+the tooltip carries the count. Below 76 points the list also hides the
+pencil. The context menu and F2 still work there.
 
 The desktop Symbol Layout Editor uses the project catalog and the
 same upsert and delete executors as Output. The list caches IDs, kinds
