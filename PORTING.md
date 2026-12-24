@@ -306,17 +306,27 @@ folder. The arrow, a double-click on the name to start renaming, and
 the item menu all wait for release on the original target. A tree
 rebuild invalidates these clicks. The menu checks its node, destination
 and available commands so a change in Paste availability cannot
-retarget a click to Delete. A normal press on a draggable item still
-prepares the selection for a possible group move.
+retarget a click to Delete. A row click applies its selection modifiers
+on release over the pressed row. A tree rebuild cancels a pending row
+click or drag.
 Reopening a branch restores its selection until another selection
 is made. Shift+Up and Shift+Down replace the current selection with the
 visible range from the anchor, even when Ctrl is held. Ctrl+Shift-click
 adds a range instead. Repeated arrow presses follow the focused row.
 
-Dragging a selected row uses visible tree order. The pinned seven-pixel
+As in the [pinned hierarchy](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/project_explorer/project_hierarchy/view_data/project_hierarchy_view_data.rs),
+dragging a selected row carries the visible selection in tree order.
+Dragging an unselected row carries only that row, even with Ctrl or Shift
+held. The drop marker and planner use the same rule. The pinned seven-pixel
 bands choose insertion before or after a sibling. The middle of a folder
-targets its contents.
-Space below the rows targets the root after its last unselected child.
+targets its contents. Space below the rows targets the root after its
+last child outside the drag group.
+
+After a drop the tree keeps selection, focus and the range anchor by
+visible path. If the focused path disappears, the first remaining selected
+row takes focus. Moving items into a closed folder leaves it closed.
+Pasting cut items still reveals and selects the pasted paths.
+
 The desktop stages the new sibling order before dispatch, moves items
 from other parents, then commits that order only if all moves succeeded.
 Items already in the target directory participate in ordering without
