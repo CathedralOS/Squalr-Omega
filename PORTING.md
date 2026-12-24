@@ -797,15 +797,26 @@ The desktop drains queued events and paints before calling Omega's
 portable event. The loop always polls again, including after an interrupted
 wait, so an idle period never requires periodic redraws.
 
-The desktop accepts the window provider's double-click count on a left
-press. X11 and Wayland events have no count, so the desktop uses the
+The desktop uses the provider's click count on a left press. AppKit
+reports triple clicks directly. Win32 sends a regular press after a
+double click, so the desktop checks the preceding two releases. X11
+and Wayland leave counting to the desktop. Inferred clicks follow the
 [egui 0.33.3 thresholds](https://github.com/emilk/egui/blob/0.33.3/crates/egui/src/input_state/mod.rs#L101-L103).
-The first press must stay within six logical pixels until release and
-last at most 800 ms. The next press must land within six logical pixels
-of the release less than 300 ms later. Squalr acts on the second press
-so a drag can start immediately. [egui counts completed clicks](https://github.com/emilk/egui/blob/0.33.3/crates/egui/src/input_state/mod.rs#L1114-L1129)
-and also distinguishes triple clicks. Squalr consumes the pair and has
-no separate triple-click action.
+Each press must stay within six logical pixels until release and last
+at most 800 ms. The next press must land within six logical pixels of
+the release. A double click needs less than 300 ms since that release.
+A triple click needs less than 600 ms since the first release. The port
+acts on press so dragging can start immediately and resets after the
+third press. [egui counts completed clicks](https://github.com/emilk/egui/blob/0.33.3/crates/egui/src/input_state/mod.rs#L1214-L1229).
+
+Triple-click selection follows [egui's line boundaries](https://github.com/emilk/egui/blob/0.33.3/crates/egui/src/text_selection/text_cursor_state.rs#L143-L176)
+on the original UTF-8 text. The editor resolves a pointer position on a
+wrapped row before finding the range in the complete input or log
+message. A word or line selection replaces any previous selection,
+including when Shift is held, and finishes without starting a drag.
+The pinned boundary takes one scalar and then the run of breaks or
+non-breaks that follows it. This can include an adjacent newline on a
+one-character line.
 
 The layout filter and type and resolver pickers follow the pinned
 [SearchBoxView](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/search_box.rs).
