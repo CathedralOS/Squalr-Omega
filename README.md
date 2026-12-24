@@ -661,6 +661,8 @@ the type grid over the dock tabs, drags between columns and filters
 for a full-width layout. It verifies that selecting the layout keeps
 the array length. It also checks the number format button, the check
 mark during a press and the converted module size at both display scales.
+At the window edge it checks the width, pencil, label and pressed state
+of **Edit Symbol Layout...** at both scales.
 The Symbol Layout Editor repeats the number format check for layout sizes.
 It opens the type menu, filters for a saved layout and checks the button
 again after selection.
@@ -916,6 +918,14 @@ In a narrow row, the expand button takes the place of the layout icon.
 Hover over a name to read the full label and size. Field tips also show
 the hexadecimal location. When the pencil and trash buttons disappear,
 right-click the row or press Shift+F10 to open its menu.
+
+Choose **Edit Symbol Layout...** to open a saved layout directly from
+**Symbol Tree**. For example, if a `Ledger` contains an array of `Cell`
+values, the array and its elements open `Cell`. A scalar field in
+`Ledger` opens `Ledger`. The command appears only when there is a saved
+layout to edit. It brings **Symbol Layout Editor** into view and clears
+the list filter if it would hide that layout. Save or cancel a different
+draft before switching layouts.
 
 Use the wheel, scrollbar, Page Up or Page Down to scroll a short form.
 Tab and Shift+Tab bring the next or previous control into view. In a
@@ -1640,8 +1650,11 @@ from the type menu.
 It reopens the project and checks the 4096-byte size, field type,
 icon, row labels and tooltip before deleting the module. It reopens a
 layout with two arrays of unions and checks the next field's offset.
-It checks the icons and expand button in a 600 × 360 tree, then changes
-a resolver to test ambiguous and unknown conditions. It also edits a module
+It checks the icons and expand button in a 600 × 360 tree. From a maximized
+Symbol Tree it opens the hidden layout editor, checks the selected layout
+for a claim, scalar field, array, element and nested union field, and
+verifies that a pending edit survives a request for another layout.
+It then changes a resolver to test ambiguous and unknown conditions. It also edits a module
 and a standalone symbol, adds a layout and a resolver with a definition
 longer than 32 KiB, then forces a module rename to fail on disk. It checks
 the original name, layout order and registry generation before retrying
