@@ -634,10 +634,16 @@ positions keeps the sequential fallback in its context menu. Rows
 narrower than 184 logical pixels give the full width to the editor
 and keep movement in the menu.
 
-Define Field and Symbol Tree share the pinned two-column built-in
-grid, full-width project rows and type icons. Define Field keeps the
-grid visible inside the editor. The Rust version opens a popup.
-Both lowercase the trimmed query and the complete type ID before
+The layout editor's [Type menu](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_layout_editor/symbol_layout_editor_view/controls/symbol_layout_define_field_type_combo.rs)
+shares its two-column grid, full-width project rows, icons and scroll
+behavior with Symbol Tree. Each form owns its query and selection.
+The [Container menu](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_layout_editor/symbol_layout_editor_view/controls/symbol_layout_define_field_container_selector.rs)
+offers Value and all six combinations of pointer width and byte order,
+independent of the active registry. Left and Right also cycle through
+a closed Container control. Choosing an option revalidates the field.
+Only Create changes the layout draft.
+
+Both editors lowercase the trimmed query and the complete type ID before
 substring matching.
 The desktop uses the pinned Rust Unicode tables, including dotted I
 expansion and contextual Greek sigma. For example, `ΟΣ` matches `ος`

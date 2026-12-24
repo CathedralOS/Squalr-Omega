@@ -657,7 +657,8 @@ that the check mark stays on Decimal during the press, then selects
 Hex and checks the indicator on the field. The Symbol Tree check opens
 the type grid over the dock tabs, drags between columns and filters
 for a full-width layout. It verifies that selecting the layout keeps
-the array length.
+the array length. The Symbol Layout Editor check opens the type menu,
+filters for a saved layout and checks the button again after selection.
 Exit code 0 means all frames passed. Exit code 77 means the window could
 not open. The check leaves projects and settings alone.
 
@@ -984,12 +985,15 @@ In a layout draft, use **Actions**, right-click a row or press Shift+F10.
 and **Merge with Below** join adjacent unassigned rows. Double-click an
 unassigned row or choose **Define Field** to name a field, set its byte
 offset within the range and search built-in types and project layouts.
-Built-in types appear in two columns. Saved layouts span both
-columns below them. Use the arrow keys to move between types when
-the list has focus. Type searches ignore case in Unicode names. Searching
-for `été` finds a project layout named `Été`.
-Click **Value** to cycle through pointer widths and byte orders, or
-focus the control and use Left and Right. **Create** updates the draft.
+Open **Type** to search. Built-in types appear in two columns and
+saved layouts span both columns below them. Searching for `été` finds
+a project layout named `Été`. Use the arrow keys to highlight a type
+and Enter to choose it. Escape closes the menu and keeps your search
+without changing the field.
+
+Open **Container** to choose **Value** or a pointer width and byte
+order. With the menu closed, Left and Right cycle through the choices.
+**Create** updates the draft.
 For example, placing a `u32` at offset 2 in `unassigned[10]` leaves
 two unassigned bytes before the field and four after it.
 
@@ -1513,8 +1517,9 @@ The check requires that root. It lists the empty directory, creates
 a project at the root and opens it with no arguments. In the layout
 editor it rejects an undersized struct, checks the leading and trailing
 gap pixels, then scrolls the same draft in a 120-point dock. It checks
-that the toolbar, selected type and Cancel button paint inside the dock,
-cancels the field definition and saves the original offset.
+that the toolbar, Type button and Cancel button paint inside the dock.
+It chooses `i8` from the popup, cancels the field definition and saves
+the original offset.
 It reopens the layout, checks the padding and field filter, increases
 the size, defines a field in the new space and verifies it after another
 project reload. In a union it checks the indented rows and cancels a
