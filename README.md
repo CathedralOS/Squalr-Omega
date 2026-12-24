@@ -646,7 +646,8 @@ selection border in a scrolled Details Viewer. It also checks the search
 icon, hint and caret, then verifies that typing removes the hint. Clicking the check mark, its padding or
 the search icon leaves text selection alone. Dragging from the search
 box into the list selects whole Unicode characters. Double-clicking
-selects a word.
+selects a word. Triple-clicking selects the query. The log check covers
+both explicit line breaks and text wrapped by a narrow pane.
 Exit code 0 means all frames passed. Exit code 77 means the window could
 not open. The check leaves projects and settings alone.
 
@@ -1144,8 +1145,9 @@ The pane follows new messages while you are at the bottom.
 Scroll up with the wheel or drag the scrollbar to read older messages.
 Press End with the log focused to follow new arrivals again.
 
-Drag across the log to select text, double-click a word or Shift-click
-to extend a selection. Hold the pointer above or below the log while dragging
+Drag across the log to select text or Shift-click to extend a selection.
+Double-click to select a word. Triple-click to select a line, including
+text that wraps onto another row. Hold the pointer above or below the log while dragging
 to scroll through longer messages. Press **Ctrl+C** (**Command+C** on macOS) to copy
 just the selection. Copy preserves original line breaks and skips wraps
 introduced by the pane. You can resize the pane without losing your selection.
@@ -1285,7 +1287,8 @@ module, `ps delete-layout` with a type ID or `ps delete-resolver` with
 a resolver ID.
 
 Click to place the caret, drag or Shift-click to select text, or
-double-click a word. To select more than fits on screen, hold the pointer
+double-click a word. Triple-click to select the whole command.
+To select more than fits on screen, hold the pointer
 past either end of the input while dragging. The text scrolls until you
 move back inside, release the button or reach the end of the text.
 Right-click the input for **Cut**, **Copy** and **Paste**. Cut and Copy
@@ -1342,7 +1345,8 @@ In an active project name, property, symbol editor or picker search box,
 click to place the caret, drag to select text, or Shift-click to extend
 the selection. Hold the pointer beyond either edge to keep scrolling
 through a long name or query without moving the mouse.
-Double-click a word to select it.
+Double-click to select a word or triple-click to select the whole field.
+In a multiline editor, triple-clicking selects a line even if it wraps.
 
 Press Tab or Shift+Tab to move the blue focus outline. The toolbar comes
 first, followed by visible panes from top to bottom and left to right.
@@ -1581,8 +1585,9 @@ exercises capture loss, cancellation and shutdown. It posts Unicode characters
 and two F2 presses to the hidden window and checks that only the first
 press requests a rename. It checks a modified double-click outside the
 client, a two-button drag, releasing only the left button, a half-step
-wheel movement, caret placement, reverse selection,
-double-click word selection and horizontal scrolling at each scale.
+wheel movement and the Win32 button sequence for a triple click.
+At each scale it checks caret placement, reverse selection, word and
+line selection, and horizontal scrolling.
 
 For a restart check on Windows, Linux or macOS, build with
 `omega build --profile desktop_layout_check squalr/build.omg`. Run the
