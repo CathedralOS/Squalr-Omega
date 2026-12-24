@@ -659,6 +659,9 @@ the type grid over the dock tabs, drags between columns and filters
 for a full-width layout. It verifies that selecting the layout keeps
 the array length. The Symbol Layout Editor check opens the type menu,
 filters for a saved layout and checks the button again after selection.
+The Symbol Resolvers check verifies that a duplicate name disables
+**Accept** and a long ID wraps above the **Delete** button. It also
+checks the pressed button color at both display scales.
 Exit code 0 means all frames passed. Exit code 77 means the window could
 not open. The check leaves projects and settings alone.
 
@@ -911,10 +914,19 @@ that differs from the stored module size, the toolbar shows the stored
 size. Symbol Tree focuses **Cancel** first. **Delete** is on the left.
 
 The **Symbol Resolvers** pane lists the open project's resolvers. **Uses**
-counts references in layout field counts and offsets. Double-click a
-resolver to edit it. Right-click a row for **Rename** and **Delete**,
-or use the pencil and trash buttons. Hover over a clipped name to see
-the full ID and usage count, even when the **Uses** column is hidden.
+counts references in layout field counts and offsets. Hover over a
+clipped name to see the full ID and usage count.
+
+Click **+** to create a resolver. Enter a unique name and choose
+**Accept**. The new resolver appears in the list with a literal value
+of `0`. Double-click its row or press Enter to edit the expression.
+
+Right-click a row for **Rename** and **Delete**, or use the pencil
+and trash buttons. **Rename** enables **Accept** when you enter a
+different, unique name. **Delete** shows the ID and how many field
+references would become unresolved. It starts with **Cancel** focused.
+Press Tab and then Enter to confirm. In a short dock, scroll the message
+above the buttons. To cancel a click, drag off the button before release.
 
 In a short dock, **Tree** shows the resolver ID and expression. Select
 a row and click **Node** to edit its type and value. Double-clicking a
@@ -923,8 +935,8 @@ Shift+Tab switch views as you move between controls. Hover over the
 check mark to read a validation error. Correct an invalid value before
 changing nodes, or press Escape to discard the draft.
 
-To build an expression such as `count * 4`, click **+**, name the
-resolver, select **Operation** and choose `*`. Select **Left**, choose
+To build `count * 4`, open the new resolver and select the root node.
+Choose **Operation** and then `*`. Select **Left**, choose
 **Local Field** and enter `count`. Select **Right** and enter `4`.
 Choose the check mark to save. Switching a node's type replaces its
 entire branch. Escape discards the draft.
@@ -1414,7 +1426,7 @@ Press Enter to restore a maximized pane before rearranging it.
 | Windows menu | Up and Down move through the panes in menu order. Home and End jump to the first and last panes. Enter toggles visibility. |
 | Pane title | Left and Right switch tabs. Home and End jump to the first and last visible tabs. Enter maximizes or restores. Delete hides the current tab. |
 | Symbol Tree | Up and Down select rows. Right expands a row or enters it. Left collapses an open row or selects its parent. Enter toggles expansion or defines a field in an unassigned range. Tab moves between form controls. Down opens the container or type menu. Type to filter types, use the arrows to select and press Enter to apply. Escape dismisses the menu. F2 renames a module, stored field or standalone symbol. Delete asks for confirmation. Menu or Shift+F10 opens row actions. Escape cancels. |
-| Symbol Resolvers | Up and Down select a resolver or expression node. Enter opens the selection. F2 renames a resolver and Delete asks for confirmation. Menu or Shift+F10 opens the row actions. Tab moves between controls. Left and Right change node type. Arrows select an operator. Enter in a text field saves the draft. Escape cancels. |
+| Symbol Resolvers | Up and Down select a resolver or expression node. Enter opens the selection. F2 opens Rename. Enter accepts a valid name. Delete asks for confirmation with Cancel focused. Menu or Shift+F10 opens the row actions. Tab moves between controls. Left and Right change node type. Arrows select an operator. Enter in a text field saves the draft. Escape cancels. |
 | Symbol Layout Editor | Up and Down select a row. Enter edits the selected layout, F2 renames it and Delete asks for confirmation with Cancel selected. Tab moves between controls. Enter in a draft text field saves and Escape discards the draft. |
 | Details Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Shift+Left and Shift+Right resize columns. Shift+Home restores automatic widths. Menu or Shift+F10 opens choices or previews. Enter on a project Data Type opens the picker. F2 edits the full value. Symbol Tree details are read-only. Escape cancels. Enter applies layout and expression edits to their drafts or saves project properties across the selected files. |
 | Project Explorer | Up and Down select a project. Home and End jump to either end. Page Up and Page Down move by a pane. F5 refreshes the list. Enter opens the selection. F2 starts a rename, Enter saves and Escape cancels. In the tree, Shift+Tab moves focus to Close. |
@@ -1526,9 +1538,10 @@ project reload. In a union it checks the indented rows and cancels a
 scalar variant edit. It moves a field in one variant, renames the same
 field through a second variant and checks both changes after reopening.
 It rejects a duplicate ID and confirms deletion. It also uses the
-compact resolver editor to create a multiplication expression, checks
-the selected operator and row pixels, reopens the project, verifies the
-operator and right operand, and deletes the resolver. In a 180 × 112
+compact resolver editor to create a resolver, reopen the initial zero
+and build a multiplication expression. It checks the selected operator
+and row pixels, reopens the project, renames the resolver, verifies the
+operator and right operand again and deletes the resolver. In a 180 × 112
 Symbol Tree it creates and renames a module, selects an `i8` field
 from the type menu, reopens the project and checks the saved type,
 icon, row labels and tooltip before deleting the module. It reopens a

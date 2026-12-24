@@ -526,6 +526,15 @@ text. If the edit would overflow, the draft keeps the previous path.
 Longer saved paths are read-only. Existing chain nodes retain their
 stored data until explicitly replaced.
 
+The pinned [resolver forms](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_resolver_editor/symbol_resolver_takeover_host_view.rs)
+separate naming from expression editing. Create saves a zero literal
+and returns to the list. Rename requires a changed ID after trimming
+and preserves the expression. Delete shows the count of references
+that would become unresolved. Omega keeps the buttons visible while
+the message scrolls and initially focuses Cancel. In Rust, Enter
+confirms deletion immediately. In Omega, Tab moves to Delete before
+Enter confirms.
+
 The resolver list and expression tree share their selections with
 Details Viewer. List name changes go through the project upsert
 command immediately. The node editor applies changes to the same
