@@ -836,11 +836,13 @@ Drag a selected row to move the group. Drag an unselected row to move
 just that item. The selection and Details Viewer stay put while you
 drag. Press Escape to cancel.
 
-A line marks an insertion before or after a row. A box marks a destination
-folder. Use the wheel while dragging, or hold the pointer just inside the
-top or bottom of the list to scroll. Move toward the middle to stop
-scrolling. Release over the marker to drop, or drop below the last row
-to place items at the end of the project root.
+A blue line with end caps marks an insertion before or after a row.
+Drop on a highlighted folder to move items inside it. Drop in the
+highlighted space below the last row to place items at the end of the
+project root, even when the last row is inside an expanded folder.
+
+Use the wheel while dragging, or hold the pointer just inside the top
+or bottom of the list to scroll. Move toward the middle to stop scrolling.
 
 Reordering keeps the same items selected. Moving items to another folder
 removes them from the selection and leaves closed folders closed. A move
