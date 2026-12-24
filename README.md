@@ -790,9 +790,9 @@ containing `project.json`. You can open a project outside the saved list
 without changing the configured root. Cancel keeps the current selection.
 Close returns to the saved list.
 
-Click the triangle beside a folder to expand or collapse it without
-selecting the folder. Empty folders have no triangle. Clicking that
-space selects the folder. Right expands a folder or moves to its first
+Click the arrow beside a folder to expand or collapse it without
+selecting the folder. Clicking beside the arrow selects the folder.
+Empty folders have no arrow. Right expands a folder or moves to its first
 child. Left collapses a folder or selects its parent. Click empty space
 or press Left on a collapsed top-level row to clear the selection.
 Use the **Close** icon at the right of the tree toolbar to return to the
@@ -836,6 +836,7 @@ when the root can receive at least one copied or cut item. Dismissing the
 menu leaves the selection unchanged.
 
 Double-click an item's name or press F2 on the focused row to rename it.
+The editor opens over the name and uses the full row in narrow panes.
 Renaming selects just that item. Enter or **Save** commits the change and
 Escape or **Cancel** discards it. Renaming an expanded folder keeps
 its branches open. A file keeps the display name you entered and uses
@@ -1608,7 +1609,7 @@ It checks that an offscreen duplicate disables **Save**, that a narrow
 pane shows the validation tooltip and that a unique name enables **Save**.
 It rejects a broken item, opens a nested project, checks expand,
 collapse and close, and
-reads back the folder, file, selection, inline rename, Add menu,
+reads back the expansion arrow, folder, file, selection, inline rename, Add menu,
 empty-space menu and Close button pixels from the software renderer.
 It checks the Details Viewer icon column, both dividers, row hover and
 selection border, label, value, read-only previews, commit tooltip and
