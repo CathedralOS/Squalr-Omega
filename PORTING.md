@@ -795,7 +795,10 @@ the diagnostic.
 The desktop drains queued events and paints before calling Omega's
 `WindowHost::wait`. A wakeup can also be a native message that produces no
 portable event. The loop always polls again, including after an interrupted
-wait, so an idle period never requires periodic redraws.
+wait. If a visible text field has focus, the desktop uses its existing
+short animation sleep to check the frame clock between input events.
+Only a change in the caret's visible phase requests a caret repaint.
+Losing window focus hides the stroke and stops its timer.
 
 The desktop uses the provider's click count on a left press. AppKit
 reports triple clicks directly. Win32 sends a regular press after a
@@ -824,6 +827,14 @@ The tinted 16-pixel icon and its padding take 32 logical pixels. The
 software renderer omits the icon in rows narrower than 96 pixels to leave
 room for the query. Drawing and pointer selection use the same field
 bounds. Hints disappear on the first character and never enter the draft.
+
+The text caret follows [egui 0.33.3's dark style](https://github.com/emilk/egui/blob/0.33.3/crates/egui/src/style.rs#L907-L915).
+It is two logical pixels wide with a 500 ms visible phase and a 500 ms
+hidden phase. Both phases use the same monotonic frame clock. Editing,
+selecting, pasting and returning to the window restart the visible phase.
+The focused picker search owns the caret while the parent editor keeps
+its draft. The port moves the stroke inward at the edges of a field so
+clipping preserves its width.
 
 Desktop text fields use the rendered font and horizontal scroll offset to
 locate the nearest caret position at a UTF-8 scalar boundary. Project names,
