@@ -664,7 +664,9 @@ mark during a press and the converted module size at both display scales.
 At the window edge it checks the width, pencil, label and pressed state
 of **Edit Symbol Layout...** at both scales. It also checks the selected
 row border, inline name selection and caret placement after a click.
-The Symbol Layout Editor repeats the number format check for layout sizes.
+The Symbol Layout Editor check follows the selection border from one
+layout to the next and checks that only the pencil darkens while
+pressed. It repeats the number format check for layout sizes.
 It opens the type menu, filters for a saved layout and checks the button
 again after selection.
 It also checks the **Struct** and **Union** menu colors at both scales
@@ -1024,9 +1026,10 @@ and stay in the draft until you save it in Symbol Resolvers.
 unions. Filter by layout ID or field declaration. The Uses column counts
 references in symbol claims, module fields and other layouts. Choose
 **New layout** to add one, double-click a row to edit it or use the
-row pencil to rename it. In a narrow pane, hover over a clipped layout
-name to read the full name, kind, entry count and usage count. Hovering
-over the pencil identifies the rename action.
+row pencil or F2 to rename it. Release over the same row or button to
+apply the action. Drag away to cancel. In a narrow pane, hover over a
+clipped name to read the full name, kind, entry count and usage count.
+If the pencil no longer fits, select the layout and press F2.
 
 When a dock is too short to show a full row, use the mouse wheel or
 drag the scrollbar to move through the whole form. Tab and Shift+Tab
