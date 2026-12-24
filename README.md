@@ -654,7 +654,10 @@ Viewer check opens a type list across a dock divider, presses a choice,
 cancels the click and filters for a saved layout with an accented name.
 The format menu check presses a choice over the next dock, verifies
 that the check mark stays on Decimal during the press, then selects
-Hex and checks the indicator on the field.
+Hex and checks the indicator on the field. The Symbol Tree check opens
+the type grid over the dock tabs, drags between columns and filters
+for a full-width layout. It verifies that selecting the layout keeps
+the array length.
 Exit code 0 means all frames passed. Exit code 77 means the window could
 not open. The check leaves projects and settings alone.
 
@@ -883,7 +886,13 @@ prefix such as `0x10` or `0b100`.
 
 Choose **Value** or a pointer width under **Container**. Open the
 arrow beside **Type or layout** to search the built-in types and saved
-layouts. You can also enter a fixed array such as `u16[3]` directly.
+layouts. The menu can extend across other panes. Built-in types appear
+in two columns and saved layouts take a full row. Scroll the menu without
+moving the form. Press and release on the same choice to apply it, or
+drag away to cancel. Escape closes the menu and retains your search
+until you choose a type or start another field.
+
+You can also enter a fixed array such as `u16[3]` directly.
 Selecting a different type keeps the array length. Check the module
 offset and size in the preview, then press Enter or click the check
 mark. The new field stays selected in the tree.
