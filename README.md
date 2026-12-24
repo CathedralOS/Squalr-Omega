@@ -657,7 +657,9 @@ that the check mark stays on Decimal during the press, then selects
 Hex and checks the indicator on the field. The Symbol Tree check opens
 the type grid over the dock tabs, drags between columns and filters
 for a full-width layout. It verifies that selecting the layout keeps
-the array length. The Symbol Layout Editor check opens the type menu,
+the array length. It also checks the number format button, the check
+mark during a press and the converted module size at both display scales.
+The Symbol Layout Editor check opens the type menu,
 filters for a saved layout and checks the button again after selection.
 It also checks the **Struct** and **Union** menu colors at both scales
 and verifies that pressing **Union** waits for release to change the draft.
@@ -846,9 +848,20 @@ the system text clipboard alone.
 
 **Symbol Tree** shows the open project's modules in name order. Choose
 **+**, enter a name and set the size in bytes. The default `1000` in
-**HEX** is 4096 bytes. Click the base button to cycle through hexadecimal,
-decimal and binary while keeping the same size. Choose the check mark
-or press Enter in a text field to save.
+**HEX** is 4096 bytes. Choose the check mark or press Enter in a text
+field to save.
+
+Click **HEX**, **DEC** or **BIN** to open the number format menu.
+**Interpret as decimal** keeps the digits `1000` and changes the size to
+1000 bytes. **Convert to decimal** keeps the size at 4096 bytes and
+rewrites the digits as `4096`. The conversion rows show a preview and
+appear only when the current number is valid. An explicit `0x` or `0b`
+prefix takes precedence over the selected base. The same menu works on
+field offsets.
+
+With the format button focused, press Enter to open the menu, Up or Down
+to highlight a row and Enter to select it. Escape dismisses the menu.
+With the menu closed, Left and Right convert between bases.
 
 Click the plus sign or double-click a module to expand it. Do the same
 on a field with a saved layout to see its members. For an array of
@@ -1435,7 +1448,7 @@ Press Enter to restore a maximized pane before rearranging it.
 | --- | --- |
 | Windows menu | Up and Down move through the panes in menu order. Home and End jump to the first and last panes. Enter toggles visibility. |
 | Pane title | Left and Right switch tabs. Home and End jump to the first and last visible tabs. Enter maximizes or restores. Delete hides the current tab. |
-| Symbol Tree | Up and Down select rows. Right expands a row or enters it. Left collapses an open row or selects its parent. Enter toggles expansion or defines a field in an unassigned range. Tab moves between form controls. Down opens the container or type menu. Type to filter types, use the arrows to select and press Enter to apply. Escape dismisses the menu. F2 renames a module, stored field or standalone symbol. Delete asks for confirmation. Menu or Shift+F10 opens row actions. Escape cancels. |
+| Symbol Tree | Up and Down select rows. Right expands a row or enters it. Left collapses an open row or selects its parent. Enter toggles expansion or defines a field in an unassigned range. Tab moves between form controls. Down opens the number format, container or type menu. Type to filter types, use the arrows to select and press Enter to apply. Escape dismisses the menu. F2 renames a module, stored field or standalone symbol. Delete asks for confirmation. Menu or Shift+F10 opens row actions. Escape cancels. |
 | Symbol Resolvers | Up and Down select a resolver or expression node. Enter opens the selection. F2 opens Rename. Enter accepts a valid name. Delete asks for confirmation with Cancel focused. Menu or Shift+F10 opens the row actions. Tab moves between controls. Left and Right change node type. Arrows select an operator. Enter in a text field saves the draft. Escape cancels. |
 | Symbol Layout Editor | Up and Down select a row. Enter edits the selected layout, F2 renames it and Delete asks for confirmation with Cancel selected. Tab moves between controls. On Kind, Enter opens the menu. Use Up and Down to highlight a choice, Enter to apply it or Escape to dismiss the menu. Enter in a draft text field saves and Escape discards the draft. |
 | Details Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Shift+Left and Shift+Right resize columns. Shift+Home restores automatic widths. Menu or Shift+F10 opens choices or previews. Enter on a project Data Type opens the picker. F2 edits the full value. Symbol Tree details are read-only. Escape cancels. Enter applies layout and expression edits to their drafts or saves project properties across the selected files. |
@@ -1554,8 +1567,9 @@ compact resolver editor to create a resolver, reopen the initial zero
 and build a multiplication expression. It checks the selected operator
 and row pixels, reopens the project, renames the resolver, verifies the
 operator and right operand again and deletes the resolver. In a 180 × 112
-Symbol Tree it creates and renames a module, selects an `i8` field
-from the type menu, reopens the project and checks the saved type,
+Symbol Tree it converts the module size from hex to decimal, saves
+and renames the module, and selects an `i8` field from the type menu.
+It reopens the project and checks the 4096-byte size, field type,
 icon, row labels and tooltip before deleting the module. It reopens a
 layout with two arrays of unions and checks the next field's offset.
 It checks the icons and expand button in a 600 × 360 tree, then changes
