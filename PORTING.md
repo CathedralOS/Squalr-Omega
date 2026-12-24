@@ -659,9 +659,18 @@ scrolls the form vertically. Omega keeps the list scrollbar when at
 least one complete row fits below the controls. In shorter docks one
 scrollbar covers the entire form. The draft header or Define Field
 buttons stay fixed if that leaves 56 points for the other controls.
-The four field menu actions use two columns below 112 points of height.
 Narrow toolbars use icons with tooltips. The saved declaration and
 keyboard order are independent of the dock dimensions.
+
+The [field actions](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_layout_editor/symbol_layout_editor_view/rows/symbol_layout_field_context_menu.rs)
+and [range actions](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_layout_editor/symbol_layout_editor_view/rows/symbol_layout_unassigned_context_menu.rs)
+use a single column 184 points wide. Right-click anchors the menu at
+the pointer. A keyboard request anchors it below the selected row.
+The [resolver list](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_resolver_editor/symbol_resolver_list_view.rs)
+uses 160 points. Omega uses that same width for the current
+[Symbol Tree actions](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_tree/symbol_tree_list_view.rs),
+where Rust sizes the menu to its labels. All three menus draw above
+the docks and use the same bounds for painting, focus and pointer input.
 
 The editor keeps one editable declaration per row and checks that
 stored fields can round-trip through the command grammar. Validation
@@ -1061,10 +1070,13 @@ On AppKit, Option moves by word and Command moves to the line boundary.
 Command+W, Command+H, Command+U and Command+K leave the draft intact.
 
 The [Output menus](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/output/output_context_menu_view.rs)
-share the toolbar's 160-pixel minimum content width and 32-pixel rows.
-Both menus can extend beyond the pane. The client rectangle clips the
-panel and its rows divide the available height if the window is too
-short. Pointer hover and keyboard focus use separate indices. Navigation
+share the toolbar's 160-point content width and 32-point rows.
+As in the [pinned menus](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/context_menu/context_menu.rs),
+the window bounds the popup. Omega shifts the panel inside the client
+and divides the available height between rows if the window is too short.
+Output and symbol menus keep the keyboard choice separate from hover.
+A pointer press captures an enabled action. Releasing on the same row
+runs it only if the command, target and bounds still match. Navigation
 keys leave the underlying log in place while its menu is open.
 
 In the command line menu, Cut and Copy need selected text.
