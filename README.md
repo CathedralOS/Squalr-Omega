@@ -649,7 +649,9 @@ the selection underneath at both scales. Clicking the check mark, its padding or
 the search icon leaves text selection alone. Dragging from the search
 box into the list selects whole Unicode characters. Double-clicking
 selects a word. Triple-clicking selects the query. The log check covers
-both explicit line breaks and text wrapped by a narrow pane.
+both explicit line breaks and text wrapped by a narrow pane. The Details
+Viewer check opens a type list across a dock divider, presses a choice,
+cancels the click and filters for a saved layout with an accented name.
 Exit code 0 means all frames passed. Exit code 77 means the window could
 not open. The check leaves projects and settings alone.
 
@@ -1032,8 +1034,11 @@ or display format to choose a value. You can also select the row and
 press Shift+F10. Type or paste part of a name to filter the type list.
 The search box supports select all, copy, cut and paste. Choose a
 project layout such as `Point` to nest it in the selected field.
-Use the wheel or Page Up and Page Down to browse longer lists. Click
-a choice or press Enter to apply it to the draft.
+The list can extend over neighboring panes to show up to twelve choices.
+Use the wheel, drag the scrollbar or press Page Up and Page Down to
+browse longer lists. The field stays in place while you scroll. Press
+Enter to apply the highlighted choice. With the mouse, press and release
+on the same row to apply it, or drag away before releasing to cancel.
 
 Choose **Dynamic Array** or **Dynamic Pointer Array**, then enter a
 **Count Resolver**. Save stays disabled until you supply the resolver

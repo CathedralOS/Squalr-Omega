@@ -133,6 +133,17 @@ up to 128 saved layouts, skipping IDs already in the registry.
 A registry refresh closes an open project type picker so a click cannot
 apply an option from a different generation.
 
+The Details Viewer dropdowns use the client area so a short or narrow
+dock can still show search and the option list. The searchable lists
+follow the [Rust sizing rules](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/struct_viewer/struct_viewer_entry_view.rs)
+for 28-pixel rows, up to twelve visible choices and a width of 240 to
+640 logical pixels when the client permits. The port measures labels
+once per opening and scale change. It reserves extra space for icons,
+the current check mark and the type source column. Filtering keeps the
+measured width. Dragging the scrollbar changes the visible rows without
+changing the highlighted option. A pointer release applies only if the
+same option is still under the pointer in its original rectangle.
+
 Clicking another writable project value starts a draft with its text selected.
 The pinned viewer shows a 28-pixel check mark on every writable value.
 The port shows it during an edit and ignores a second click from the
