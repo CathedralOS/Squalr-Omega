@@ -900,8 +900,9 @@ The check mark and Cancel stay at the top when there is room for an
 input below them.
 
 To define a field, click **+** on an unassigned range or double-click
-the range. Give the field a name and enter an offset from the start of
-that range. The default is decimal. Use the base button or enter a
+the range. The form shows the module and the starting offset of the
+range in hexadecimal. Give the field a name and enter an offset from
+that starting point. The default is decimal. Use the base button or enter a
 prefix such as `0x10` or `0b100`.
 
 Choose **Value** or a pointer width under **Container**. Open the
@@ -1032,6 +1033,13 @@ In a layout draft, use **Actions**, right-click a row or press Shift+F10.
 and **Merge with Below** join adjacent unassigned rows. Double-click an
 unassigned row or choose **Define Field** to name a field, set its byte
 offset within the range and search built-in types and project layouts.
+The form shows the layout ID and where the range starts. For example,
+in an eight-byte gap at `Forecast + 0x8`, a four-byte field fits at
+offsets 0 through 4. Entering 5 shows the valid offsets and disables
+**Create**. If the field is too large even at offset 0, the warning
+shows the field width and how many bytes are available.
+
+In a narrow dock **Type** moves below **Container**.
 Open **Type** to search. Built-in types appear in two columns and
 saved layouts span both columns below them. Searching for `été` finds
 a project layout named `Été`. Use the arrow keys to highlight a type
@@ -1582,7 +1590,9 @@ and build a multiplication expression. It checks the selected operator
 and row pixels, reopens the project, renames the resolver, verifies the
 operator and right operand again and deletes the resolver. In a 180 × 112
 Symbol Tree it converts the module size from hex to decimal, saves
-and renames the module, and selects an `i8` field from the type menu.
+and renames the module, and checks the offset warning for a four-byte
+field at byte 4093. It corrects the offset and selects an `i8` field
+from the type menu.
 It reopens the project and checks the 4096-byte size, field type,
 icon, row labels and tooltip before deleting the module. It reopens a
 layout with two arrays of unions and checks the next field's offset.

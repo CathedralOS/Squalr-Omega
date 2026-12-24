@@ -650,6 +650,21 @@ Saving writes each referenced child once through the regular layout
 executor before writing the union. As in Rust, these are separate writes.
 If a later write fails, earlier saves may already be on disk.
 
+The [layout form](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_layout_editor/symbol_layout_editor_view/takeovers/define_field_from_unassigned_takeover.rs)
+and Symbol Tree reserve space for the hexadecimal start of the
+unassigned range ahead of the name field. The software renderer clips
+the ID first and shortens the offset label if its full text would not
+fit. The layout editor stacks Type below Container when the dock is
+narrower than 280 logical pixels. Its text buttons and type icon need
+more width than the editable type field in Symbol Tree.
+
+Both editors follow the [draft analyzer](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_layout_editor/symbol_layout_editor_view/authoring/symbol_layout_draft_analyzer.rs)
+for placement warnings. The label gives the entire gap's offset range.
+The warning uses the chosen field's storage width to show the last
+valid start, or the number of available bytes if no start is possible.
+The desktop uses singular or plural units and separates the suggestion
+into a second sentence. Overflow takes priority over a fit warning.
+
 The layout editor stores the pinned split boundaries as adjacent
 `unassigned[n]` declarations. Splitting gives the first row half the
 bytes rounded down. Defining a field preserves any leading and trailing
