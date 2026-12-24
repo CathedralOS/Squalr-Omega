@@ -659,6 +659,8 @@ the type grid over the dock tabs, drags between columns and filters
 for a full-width layout. It verifies that selecting the layout keeps
 the array length. The Symbol Layout Editor check opens the type menu,
 filters for a saved layout and checks the button again after selection.
+It also checks the **Struct** and **Union** menu colors at both scales
+and verifies that pressing **Union** waits for release to change the draft.
 The Symbol Resolvers check verifies that a duplicate name disables
 **Accept** and a long ID wraps above the **Delete** button. It also
 checks the pressed button color at both display scales.
@@ -972,11 +974,19 @@ union editor, the pencil opens **Edit fields** and **…** opens
 For example, create a struct named `Point`, set **Size in bytes** to
 `8`, replace the first field with `x:f32` and use **+** to add `y:f32`.
 Choose the check mark to save. Another layout can now declare a field
-such as `position:Point`. Click **Struct** to switch to a union whose
-variants share the same storage. Sizes accept decimal, `0x` hex and
-`0b` binary. A field such as `value:u16 @ +4` leaves the first four
-bytes of an otherwise empty struct unassigned. The editor reports
-invalid declarations and sizes before saving.
+such as `position:Point`. Sizes accept decimal, `0x` hex and `0b` binary.
+A field such as `value:u16 @ +4` leaves the first four bytes of an
+otherwise empty struct unassigned. The editor reports invalid declarations
+and sizes before saving.
+
+Open **Struct** and choose **Union** to make the fields share storage.
+Use the arrow keys and Enter to choose, or Escape to close the menu.
+Each variant starts with the first other struct in the project catalog,
+even if a filter hides it. If there is no other struct, each field keeps
+its type. The change removes padding, containers, explicit counts and
+offsets. It keeps field names, active conditions and display formats.
+Choosing **Struct** again keeps the converted fields. Cancel the draft
+to discard the edits.
 
 Each field row shows its name, type and hexadecimal byte offset.
 For example, the second row in `Point` shows `y`, `f32` and `0x4`.
@@ -1427,7 +1437,7 @@ Press Enter to restore a maximized pane before rearranging it.
 | Pane title | Left and Right switch tabs. Home and End jump to the first and last visible tabs. Enter maximizes or restores. Delete hides the current tab. |
 | Symbol Tree | Up and Down select rows. Right expands a row or enters it. Left collapses an open row or selects its parent. Enter toggles expansion or defines a field in an unassigned range. Tab moves between form controls. Down opens the container or type menu. Type to filter types, use the arrows to select and press Enter to apply. Escape dismisses the menu. F2 renames a module, stored field or standalone symbol. Delete asks for confirmation. Menu or Shift+F10 opens row actions. Escape cancels. |
 | Symbol Resolvers | Up and Down select a resolver or expression node. Enter opens the selection. F2 opens Rename. Enter accepts a valid name. Delete asks for confirmation with Cancel focused. Menu or Shift+F10 opens the row actions. Tab moves between controls. Left and Right change node type. Arrows select an operator. Enter in a text field saves the draft. Escape cancels. |
-| Symbol Layout Editor | Up and Down select a row. Enter edits the selected layout, F2 renames it and Delete asks for confirmation with Cancel selected. Tab moves between controls. Enter in a draft text field saves and Escape discards the draft. |
+| Symbol Layout Editor | Up and Down select a row. Enter edits the selected layout, F2 renames it and Delete asks for confirmation with Cancel selected. Tab moves between controls. On Kind, Enter opens the menu. Use Up and Down to highlight a choice, Enter to apply it or Escape to dismiss the menu. Enter in a draft text field saves and Escape discards the draft. |
 | Details Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Shift+Left and Shift+Right resize columns. Shift+Home restores automatic widths. Menu or Shift+F10 opens choices or previews. Enter on a project Data Type opens the picker. F2 edits the full value. Symbol Tree details are read-only. Escape cancels. Enter applies layout and expression edits to their drafts or saves project properties across the selected files. |
 | Project Explorer | Up and Down select a project. Home and End jump to either end. Page Up and Page Down move by a pane. F5 refreshes the list. Enter opens the selection. F2 starts a rename, Enter saves and Escape cancels. In the tree, Shift+Tab moves focus to Close. |
 | Element Scanner | Tab and Shift+Tab move between controls. Enter or Down opens the type, mode, format or comparison menu. Use the arrows to move, Enter or Space to select, and Escape to close. Left and Right also change a closed mode or format field. Ctrl+A, Ctrl+X, Ctrl+C and Ctrl+V work in value fields. |
@@ -1534,9 +1544,11 @@ It chooses `i8` from the popup, cancels the field definition and saves
 the original offset.
 It reopens the layout, checks the padding and field filter, increases
 the size, defines a field in the new space and verifies it after another
-project reload. In a union it checks the indented rows and cancels a
-scalar variant edit. It moves a field in one variant, renames the same
-field through a second variant and checks both changes after reopening.
+project reload. It chooses **Union** from the layout menu and checks
+that both variants start with the saved struct. It then checks the
+indented rows and cancels a scalar variant edit. It moves a field in
+one variant, renames the same field through a second variant and checks
+both changes after reopening.
 It rejects a duplicate ID and confirms deletion. It also uses the
 compact resolver editor to create a resolver, reopen the initial zero
 and build a multiplication expression. It checks the selected operator
