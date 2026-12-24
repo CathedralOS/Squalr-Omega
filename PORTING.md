@@ -397,6 +397,21 @@ root names, expansion state and layout sizes. It borrows the catalog to
 build children for visible groups. Module-offset claims can supply a
 root even without a module record. That root is read-only.
 
+The [number boxes](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_tree/symbol_tree_take_over_view_helpers.rs)
+for module size and field offset use the same parser. An explicit
+`0b` or `0x` overrides the selected base. Both forms offer Binary,
+Decimal and Hexadecimal in that order, with a check mark next to the
+active interpretation.
+
+In the pinned [format action](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/data_value_box/data_value_box_convert_item_view.rs)
+both groups set the format without changing the text when no display
+values are supplied. These two Rust forms supply none. Omega keeps
+the digits for **Interpret as**. For **Convert to** it previews and
+rewrites the digits using the same value-preserving conversion as the
+existing Left and Right shortcuts. This keeps a valid byte count or
+offset unchanged when the user explicitly asks to convert. Invalid
+numbers offer only the interpretation rows until they parse again.
+
 The [pinned Define Field view](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_tree/symbol_tree_define_field_view.rs)
 places the container and type selectors side by side. The software
 renderer stacks them below 254 logical pixels of pane width. Forms
