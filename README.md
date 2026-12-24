@@ -662,7 +662,8 @@ for a full-width layout. It verifies that selecting the layout keeps
 the array length. It also checks the number format button, the check
 mark during a press and the converted module size at both display scales.
 At the window edge it checks the width, pencil, label and pressed state
-of **Edit Symbol Layout...** at both scales.
+of **Edit Symbol Layout...** at both scales. It also checks the selected
+row border, inline name selection and caret placement after a click.
 The Symbol Layout Editor repeats the number format check for layout sizes.
 It opens the type menu, filters for a saved layout and checks the button
 again after selection.
@@ -890,7 +891,7 @@ With the format button focused, press Enter to open the menu, Up or Down
 to highlight a row and Enter to select it. Escape dismisses the menu.
 With the menu closed, Left and Right convert between bases.
 
-Click the plus sign or double-click a module to expand it. Do the same
+Click the arrow or double-click a module to expand it. Do the same
 on a field with a saved layout to see its members. For an array of
 layouts, expand an index such as `[1]` to see that element's fields.
 Nested rows are read-only. Change the layout in **Symbol Layout Editor**.
@@ -954,7 +955,12 @@ offset and size in the preview, then press Enter or click the check
 mark. The new field stays selected in the tree.
 
 Right-click a module or stored field to rename or delete it, or use the
-pencil and trash buttons. Removing one field keeps the module size and
+pencil and trash buttons. F2 also starts a rename. The name is selected
+in its row. Type a replacement and press Enter to save it. Escape, Tab
+or a click outside the name cancels the edit. Enter with a blank or
+unchanged name leaves the project alone.
+
+Removing one field keeps the module size and
 the offsets of later fields. Deleting a module also removes its fields
 and same-named layout. Edit layout-only fields in **Symbol Layout Editor**.
 
@@ -1645,9 +1651,9 @@ and row pixels, reopens the project, renames the resolver, verifies the
 operator and right operand again and deletes the resolver. In a 180 × 112
 Symbol Tree it converts the module size from hex to decimal, saves
 and renames the module, and checks the offset warning for a four-byte
-field at byte 4093. It corrects the offset and selects an `i8` field
-from the type menu.
-It reopens the project and checks the 4096-byte size, field type,
+field at byte 4093. It corrects the offset, selects an `i8` field
+from the type menu and renames the field to `Ωx` in its row.
+It reopens the project and checks both names, the 4096-byte size, field type,
 icon, row labels and tooltip before deleting the module. It reopens a
 layout with two arrays of unions and checks the next field's offset.
 It checks the icons and expand button in a 600 × 360 tree. From a maximized
