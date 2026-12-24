@@ -575,6 +575,17 @@ same upsert and delete executors as Output. The list caches IDs, kinds
 and reference counts. A project switch or a catalog mutation reloads
 the list and discards the old draft. Read-only commands preserve it.
 
+The [layout size editor](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_layout_editor/symbol_layout_editor_view/controls/symbol_layout_value_box.rs)
+shares the number menu and conversion behavior described for Symbol Tree.
+The [size parser](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/structures/projects/symbol_layouts/symbol_layout_descriptor_builder.rs)
+accepts a leading plus, then checks explicit prefixes before using the
+draft format. Field movement, padding, validation and save requests all
+use that byte count. Union variants inherit the parent's size text and
+format, including when an edit is reopened. The project stores the byte
+count and the next editing session opens in decimal. Details Viewer has
+no format control for this property, so it presents valid binary and hex
+sizes in decimal and converts edits back to the draft's selected base.
+
 The [kind menu](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_layout_editor/symbol_layout_editor_view/controls/symbol_layout_kind_combo.rs)
 and the Details editor share the pinned [variant conversion rules](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_layout_editor/symbol_layout_editor_view/authoring/symbol_layout_field_draft_factory.rs).
 Only a change to Union resets the fields. The first other struct in
