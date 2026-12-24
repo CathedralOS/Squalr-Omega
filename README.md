@@ -1427,16 +1427,19 @@ Select **Settings** in the upper middle group. **Memory** opens first.
 The category tabs stay at the top as you scroll through groups of related
 controls. Press and release on the same tab to switch categories. Drag off
 the tab before releasing to keep your current settings and scroll position.
-Click rows to toggle protection and memory type filters or choose between
-all memory and user-mode memory. **General** controls the engine request
+Click a checkbox or its label to toggle a filter or choose between
+all memory and user-mode memory. Drag off the row before releasing
+to cancel. **General** controls the engine request
 delay. **Scan** controls page size, read intervals, project file watching,
 page source, alignment, threading and debug validation. Click or drag a
 slider to change its value. Scroll with the wheel or the scrollbar.
 
-In a small dock, the page source and alignment menus can extend over
-the next pane. Click an option or use the arrow keys and Enter. Hovering
-leaves the keyboard choice unchanged. Press Esc or click outside the
-menu to close it without changing a setting.
+In a small dock, hover over a shortened setting name or dropdown value
+to read it in full. The page source and alignment menus can extend over
+the next pane. Press and release on the same option to apply it, or use
+the arrow keys and Enter. Dragging off an option leaves the menu open
+and keeps the keyboard choice. Press Esc or click outside the menu to
+close it without changing a setting.
 
 **Layout → Reset Layout** restores the default splits and tabs while preserving the
 engine session.
