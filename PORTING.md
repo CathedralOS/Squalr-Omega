@@ -469,8 +469,22 @@ The [pinned Define Field view](https://github.com/Squalr/Squalr/blob/568aa7589b6
 places the container and type selectors side by side. The software
 renderer stacks them below 254 logical pixels of pane width. Forms
 scroll independently of the tree and reveal the focused input on Tab.
-The new module, rename and field editors keep the action bar visible
+The new module and field editors keep the action bar visible
 when at least one input fits under it.
+
+The [inline rename editor](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_tree/symbol_tree_inline_rename_view.rs)
+keeps the selected row in the scrolling list. It selects the current
+name and trims the replacement on Enter. Empty and unchanged names
+close the editor without sending a command. Omega keeps the pencil
+shortcut and shows validation errors in the toolbar so the user can
+correct a duplicate module name without starting over. Tab cancels the
+edit and returns focus to the list.
+
+The [Rust list](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_tree/symbol_tree_list_view.rs)
+uses the arrow for expansion and sends a double-click on a named row
+to Struct Viewer. Omega also lets a double-click expand or collapse
+the branch. This gives narrow docks a larger target. Selection still
+updates Struct Viewer.
 
 The [Symbol Tree confirmation](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_tree/symbol_tree_delete_confirmation_view.rs)
 places Delete on the left and starts with Cancel focused. Project
@@ -487,10 +501,12 @@ menu. Hovering a row shows its caption, size and, for a field, location.
 The column headings disappear when they would crowd out the first row.
 
 The tree shares the layout editor's type icons. A saved layout name
-takes precedence over a built-in type of the same name. Expandable rows
-show the type beside the expand button when the size column is visible
-and at least 64 logical pixels remain for the name. In a compact row
-the button keeps its hit area and takes the icon's place.
+takes precedence over a built-in type of the same name. The
+[tree rows](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_tree/symbol_tree_entry_view.rs)
+use an 18-pixel indent per level where space allows and a 14-pixel
+square hit area for expansion. The software renderer centers the
+10-pixel arrow inside that target. Compact rows drop the
+type icon beside an arrow when the name needs the space.
 
 Absolute claims appear in a final **Absolute / Unmapped** group, sorted
 by their full saved addresses. Equal addresses retain catalog order.
