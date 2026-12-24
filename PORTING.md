@@ -963,7 +963,14 @@ that exceed the available height. Its hit area is valid only for the
 selection and bounds used for the last paint.
 
 The refresh button, checkbox and priority arrows use the pinned tooltips.
-The context menu and rows dim unavailable directions.
+The context menu and rows dim unavailable directions. As in the pinned
+[plugin entry](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/plugins/plugin_entry_view.rs),
+selection, enablement and priority changes follow a completed click.
+The desktop checks the plugin ID and control under the pointer again
+on release. A reordered row cannot inherit a pending click. The priority
+menu uses the toolbar's 32-pixel rows and measures both labels at the
+current display scale. Painting, pointer hits and keyboard focus use
+the whole window so a narrow dock can still offer both actions.
 The toolbar uses the desktop's open-project state to show the warning
 about unsaved changes. The synchronous refresh has no loading spinner.
 
