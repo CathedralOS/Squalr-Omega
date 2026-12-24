@@ -487,8 +487,17 @@ shows the stored size if the layout or a claim extends beyond it.
 Define Field uses the pinned gap-relative offset, generated name and
 default `i32` type. The type picker shows the 18 built-ins in two
 columns and saved layouts in full-width rows. It shares the layout
-editor's type list and Unicode lowercase search. The container menu offers
-Value and the pointer widths in the active type registry. Direct
+editor's type list and Unicode lowercase search. The type and container
+menus use the same popup placement and scrollbar as Details Viewer.
+They render above the docks and accept a release only on the original
+cell. The type menu reserves two 128-pixel columns, a four-pixel gap
+and an eight-pixel scrollbar when there is room. It fits eight whole
+28-pixel rows within the pinned list's 240-pixel height limit. Filtering
+keeps the search box in place. A dismissed query stays with the current
+field until the user chooses a type. A new field starts a fresh search.
+
+The container menu offers Value and the pointer widths in the active
+type registry. Direct
 type entry also accepts fixed arrays. Both menus preserve a fixed
 length. The layout parser and size resolver supply the preview of
 the final module offset and field size.
