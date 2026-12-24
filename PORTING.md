@@ -322,6 +322,15 @@ bands choose insertion before or after a sibling. The middle of a folder
 targets its contents. Space below the rows targets the root after its
 last child outside the drag group.
 
+The [pinned list](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/project_explorer/project_hierarchy/project_hierarchy_list_view.rs#L551-L633)
+paints the empty part of the viewport for a root drop. The marker follows
+the hovered row or gap independently of the sibling used for ordering.
+Folders and the root gap use the selection tint and an inside border.
+Sibling insertions use a three-point line with caps inset eight points
+from the sides. The viewport clips the caps at the toolbar and scroll
+track. If the list is too narrow for both insets, the line spans the
+available width.
+
 After a drop the tree keeps selection, focus and the range anchor by
 visible path. If the focused path disappears, the first remaining selected
 row takes focus. Moving items into a closed folder leaves it closed.
