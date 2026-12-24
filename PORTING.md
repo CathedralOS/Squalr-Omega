@@ -106,8 +106,15 @@ type determines the choices even after switching to a numeric display.
 A numeric field named `address` starts in hexadecimal on Windows. A
 format choice lasts until the viewer rebuilds the selection.
 
-The Windows popup fits within the pane. It names the two actions
-after what the pinned `DataValueBoxConvertItemView`
+The desktop format menu opens over the other docks, aligned with the
+value field. Like the pinned [data value box](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/data_value_box/data_value_box_view.rs)
+it shows one checked format and a second group for writable values.
+The software renderer keeps short text labels beside the format icons
+and uses a 330-pixel minimum width when space permits to fit the saved
+value previews. The rows are 28 logical pixels high unless the entire
+client is shorter than the menu.
+
+The two actions describe what the pinned [conversion handler](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/data_value_box/data_value_box_convert_item_view.rs)
 does. **Use saved** loads the stored representation. **Read text as**
 changes the format while keeping the digits, selection and caret. Outside
 an edit, the latter opens a draft from the current display. Only writable

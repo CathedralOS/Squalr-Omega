@@ -652,6 +652,9 @@ selects a word. Triple-clicking selects the query. The log check covers
 both explicit line breaks and text wrapped by a narrow pane. The Details
 Viewer check opens a type list across a dock divider, presses a choice,
 cancels the click and filters for a saved layout with an accented name.
+The format menu check presses a choice over the next dock, verifies
+that the check mark stays on Decimal during the press, then selects
+Hex and checks the indicator on the field.
 Exit code 0 means all frames passed. Exit code 77 means the window could
 not open. The check leaves projects and settings alone.
 
@@ -1094,6 +1097,12 @@ show `1` or `0` for each Boolean. Left and Right cycle the formats outside
 the editor. Shift+F10 opens the menu even during an edit. Each field
 keeps its format until you change the project selection or reload it.
 
+The check mark in the menu shows the current format. Move over a row
+to highlight it, then press and release on the same choice to apply it.
+Dragging off the row cancels the click. You can also use Up and Down
+and press Enter. The list can extend outside Details Viewer when the
+pane is small.
+
 On writable fields, **Use saved** reloads the stored value in the chosen
 format, replacing any draft. **Read text as** keeps the text and changes
 how the editor reads it. For example, if the field displays decimal
@@ -1114,7 +1123,7 @@ floating-point values. For example, enter `3F800000` in HEX to set an f32
 to 1.
 
 Click the check mark or press Enter to save. In a narrow column the
-format label opens the same menu even when the arrow is hidden. If
+format label opens the same menu even when the icon is hidden. If
 there's no room for the check mark, use Enter or widen the column.
 Invalid input stays in the editor for correction. Press Escape to cancel.
 
