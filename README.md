@@ -668,7 +668,10 @@ It also checks the **Struct** and **Union** menu colors at both scales
 and verifies that pressing **Union** waits for release to change the draft.
 The Symbol Resolvers check verifies that a duplicate name disables
 **Accept** and a long ID wraps above the **Delete** button. It also
-checks the pressed button color at both display scales.
+checks the pressed button color at both display scales. Another check
+opens the resolver menu across a dock divider, verifies the red Delete
+icon and pressed row, then releases over the adjacent pane to open the
+confirmation. The Output check drags off Paste and verifies cancellation.
 Exit code 0 means all frames passed. Exit code 77 means the window could
 not open. The check leaves projects and settings alone.
 
@@ -944,6 +947,10 @@ Right-click a module or stored field to rename or delete it, or use the
 pencil and trash buttons. Removing one field keeps the module size and
 the offsets of later fields. Deleting a module also removes its fields
 and same-named layout. Edit layout-only fields in **Symbol Layout Editor**.
+
+Menus in **Symbol Tree**, **Symbol Resolvers** and **Symbol Layout Editor**
+can extend over neighboring panes. Press and release on the same command
+to choose it. Drag off the command before releasing to leave the menu open.
 
 To shrink the stored module, right-click an unassigned range and choose
 **Remove Space**, or select it and press Delete. Review the starting
@@ -1278,8 +1285,10 @@ Right-click in the log and select **Copy** to copy all retained messages,
 including those outside the visible area. With the log focused, you can
 also press the Menu key and Enter. Copy is disabled when the text is empty.
 Both Output menus can extend over neighboring panes. Moving the pointer
-highlights available actions without changing the selection. Disabled
-actions leave the menu open. Press Escape or click outside to dismiss it.
+highlights available actions without changing the selection. Release on
+the command you pressed to run it. Dragging off a command or clicking
+a disabled action leaves the menu open. Press Escape or click outside
+to dismiss it.
 
 Click the command line at the bottom of **Output** or press Tab from the
 log. Try `settings general list`, `plugins list` or `help settings`.
