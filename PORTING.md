@@ -672,6 +672,13 @@ same upsert and delete executors as Output. The list caches IDs, kinds
 and reference counts. A project switch or a catalog mutation reloads
 the list and discards the old draft. Read-only commands preserve it.
 
+Like the pinned [layout row](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_layout_editor/symbol_layout_editor_view/rows/symbol_layout_row_view.rs),
+the row and its rename pencil are separate click targets. Filtering
+or refreshing the list cancels a press even when the new row occupies
+the same rectangle. The two symbol editors share the 36-point pencil
+and keep the name selectable below 76 points by hiding the pencil.
+F2 still renames the selection.
+
 The [layout size editor](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_layout_editor/symbol_layout_editor_view/controls/symbol_layout_value_box.rs)
 shares the number menu and conversion behavior described for Symbol Tree.
 The [size parser](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/structures/projects/symbol_layouts/symbol_layout_descriptor_builder.rs)
