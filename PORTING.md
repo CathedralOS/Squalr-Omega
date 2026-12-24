@@ -1155,11 +1155,16 @@ the 512 × 256 minimum or a change of scale.
 The frame check and desktop use the same viewport selection. On Linux
 and macOS the viewport follows the client size reported by Omega's
 window package. One Wayland surface unit or AppKit point maps to one
-layout unit. On Linux, Squalr requests the pinned 512 × 256
-minimum before the first frame. X11 uses `WM_NORMAL_HINTS` and Wayland
-uses `xdg_toplevel.set_min_size`. If the desktop chooses a smaller size,
-layout and input still follow the actual client. AppKit still needs a
-minimum client size.
+layout unit. Squalr requests the pinned 512 × 256 minimum before the
+first frame. X11 uses `WM_NORMAL_HINTS` and Wayland uses
+`xdg_toplevel.set_min_size`. If the desktop chooses a smaller size,
+layout and input still follow the actual client.
+
+[Omega’s AppKit backend](https://github.com/CathedralOS/Omega/pull/27763)
+sets [`contentMinSize`](https://developer.apple.com/documentation/appkit/nswindow/contentminsize?language=objc)
+after installing the content view and before showing the window.
+Verify on macOS that dragging each edge stops at 512 points wide or
+256 points high, excluding the title bar.
 
 On X11, both the client dimensions and pointer positions are physical
 pixels. The desktop converts the initial and minimum sizes before showing

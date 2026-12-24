@@ -70,8 +70,8 @@ and upstream.json.
   and moves between monitors. Support scaling on macOS,
   fractional scaling on Wayland and moving between outputs on older
   Wayland compositors.
-  Request the minimum client size on macOS.
-  Verify resize, drag cancellation and double clicks on macOS.
+  Verify resizing down to the 512 × 256 minimum client size, drag
+  cancellation and double clicks on macOS.
   Preserve the X11 selection when a suspended `xclip` owner replies after
   the reader has timed out or Squalr has closed.
   Verify live editor copy and paste on Windows and macOS.

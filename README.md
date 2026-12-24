@@ -550,7 +550,9 @@ existing project directory. Without project settings, the default is
 `Documents/Squalr` under your home directory. If the home directory lookup
 fails or the path exceeds 512 bytes, Squalr falls back to `./Squalr`.
 Back up settings before replacing the bundle. The desktop uses AppKit
-for its window and the native pasteboard for text.
+for its window and the native pasteboard for text. Build with
+[Omega’s AppKit sizing support](https://github.com/CathedralOS/Omega/pull/27763)
+to keep the content area at least 512 × 256 points when resizing.
 
 In single-line editors, use Option+Left or Option+Right to move by word
 and Command+Left or Command+Right to jump to the start or end. Add Shift
