@@ -1312,7 +1312,10 @@ Select **Plugins** in the toolbar or its tab in the lower group. Scroll
 with the mouse wheel, drag the scrollbar or click its track. Click a row
 to inspect the plugin and its checkbox to toggle enablement. Use the
 up and down arrows or right-click a row to move it one position.
-Hover over the checkbox, priority arrows or refresh button for help.
+Release over the same control to apply the change. Drag off and release
+to cancel. The priority menu can extend over a neighboring pane. Click
+outside it to dismiss it. Hover over the checkbox, priority arrows or
+refresh button for help.
 
 In a narrow pane the selected plugin's details wrap onto extra lines.
 Scroll over the details or drag their scrollbar to read the full
