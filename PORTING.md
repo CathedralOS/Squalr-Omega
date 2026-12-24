@@ -556,9 +556,20 @@ when it would leave fewer than 96 points for the ID. The row tooltip
 includes the usage count in that case.
 
 The desktop Symbol Layout Editor uses the project catalog and the
-same upsert and delete executors as Output. The list caches IDs and
-reference counts. A project switch or a catalog mutation reloads the
-list and discards the old draft. Read-only commands preserve it.
+same upsert and delete executors as Output. The list caches IDs, kinds
+and reference counts. A project switch or a catalog mutation reloads
+the list and discards the old draft. Read-only commands preserve it.
+
+The [kind menu](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_layout_editor/symbol_layout_editor_view/controls/symbol_layout_kind_combo.rs)
+and the Details editor share the pinned [variant conversion rules](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_layout_editor/symbol_layout_editor_view/authoring/symbol_layout_field_draft_factory.rs).
+Only a change to Union resets the fields. The first other struct in
+catalog order supplies the default variant type, regardless of the list
+filter. Without one, each variant retains its own type. Padding drops
+out and the remaining variants lose containers, count and display count
+overrides, and offsets. Active conditions and display formats survive.
+Omega also accepts raw declaration edits. If a field is unfinished or
+the conversion cannot round-trip through the 32-byte type ID and
+280-byte declaration limits, the editor keeps the entire original draft.
 
 As in the pinned [layout row](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_layout_editor/symbol_layout_editor_view/rows/symbol_layout_row_view.rs),
 each summary sits beside the rename button. The software painter measures
