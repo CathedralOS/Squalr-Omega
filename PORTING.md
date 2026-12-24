@@ -547,10 +547,11 @@ editor's type list and Unicode lowercase search. The type and container
 menus use the same popup placement and scrollbar as Details Viewer.
 They render above the docks and accept a release only on the original
 cell. The type menu reserves two 128-pixel columns, a four-pixel gap
-and an eight-pixel scrollbar when there is room. It fits eight whole
-28-pixel rows within the pinned list's 240-pixel height limit. Filtering
-keeps the search box in place. A dismissed query stays with the current
-field until the user chooses a type. A new field starts a fresh search.
+and 20 pixels for the scrollbar and its margin when there is room. It
+fits eight whole 28-pixel rows within the pinned list's 240-pixel
+height limit. Filtering keeps the search box in place. A dismissed
+query stays with the current field until the user chooses a type.
+A new field starts a fresh search.
 
 Symbol Tree and Symbol Layout Editor follow the pinned
 [combo box](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/combo_box/combo_box_view.rs)
@@ -1459,6 +1460,18 @@ On macOS, use Command in place of Ctrl for moving and splitting tabs.
 Moving and splitting ignore key repeats. The same drop operations
 preserve the selected tab and refresh newly exposed Settings and Plugins.
 The blue footer shows a shortcut hint during keyboard title navigation.
+
+The [pinned desktop](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/app.rs#L31-L40)
+uses solid 16-point scrollbars with a four-point gap on the inside.
+The track ends at the right edge of its viewport. Rows, focus outlines
+and drop targets stop before the gap. Output and plugin details keep
+space for the bar while measuring text so that showing it does not
+change line breaks.
+
+The [egui grip](https://github.com/emilk/egui/blob/0.33.3/crates/egui/src/containers/scroll_area.rs#L1186-L1197)
+scales with the visible fraction of the content. Squalr sets its minimum
+length to 48 points. On tracks of 48 points or less the port lowers that
+minimum to half the track so the grip can still travel.
 
 The [pinned Details Viewer](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/struct_viewer/struct_viewer_view.rs)
 reserves 32 logical pixels for icons and at least 80 per text column

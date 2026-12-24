@@ -709,6 +709,10 @@ layout. You can switch tabs while maximized. The next launch always
 opens the split layout. Close and maximize take effect when you release
 over the same button. Move off the button before releasing to cancel.
 
+Drag a scrollbar or click its track to move through a long list.
+The four-point gap between the rows and the scrollbar lets you move
+off a row without selecting it or dropping a dragged item.
+
 Drag a divider to resize adjacent panes. Drag a title or tab at least
 24 pixels to show the drop buttons. Hover over the center button to
 preview joining a group or an outer button to preview a split. The
@@ -1566,8 +1570,11 @@ To check the Windows project reader, run
 skipping missing and invalid metadata, selection across changes to the
 list and refreshing against a missing directory. It uses the fixture paths
 to exercise a 301-row list. It checks the final row’s selection border,
-hover tint, folder and pencil, verifies that the pencil’s click target
-ends at the scrollbar and keeps the selection after a change in position.
+hover tint, folder and pencil. It verifies that the pencil’s click target
+ends before the scrollbar gap and keeps the selection after a change
+in position. If the check fails, exit code 1 indicates a storage issue,
+2–6 identify fixture loading or navigation failures, 10–16 identify
+long-list failures and 20–24 identify rename validation failures.
 The Inventory project in `squalr/tests/fixtures/project_previews` checks
 type icons, pointer paths, the path tooltip in a narrow pane, saved
 values, missing text and the boundary between the name and value
