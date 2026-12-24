@@ -905,8 +905,9 @@ range in hexadecimal. Give the field a name and enter an offset from
 that starting point. The default is decimal. Use the base button or enter a
 prefix such as `0x10` or `0b100`.
 
-Choose **Value** or a pointer width under **Container**. Open the
-arrow beside **Type or layout** to search the built-in types and saved
+Choose **Value** or a pointer width under **Container**. Hover over
+the arrow beside **Type or layout** to read the full declaration, including
+any array length. Click the arrow to search built-in types and saved
 layouts. The menu can extend across other panes. Built-in types appear
 in two columns and saved layouts take a full row. Scroll the menu without
 moving the form. Press and release on the same choice to apply it, or
@@ -1039,7 +1040,11 @@ offsets 0 through 4. Entering 5 shows the valid offsets and disables
 **Create**. If the field is too large even at offset 0, the warning
 shows the field width and how many bytes are available.
 
-In a narrow dock **Type** moves below **Container**.
+In a narrow dock **Type** moves below **Container**. Hover over either
+selector to see its full value. You can press the label and release over
+the arrow to open the menu. Drag off the button before releasing to
+cancel. **Kind** and the size format button work the same way.
+
 Open **Type** to search. Built-in types appear in two columns and
 saved layouts span both columns below them. Searching for `été` finds
 a project layout named `Été`. Use the arrow keys to highlight a type
