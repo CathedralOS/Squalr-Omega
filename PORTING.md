@@ -309,6 +309,18 @@ and available commands so a change in Paste availability cannot
 retarget a click to Delete. A row click applies its selection modifiers
 on release over the pressed row. A tree rebuild cancels a pending row
 click or drag.
+
+Project Explorer and Symbol Tree share the 28-pixel row geometry from
+the [pinned project item view](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/project_explorer/project_hierarchy/project_item_entry_view.rs).
+Each arrow is 10 pixels across with a 14-pixel square click target.
+The project tree indents each level by 18 pixels until it needs the
+space for the name. The [inline name field](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/project_explorer/project_hierarchy/project_item_inline_rename_view.rs)
+is 22 pixels high and ends eight pixels before the content edge.
+The renderer and click handling both exclude the scrollbar and its gap.
+The desktop still lacks the item activation checkbox, so the icon and
+name start 22 pixels farther left. When fewer than 72 pixels remain
+for editing, the field extends across the icon.
+
 Reopening a branch restores its selection until another selection
 is made. Shift+Up and Shift+Down replace the current selection with the
 visible range from the anchor, even when Ctrl is held. Ctrl+Shift-click
