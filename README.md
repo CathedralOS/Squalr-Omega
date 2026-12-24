@@ -695,6 +695,8 @@ and **Plugins** leave About to show the selected pane.
 The blue title bar marks the pane with keyboard focus. A maximized
 pane keeps its blue title while you use the toolbar. Dragging a tab or
 title tints both the tab and the title until you drop it or press Esc.
+Hover over a shortened tab name to read the full name without switching
+panes. Pressing the tab dismisses the hint.
 
 **Project Explorer** pulses until you open a project. If another tab
 covers **Output**, a warning gives the Output tab an amber pulse.

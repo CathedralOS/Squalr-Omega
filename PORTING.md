@@ -1284,8 +1284,14 @@ window IDs. The software renderer measures all 14 labels in the heading
 font at startup and on DPI changes. It measures labels and toolbar
 items under the same transform used to draw them. GDI can round glyph
 advances differently on a scaled device and a larger unscaled font.
-Each tab gets 20 pixels of padding and a natural width between
-96 and 160 pixels. As in the Rust footer, a greedy pass counts the rows.
+Each tab has a natural width between 96 and 160 pixels. The
+[pinned footer](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/docking/docked_window_footer_view.rs#L140-L186)
+reserves ten pixels on each side of the caption for both measurement
+and drawing. Rust clips the centered text. The software painters use
+an ellipsis and show the full name on hover when the measured heading
+exceeds the remaining width. The entire tab still accepts clicks and drags.
+
+As in the Rust footer, a greedy pass counts the rows.
 The second pass balances the tab count and stretches all rows before
 the last to fill the pane.
 
