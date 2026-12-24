@@ -643,7 +643,9 @@ the dock drag preview over dark and light backgrounds at both scales,
 including its border, rounded corner, highlight and tab insertion marker.
 At both scales, it checks the type icons, fixed divider, hover tint and
 selection border in a scrolled Details Viewer. It also checks the search
-icon, hint and caret, then verifies that typing removes the hint. Clicking the check mark, its padding or
+icon, hint and caret, then verifies that typing removes the hint.
+The Output prompt check samples both pixels of the blinking caret and
+the selection underneath at both scales. Clicking the check mark, its padding or
 the search icon leaves text selection alone. Dragging from the search
 box into the list selects whole Unicode characters. Double-clicking
 selects a word. Triple-clicking selects the query. The log check covers
@@ -725,6 +727,10 @@ blank, invalid or duplicate names. Enter or **Save** moves the folder and
 keeps it selected. If only the capitalization of ASCII letters changed,
 the editor closes and keeps the original spelling. Escape or **Cancel**
 discards the edit and leaves the folder in place.
+
+The caret blinks in the active text field. Switching away from Squalr
+hides it. Returning to the window or typing brings it back immediately
+and keeps the selection and scroll position intact across blinks.
 
 While editing a project or item name, press Ctrl+Z to undo and Ctrl+Y
 or Ctrl+Shift+Z to redo. Undo restores the selection along with the text.
