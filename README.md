@@ -965,8 +965,8 @@ module to the path. You can edit the same fields in **Details Viewer**.
 
 **Details Viewer** follows the resolver selection. Select a saved
 resolver and edit **Name** to rename it immediately. When a draft is
-open, select a node in the tree. Use the arrow beside **Type** or
-**Operator** to choose a replacement. For a **Type Size** node you
+open, select a node in the tree. Click the **Type** or **Operator**
+value to choose a replacement. For a **Type Size** node you
 can search the data type list. Double-click **Local Field** or
 **Literal Value** to edit it. Changes appear in the tree immediately
 and stay in the draft until you save it in Symbol Resolvers.
@@ -1093,16 +1093,18 @@ and size. For example, the second field of `Point` above starts at byte
 4 and occupies four bytes. A padding row shows its layout, offset and
 length. Dimmed values such as the computed field size are read-only.
 
-Double-click an editable value or select it and press F2 or Enter.
+Double-click an editable property's name or select its row and press F2 or Enter.
 Type the replacement and press Enter or click the check mark to apply
 it to the draft. For example, change **Length** on a `tint:u8[4]` field
 to `3` to make it `tint:u8[3]`.
 The field declaration and its byte size update together. Escape cancels
 the current value edit.
 
-Click the arrow beside a layout kind, data type, container, pointer size
-or display format to choose a value. You can also select the row and
-press Shift+F10. Type or paste part of a name to filter the type list.
+Click anywhere in the layout kind, data type, container, pointer size
+or display format box to choose a value. Drag away before releasing
+to cancel. If only the arrow fits, hover over it to read the value.
+You can also select the row and press Shift+F10.
+Type or paste part of a name to filter the type list.
 The search box supports select all, copy, cut and paste. Choose a
 project layout such as `Point` to nest it in the selected field.
 The list can extend over neighboring panes to show up to twelve choices.
@@ -1116,7 +1118,7 @@ Choose **Dynamic Array** or **Dynamic Pointer Array**, then enter a
 or choose another container. Choose **Array** or **Pointer Array** for
 an inferred length. Fixed and dynamic arrays can also have a **Display
 Count Resolver**. Union variants accept an **Active When Resolver**.
-Use the arrow beside a resolver field to search saved resolvers by name.
+Click a resolver value to search saved resolvers by name.
 This also works for a computed **Offset Resolver**. Clear the text to
 remove the reference. Choose **Default** to remove an explicit
 display format. Use **Save** in Symbol Layout Editor to write the draft
@@ -1142,7 +1144,8 @@ Shift+Left and Shift+Right move the divider and Shift+Home resets it.
 Narrow columns hide icons to leave room for text. Use the wheel or
 scroll bar to browse longer lists.
 
-Click the value in a writable **Data Type** row or press Enter to search
+The **Data Type** box shows the element type, such as `u8` for `u8[4]`.
+Click the box in a writable row or press Enter to search
 the session's built-in types, plugin types and saved layouts. For example,
 type `bool` to show `bool8` and `bool32`. The source label tells you where
 each choice comes from. If a layout shares a name with a registered type,
@@ -1155,8 +1158,8 @@ declaration unchanged.
 Changing the type keeps the first selected item's container and union
 condition. For example, choosing `Point` for `u8[4]` saves `Point[4]`.
 Other modifiers, including explicit offsets and display formats, reset
-when you choose a new type. Press F2 to edit the complete declaration
-instead.
+when you choose a new type. Press F2 or double-click the property name
+to edit the complete declaration.
 
 Click the format button to preview a field’s saved value, even when
 the field is read-only. Numbers offer **BIN**, **DEC** and **HEX**.

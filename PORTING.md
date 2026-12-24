@@ -140,6 +140,16 @@ up to 128 saved layouts, skipping IDs already in the registry.
 A registry refresh closes an open project type picker so a click cannot
 apply an option from a different generation.
 
+The Details Viewer uses the same combo box as the layout editor for
+layout fields, resolver nodes and writable project data types. Like the
+[pinned combo box](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/combo_box/combo_box_view.rs),
+the whole button accepts a click and shows its label on hover while closed.
+The port keeps the arrow usable when the caption cannot fit. A release
+opens the list only if the original row, selection and visible button
+bounds still match. Project types use the
+[element label](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/data_type_selector/data_type_selector_view.rs).
+F2 or a double-click on the property name opens the complete declaration.
+
 The Details Viewer dropdowns use the client area so a short or narrow
 dock can still show search and the option list. The searchable lists
 follow the [Rust sizing rules](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/struct_viewer/struct_viewer_entry_view.rs)
