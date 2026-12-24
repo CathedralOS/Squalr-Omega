@@ -438,6 +438,18 @@ root names, expansion state and layout sizes. It borrows the catalog to
 build children for visible groups. Module-offset claims can supply a
 root even without a module record. That root is read-only.
 
+The [layout target lookup](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/structures/projects/symbol_tree/operations/edit_symbol_layout.rs)
+prefers the row's own saved type. An expanded branch already identifies
+the closest enclosing layout, so Omega follows the branch index for
+nested fields. A direct child can fall back to the module's same-named
+layout. A read-only tree row can still open a layout without gaining
+Rename or Delete. The desktop checks the target again before switching tabs.
+
+The [Rust action](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_tree/symbol_tree_command_dispatcher.rs)
+loads a draft from the catalog. Omega reuses the active edit for the same
+layout and keeps another unfinished draft in place to avoid losing edits.
+It displays a reminder in Symbol Tree to save or cancel that draft.
+
 The [number boxes](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_tree/symbol_tree_take_over_view_helpers.rs)
 for module size and field offset use the same parser. An explicit
 `0b` or `0x` overrides the selected base. Both forms offer Binary,
@@ -667,9 +679,9 @@ and [range actions](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc
 use a single column 184 points wide. Right-click anchors the menu at
 the pointer. A keyboard request anchors it below the selected row.
 The [resolver list](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_resolver_editor/symbol_resolver_list_view.rs)
-uses 160 points. Omega uses that same width for the current
-[Symbol Tree actions](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_tree/symbol_tree_list_view.rs),
-where Rust sizes the menu to its labels. All three menus draw above
+uses 160 points. The [Symbol Tree menu](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_tree/symbol_tree_list_view.rs)
+measures **Edit Symbol Layout...** at the active display scale and grows
+beyond 160 points when needed. All three menus draw above
 the docks and use the same bounds for painting, focus and pointer input.
 
 The editor keeps one editable declaration per row and checks that
