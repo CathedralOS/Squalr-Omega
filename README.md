@@ -670,8 +670,9 @@ again after selection.
 It also checks the **Struct** and **Union** menu colors at both scales
 and verifies that pressing **Union** waits for release to change the draft.
 The Symbol Resolvers check verifies that a duplicate name disables
-**Accept** and a long ID wraps above the **Delete** button. It also
-checks the pressed button color at both display scales. Another check
+**Accept** and a long ID wraps above the **Delete** button. It checks
+the selected row, usage counts, pressed pencil and expression tree
+arrow at both display scales. Another check
 opens the resolver menu across a dock divider, verifies the red Delete
 icon and pressed row, then releases over the adjacent pane to open the
 confirmation. The Output check drags off Paste and verifies cancellation.
@@ -977,19 +978,21 @@ that differs from the stored module size, the toolbar shows the stored
 size. Symbol Tree focuses **Cancel** first. **Delete** is on the left.
 
 The **Symbol Resolvers** pane lists the open project's resolvers. **Uses**
-counts references in layout field counts and offsets. Hover over a
-clipped name to see the full ID and usage count.
+counts references in layout field counts and offsets. Hover over the row
+to see the full ID and usage count when either one does not fit.
 
 Click **+** to create a resolver. Enter a unique name and choose
 **Accept**. The new resolver appears in the list with a literal value
 of `0`. Double-click its row or press Enter to edit the expression.
 
-Right-click a row for **Rename** and **Delete**, or use the pencil
-and trash buttons. **Rename** enables **Accept** when you enter a
+Click the pencil at the right edge of a row or press F2 to rename it.
+Right-click the row for **Rename** and **Delete**. You can also select
+a row and press Delete. **Rename** enables **Accept** when you enter a
 different, unique name. **Delete** shows the ID and how many field
 references would become unresolved. It starts with **Cancel** focused.
 Press Tab and then Enter to confirm. In a short dock, scroll the message
-above the buttons. To cancel a click, drag off the button before release.
+above the buttons. To cancel a click, drag off the row or button before
+release.
 
 In a short dock, **Tree** shows the resolver ID and expression. Select
 a row and click **Node** to edit its type and value. Double-clicking a
