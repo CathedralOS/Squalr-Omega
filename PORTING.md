@@ -281,7 +281,13 @@ original spelling. The host still has to accept the project directory
 itself and any nested item paths.
 
 The desktop opens the selected project on double-click or keyboard
-activation. The engine builds the same manifest-ordered path graph for
+activation. As in the pinned [project list](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/project_explorer/project_selector/project_entry_view.rs),
+the project name and pencil handle separate clicks. Selecting or
+opening a project requires a release on the same visible row. Refreshing
+the list invalidates a held click even if the new row has the same
+position. The port also shows the project path when a name is clipped.
+
+The engine builds the same manifest-ordered path graph for
 the desktop and terminal. Both views walk visible rows in preorder and
 retain the properties in the session. The desktop caches the item labels
 and hides the synthetic root even for an empty project, matching the
@@ -296,7 +302,13 @@ preserves the other expanded branches.
 
 Project Explorer tracks the focused item and range anchor by graph node.
 Clicking a folder arrow rebuilds the visible rows without selecting the
-folder. Reopening a branch restores its selection until another selection
+folder. The arrow, a double-click on the name to start renaming, and
+the item menu all wait for release on the original target. A tree
+rebuild invalidates these clicks. The menu checks its node, destination
+and available commands so a change in Paste availability cannot
+retarget a click to Delete. A normal press on a draggable item still
+prepares the selection for a possible group move.
+Reopening a branch restores its selection until another selection
 is made. Shift+Up and Shift+Down replace the current selection with the
 visible range from the anchor, even when Ctrl is held. Ctrl+Shift-click
 adds a range instead. Repeated arrow presses follow the focused row.
