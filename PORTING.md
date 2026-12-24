@@ -521,9 +521,16 @@ and an eight-pixel scrollbar when there is room. It fits eight whole
 keeps the search box in place. A dismissed query stays with the current
 field until the user chooses a type. A new field starts a fresh search.
 
+Symbol Tree and Symbol Layout Editor follow the pinned
+[combo box](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/combo_box/combo_box_view.rs)
+click behavior. The menu opens on release over the same visible button.
+This applies to the field selectors, layout kind and number formats.
+The software renderer clips the pressed tint to the scrolling form and
+shows the full field type and container on hover. Symbol Tree retains
+a separate text input beside the type arrow for direct array entry.
+
 The container menu offers Value and the pointer widths in the active
-type registry. Direct
-type entry also accepts fixed arrays. Both menus preserve a fixed
+type registry. Direct type entry also accepts fixed arrays. Both menus preserve a fixed
 length. The layout parser and size resolver supply the preview of
 the final module offset and field size.
 Only types with a known nonzero extent can be saved. A declaration with
