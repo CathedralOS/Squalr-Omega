@@ -716,12 +716,18 @@ selects the suggested name for editing. If `New Project` exists, the
 desktop tries `New Project (1)`, then higher numbers.
 
 Click the pencil at the end of a row to open **Edit project** for that
-folder. The toolbar pencil and F2 edit the selected name in the list.
-While renaming, use the cancel icon or check mark to the left of the
-name to discard or save your changes. Selecting another row or clicking
-its pencil discards the unfinished name. Refresh, Browse and New stay
-available. In a narrow pane, hover over the check mark for the full
-validation message.
+folder. Tab and Shift+Tab move between the name and the available
+buttons without losing the draft. Press Enter or Space on a button to
+activate it. In a short pane the controls share a row. A red underline
+flags a problem with the name. Hover over the disabled check mark or
+the invalid name to read the full message.
+
+The toolbar pencil and F2 edit the selected name in the list. Use the
+cancel icon or check mark to the left of the name to discard or save
+your changes. Selecting another row or clicking its pencil discards
+the unfinished name. Refresh, Browse and New stay available. In a
+narrow pane, hover over the check mark for the full validation message.
+
 Both editors trim surrounding whitespace and disable **Save** for
 blank, invalid or duplicate names. Enter or **Save** moves the folder and
 keeps it selected. If only the capitalization of ASCII letters changed,

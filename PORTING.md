@@ -350,11 +350,20 @@ another row discards the draft. Clicking another row's pencil opens
 confirmation using the original name. Both editors share validation and
 send the same rename request.
 
+[Edit project](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/project_explorer/project_selector/project_edit_take_over_view.rs)
+keeps the 32-pixel header and 260-pixel maximum field width at normal
+sizes. To keep validation readable in short docks, the port drops the
+Name label first, then uses a single row when the header no longer fits.
+The field gets an error underline and the disabled check mark explains
+why Save is unavailable. Tab cycles through the name, Save, Cancel and
+Delete, skipping disabled or hidden buttons. The event pump rechecks
+the draft against the current list before activation even when text entry
+and Enter arrive between paints. The rename handler validates again.
+
 The port keeps its folder markers and two toolbar shortcuts for Rename
 and Delete outside inline editing. Refresh, Browse and New discard the
 inline draft before starting a request. The software renderer draws the
-pinned 16×16 icons from packed palette rows. The panel shows hints below
-the field when there is no validation message.
+pinned 16×16 icons from packed palette rows.
 
 The [project delete confirmation](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/project_explorer/project_selector/project_delete_confirmation_take_over_view.rs)
 shows the directory from the captured selection, excluding the metadata
