@@ -1473,6 +1473,16 @@ halfway down the title, with 12 points of padding around the controls.
 The port reserves space for the scrollbar and uses a fixed 24-point title
 line with the desktop heading font.
 
+Settings uses the pinned
+[checkbox](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/checkbox.rs)
+and [combo box](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/combo_box/combo_box_view.rs)
+click behavior. Pressing shows feedback. Releasing over the same control
+or menu option commits the choice. A setter that changes the displayed
+category while the pointer is held invalidates that click. The port
+extends each checkbox's hit area to its row and shows tooltips for
+clipped names and menu values. Hovering a slider label or a disabled
+setting can show a tooltip without making the label clickable.
+
 The pinned Memory view ties both query checkboxes to the same boolean.
 The port makes the alternatives exclusive. All memory clears
 `only_query_usermode` and user-mode memory sets it. The custom range row
