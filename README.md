@@ -724,8 +724,10 @@ the restored layout.
 select it. Use Home and End to jump to the first and last projects, or
 Page Up and Page Down to move a screen at a time. Hover over a toolbar
 icon for its name. Project Explorer buttons activate when you release
-the mouse over the same button. To cancel a click, drag away before
-releasing. This also works on **Delete** in the confirmation dialog.
+the mouse over the same button. A project row and its pencil are separate
+targets. Drag from one to the other and release to cancel the click.
+If a name is too long for its row, hover over it to see the full name
+and file path.
 
 **Refresh** or F5 rereads the list and keeps the selection by path.
 **New** creates a folder and a `project.json`, then
@@ -775,7 +777,8 @@ without changing the configured root. Cancel keeps the current selection.
 Close returns to the saved list.
 
 Click the triangle beside a folder to expand or collapse it without
-selecting the folder. Right expands a folder or moves to its first
+selecting the folder. Empty folders have no triangle. Clicking that
+space selects the folder. Right expands a folder or moves to its first
 child. Left collapses a folder or selects its parent. Click empty space
 or press Left on a collapsed top-level row to clear the selection.
 Use the **Close** icon at the right of the tree toolbar to return to the
@@ -796,7 +799,9 @@ and selects it. New addresses start at zero with an empty module name.
 Use the arrow keys and Enter to choose a menu item or Escape to cancel.
 
 Right-click a row or press **Shift+F10** on the focused row to open its
-menu. **Cut**, **Copy**, and **Delete** use the whole selection if you
+menu. Press and release on the same command to choose it. Dragging
+off the command cancels the click and keeps the menu open. Escape
+dismisses the menu. **Cut**, **Copy**, and **Delete** use the whole selection if you
 right-click a selected row. Otherwise they apply only to the clicked
 item. Delete shows the selected names and count. If the selection
 includes a folder, the prompt warns that its contents go too. Hover
