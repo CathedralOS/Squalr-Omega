@@ -108,6 +108,16 @@ under `squalr-tests/src/`. Native verification builds the executable in
 the launched compiler's scratch directory. Run the binary separately to
 verify its behavior.
 
+Check the engine API on its own, then compare the value and storage
+tests in Psi and native code. These cover conversion thresholds,
+preview truncation, address formatting, name matching, ordered candidates
+and bounded storage.
+
+```bash
+omega --check squalr-engine-api/build.omg
+omega build --profile api_values --compare-tests squalr-tests/build.omg
+```
+
 The vector comparison tests check lane order, nonzero byte offsets,
 signed zero, NaN and short input. The focused entry runs the same
 `VectorComparisons` group as the full package. It imports the three

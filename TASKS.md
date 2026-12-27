@@ -96,13 +96,6 @@ and upstream.json.
     workspace for [Omega #29279](https://github.com/CathedralOS/Omega/issues/29279).
     Preserve branch evaluation and tail cycles. Recheck all packages with
     both enforcing compilers when they are available.
-  - Resolve the remaining standalone `omega --check squalr-engine-api/build.omg`
-    failures. Start with termination and index bounds in
-    `storage_size_text_put_suffix`. Recheck `SymbolicStructResolverLocalCallbacks`
-    once the package passes those checks.
   - Recheck Linux filesystem calling policy during package review.
-  - Resolve the native synchronization refusal for callback applications
-    (machine 0, tag 152) when building `squalr-tests` for `linux_x86_64`.
-    Recheck the earlier `VerifiedValueMissing(ValueId(8))` after admission.
   - Provide the missing Psi host binding for
     `LinuxStripThreadIo::pthread_create_strip` and verify headless execution.
