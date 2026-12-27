@@ -1550,6 +1550,18 @@ scales with the visible fraction of the content. Squalr sets its minimum
 length to 48 points. On tracks of 48 points or less the port lowers that
 minimum to half the track so the grip can still travel.
 
+The pinned desktop uses egui's [40-point wheel step](https://github.com/emilk/egui/blob/0.33.3/crates/egui/src/input_state/mod.rs#L100-L109)
+and [exponential smoothing](https://github.com/emilk/egui/blob/0.33.3/crates/egui/src/input_state/mod.rs#L463-L528).
+The port applies 90% of the remaining distance over 100 ms, with a
+16 ms first frame and a 100 ms cap per frame. Vertical point deltas
+below eight bypass smoothing. The software renderer carries fractional
+points across frames so rounding does not shorten a gesture.
+
+Moving between panes or between the Plugins list and its details
+stops the previous motion. Button, key, focus and resize events clear
+it too. Pickers still snap to rows. The port applies wheel events
+immediately during a drag so the drop target follows the pointer.
+
 The [pinned Details Viewer](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/struct_viewer/struct_viewer_view.rs)
 reserves 32 logical pixels for icons and at least 80 per text column
 while dragging. As in the pinned [field row](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/struct_viewer/struct_viewer_entry_view.rs),
