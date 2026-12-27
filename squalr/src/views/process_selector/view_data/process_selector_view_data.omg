@@ -35,10 +35,15 @@ public data ProcessSelector {
     status: Status;
     windowed: bool8;
     refresh: bool8;
+    shortcut_only: bool8;
     retry: bool8;
     count: u64;
     offset: i32;
     windowed_count: u64;
+    windowed_length: u64;
+    windowed_status: Status;
+    windowed_revision: u64;
+    windowed_snapshot: bool8;
     revision: u64;
     clicked: bool8;
     clicked_index: u64;
@@ -47,15 +52,26 @@ public data ProcessSelector {
     connected: bool8;
     opened: |opened_process|::OpenedProcessInfo;
     refresh_opened_icon: bool8;
+    opened_windowed: bool8;
 }
 
-// The engine owns the query. The desktop owns both runs across frames.
-// Sort small indices for the windowed view and leave full provider order intact.
-public data Rows [linear] {
+// The full provider order stays intact. Both views can use its sorted
+// index until a separate query supplies a newer windowed list.
+public data Snapshot [linear] {
     entries: |pages|::PageBuffer<|info|::ProcessInfo>;
     order: |pages|::PageBuffer<u64>;
     icons: |pages|::PageBuffer<|icons|::Slot>;
     catalog: |icons|::Catalog;
+}
+
+data SnapshotAllocation {
+    case Ready(rows: Snapshot);
+    case Failed;
+}
+
+public data Rows [linear] {
+    full: Snapshot;
+    windowed: Snapshot;
     opened_icon: |icons|::Slot;
 }
 
@@ -72,6 +88,52 @@ public data Source<'rows> {
 public machine allocate(
     capacity: u64
 ) -> Allocation
+    reaches |vm|::OsPageMemory + |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    crashes? Trap
+    crashes? Abort
+{
+    let first: SnapshotAllocation = allocate_snapshot(capacity);
+    transition first {
+        SnapshotAllocation::Ready { rows } -> pair(move rows, capacity),
+        SnapshotAllocation::Failed -> Allocation::Failed
+    }
+
+    machine pair(
+        full: Snapshot,
+        capacity: u64
+    ) -> Allocation
+        reaches |vm|::OsPageMemory + |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+        crashes? Trap
+        crashes? Abort
+    {
+        let second: SnapshotAllocation = allocate_snapshot(capacity);
+        transition second {
+            SnapshotAllocation::Ready { rows } -> Allocation::Ready {
+                    rows: Rows {
+                        full: move full,
+                        windowed: move rows,
+                        opened_icon: |icons|::Slot { .. }
+                    }
+                },
+            SnapshotAllocation::Failed -> discard_empty(move full)
+        }
+    }
+
+    machine discard_empty(
+        full: Snapshot
+    ) -> Allocation
+        reaches |vm|::OsPageMemory + |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+        crashes? Trap
+        crashes? Abort
+    {
+        release_snapshot(move full);
+        Allocation::Failed
+    }
+}
+
+machine allocate_snapshot(
+    capacity: u64
+) -> SnapshotAllocation
     reaches |vm|::OsPageMemory
     crashes? Trap
     crashes? Abort
@@ -79,13 +141,13 @@ public machine allocate(
     let allocation: |pages|::ZeroedAllocation<|info|::ProcessInfo> = |pages|::allocate_zeroed::<|info|::ProcessInfo>(capacity);
     transition allocation {
         |pages|::ZeroedAllocation::<|info|::ProcessInfo>::Ready { storage as entries } -> allocate_order(move entries, capacity),
-        |pages|::ZeroedAllocation::<|info|::ProcessInfo>::Failed -> Allocation::Failed
+        |pages|::ZeroedAllocation::<|info|::ProcessInfo>::Failed -> SnapshotAllocation::Failed
     }
 
     machine allocate_order(
         entries: |pages|::PageBuffer<|info|::ProcessInfo>,
         capacity: u64
-    ) -> Allocation
+    ) -> SnapshotAllocation
         reaches |vm|::OsPageMemory
         crashes? Trap
         crashes? Abort
@@ -101,21 +163,20 @@ public machine allocate(
         entries: |pages|::PageBuffer<|info|::ProcessInfo>,
         order: |pages|::PageBuffer<u64>,
         capacity: u64
-    ) -> Allocation
+    ) -> SnapshotAllocation
         reaches |vm|::OsPageMemory
         crashes? Trap
         crashes? Abort
     {
         let allocation: |pages|::ZeroedAllocation<|icons|::Slot> = |pages|::allocate_zeroed::<|icons|::Slot>(capacity);
-        let result: Allocation = match allocation {
+        let result: SnapshotAllocation = match allocation {
             |pages|::ZeroedAllocation::<|icons|::Slot>::Ready { storage } ->
-                Allocation::Ready {
-                    rows: Rows {
+                SnapshotAllocation::Ready {
+                    rows: Snapshot {
                         entries: move entries,
                         order: move order,
                         icons: move storage,
-                        catalog: |icons|::Catalog { .. },
-                        opened_icon: |icons|::Slot { .. }
+                        catalog: |icons|::Catalog { .. }
                     }
                 },
             |pages|::ZeroedAllocation::<|icons|::Slot>::Failed -> {
@@ -128,32 +189,77 @@ public machine allocate(
 
     machine release_entries(
         entries: |pages|::PageBuffer<|info|::ProcessInfo>
-    ) -> Allocation
+    ) -> SnapshotAllocation
         reaches |vm|::OsPageMemory
         crashes? Trap
         crashes? Abort
     {
         |pages|::release_plain(move entries);
-        Allocation::Failed
+        SnapshotAllocation::Failed
     }
 }
 
-// Growing the provider snapshot must not discard the current selection.
-public machine replace(
-    previous: Rows,
-    fresh: Rows
+public machine snapshot(
+    rows: @Rows,
+    windowed: bool8
+) -> @Snapshot {
+    transition windowed {
+        true -> @rows.windowed,
+        false -> @rows.full
+    }
+}
+
+public machine snapshot_mut(
+    rows: @mutable Rows,
+    windowed: bool8
+) -> @mutable Snapshot {
+    transition windowed {
+        true -> @mutable rows.windowed,
+        false -> @mutable rows.full
+    }
+}
+
+// Keep the other list, its icon handles and the opened icon alive while
+// retrying only the query that exhausted its provider buffer.
+public machine grow(
+    pane: @mutable ProcessSelector,
+    previous: Rows
 ) -> Rows
     reaches |vm|::OsPageMemory + |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
     crashes? Trap
     crashes? Abort
 {
-    mutable old: Rows = move previous;
-    mutable next: Rows = move fresh;
-    |icons|::release(@mutable next.opened_icon);
-    next.opened_icon = old.opened_icon;
-    old.opened_icon = |icons|::Slot { .. };
-    release(move old);
-    move next
+    let windowed: bool8 = pane.windowed || pane.shortcut_only;
+    let current: @Snapshot = snapshot(@previous, windowed);
+    let capacity: u64 = |pages|::as_slice(@current.entries).length;
+    let allocation: SnapshotAllocation = allocate_snapshot(capacity *| 2);
+    let result: Rows = match allocation {
+        SnapshotAllocation::Ready { rows } -> {
+            match windowed {
+                true -> {
+                    release_snapshot(move previous.windowed);
+                    Rows {
+                        full: move previous.full,
+                        windowed: move rows,
+                        opened_icon: previous.opened_icon
+                    }
+                },
+                false -> {
+                    release_snapshot(move previous.full);
+                    Rows {
+                        full: move rows,
+                        windowed: move previous.windowed,
+                        opened_icon: previous.opened_icon
+                    }
+                }
+            }
+        },
+        SnapshotAllocation::Failed -> {
+            failed(pane, Status::Failed);
+            move previous
+        }
+    };
+    move result
 }
 
 public machine release(
@@ -163,11 +269,22 @@ public machine release(
     crashes? Trap
     crashes? Abort
 {
+    mutable opened: |icons|::Slot = rows.opened_icon;
+    |icons|::release(@mutable opened);
+    release_snapshot(move rows.windowed);
+    release_snapshot(move rows.full);
+}
+
+machine release_snapshot(
+    rows: Snapshot
+)
+    reaches |vm|::OsPageMemory + |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    crashes? Trap
+    crashes? Abort
+{
     mutable icons: |pages|::PageBuffer<|icons|::Slot> = move rows.icons;
     mutable catalog: |icons|::Catalog = rows.catalog;
-    mutable opened: |icons|::Slot = rows.opened_icon;
     |icons|::reset(|pages|::as_mut_slice(@mutable icons), @mutable catalog);
-    |icons|::release(@mutable opened);
     |pages|::release_plain(move icons);
     |pages|::release_plain(move rows.order);
     |pages|::release_plain(move rows.entries);
@@ -200,14 +317,23 @@ public machine prepare_opened_icon(
     match id != 0 && rows.opened_icon.handle == 0 && now >= rows.opened_icon.retry_at {
         true -> {
             let name: @[u8] = |opened_process|::opened_process_info_get_name(@pane.opened);
+            let use_windowed: bool8 = pane.windowed_snapshot && (pane.windowed || pane.opened_windowed);
+            let source: @mutable Snapshot = match use_windowed {
+                true -> @mutable rows.windowed,
+                false -> @mutable rows.full
+            };
+            let count: u64 = match use_windowed {
+                true -> pane.windowed_length,
+                false -> pane.count
+            };
             |icons|::prepare_opened(
                 @mutable rows.opened_icon,
                 id,
                 name,
-                |pages|::as_slice(@rows.entries),
-                pane.count,
-                |pages|::as_mut_slice(@mutable rows.icons),
-                @mutable rows.catalog,
+                |pages|::as_slice(@source.entries),
+                count,
+                |pages|::as_mut_slice(@mutable source.icons),
+                @mutable source.catalog,
                 now,
                 batch
             );
@@ -216,7 +342,6 @@ public machine prepare_opened_icon(
     };
 }
 
-// The windowed index and full list refer to the same provider slots.
 public machine prepare_icons(
     pane: @ProcessSelector,
     rows: @mutable Rows,
@@ -239,11 +364,12 @@ public machine prepare_icons(
         true -> end,
         false -> count
     };
+    let source: @mutable Snapshot = snapshot_mut(rows, ordered && pane.windowed_snapshot);
     |icons|::prepare(
-        |pages|::as_slice(@rows.entries),
-        |pages|::as_slice(@rows.order),
-        |pages|::as_mut_slice(@mutable rows.icons),
-        @mutable rows.catalog,
+        |pages|::as_slice(@source.entries),
+        |pages|::as_slice(@source.order),
+        |pages|::as_mut_slice(@mutable source.icons),
+        @mutable source.catalog,
         ordered,
         first,
         limit,
@@ -252,6 +378,8 @@ public machine prepare_icons(
     );
 }
 
+// A full list seeds both views. A subsequent windowed-only refresh updates
+// the popup without changing which row a press in the full list refers to.
 public machine apply(
     pane: @mutable ProcessSelector,
     entries: @[|info|::ProcessInfo],
@@ -260,49 +388,75 @@ public machine apply(
     success: bool8,
     truncated: bool8
 ) {
-    pane.revision = pane.revision +% 1;
-    pane.clicked = false;
-    pane.count = 0;
-    pane.windowed_count = 0;
+    let valid: bool8 = success && count <= entries.length && count <= order.length;
+    // A truncated name or incomplete window walk does not need more rows.
+    let retry: bool8 = valid && truncated && count == entries.length && count > 0 && count <= 9223372036854775807u64;
+    let status: Status = match {
+        !valid -> Status::Failed,
+        truncated -> Status::Partial,
+        _ -> Status::Loaded
+    };
+    let length: u64 = match valid && !retry {
+        true -> count,
+        false -> 0
+    };
+    let visible: u64 = collect_windowed(entries, order, length, 0, 0);
+    match visible > 0 && visible <= order.length {
+        true -> sort_windowed(entries, @mutable order[0..visible]),
+        false -> {}
+    };
+    publish(pane, status, length, visible, retry);
+}
+
+public machine failed(
+    pane: @mutable ProcessSelector,
+    status: Status
+) {
+    publish(pane, status, 0, 0, false);
+}
+
+machine publish(
+    pane: @mutable ProcessSelector,
+    status: Status,
+    length: u64,
+    visible: u64,
+    retry: bool8
+) {
+    pane.windowed_snapshot = pane.windowed || pane.shortcut_only;
+    pane.windowed_length = length;
+    pane.windowed_revision = pane.windowed_revision +% 1;
+    pane.windowed_count = visible;
+    pane.windowed_status = status;
     pane.shortcut.width = 0;
     pane.refresh = false;
-    pane.retry = false;
-    match {
-        !success || count > entries.length || count > order.length -> {
-            pane.status = Status::Failed;
-            pane.offset = 0;
+    pane.retry = retry;
+    match visible == 0 && pane.connected && !retry {
+        true -> {
+            pane.shortcut.choice = 0;
         },
-        // Truncation can also mean an oversized name or an incomplete
-        // window walk. Only retry when we actually ran out of row slots.
-        truncated && count == entries.length && count > 0 && count <= 9223372036854775807u64 -> {
-            pane.retry = true;
-        },
-        _ -> {
-            pane.count = count;
-            pane.status = match truncated {
-                true -> Status::Partial,
-                false -> Status::Loaded
+        false -> {}
+    };
+    match !pane.shortcut_only {
+        true -> {
+            pane.revision = pane.windowed_revision;
+            pane.clicked = false;
+            pane.count = match pane.windowed {
+                true -> visible,
+                false -> length
             };
-            let visible: u64 = collect_windowed(entries, order, count, 0, 0);
-            match visible <= order.length {
+            pane.status = status;
+            match status in Status::Failed || status in Status::Unavailable {
                 true -> {
-                    pane.windowed_count = visible;
-                    match visible == 0 && pane.connected {
-                        true -> {
-                            pane.shortcut.choice = 0;
-                        },
-                        false -> {}
-                    };
-                    sort_windowed(entries, @mutable order[0..visible]);
+                    pane.offset = 0;
                 },
                 false -> {}
             };
-        }
+        },
+        false -> {}
     };
+    pane.shortcut_only = pane.shortcut_only && retry;
 }
 
-// The quick picker is always windowed, including when the pane shows
-// the full provider list. Both views borrow the same name storage.
 machine collect_windowed(
     entries: @[|info|::ProcessInfo],
     order: @mutable [u64],
