@@ -1409,9 +1409,13 @@ the list. This also prevents a reused PID from inheriting an old icon.
 The [pinned process shortcut](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/main_window/main_shortcut_bar_view.rs)
 has its own toolbar. The port puts it at the right of the menu strip to
 preserve dock height at the minimum window size. The popup expands to fit
-names and keeps Detach above the scrolling rows. A single selection here
-or a double-click in the pane resolves a PID against the displayed list.
-Refreshing invalidates earlier presses. On Linux both controls use the
+names and keeps Detach above the scrolling rows. As in the [pinned combo
+box item](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/combo_box/combo_box_item_view.rs),
+the popup leaves eight points on either side of the icon. A pressed row
+keeps its tint while the pointer moves outside. The tint follows the
+captured choice only while its bounds and list revision still match.
+Choosing a shortcut entry or double-clicking in the pane resolves a PID
+against the displayed list. On Linux both controls use the
 engine's existing process commands. The caption changes after a successful
 open or close. Windows reports unavailable opening in Output. Linux
 process icons and a macOS provider remain outstanding.
