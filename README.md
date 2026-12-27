@@ -1926,7 +1926,7 @@ Symbol Tree, Symbol Layout Editor, Symbol Resolvers, Output, Plugins and Setting
 On Windows and Linux, open **Process Selector** to list running programs.
 Check **Windowed** to request only programs with windows. Click Refresh
 or press F5 to pick up changes. A partial list is marked in the toolbar.
-The **Select a process** shortcut in the top right refreshes the list and
+The **Select a process** shortcut on the left below the menus refreshes the list and
 shows windowed programs even when the pane shows all programs.
 On Linux, double-click a row in the pane or choose a program from the
 shortcut to open it. The shortcut then shows its name. Reopen the list

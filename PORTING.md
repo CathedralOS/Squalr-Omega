@@ -1420,8 +1420,8 @@ the name index borrows it. Refresh and shutdown discard the index before
 releasing the rows. Discovery and decoding run synchronously on the desktop.
 
 The [pinned process shortcut](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/main_window/main_shortcut_bar_view.rs)
-has its own toolbar. The port puts it at the right of the menu strip to
-preserve dock height at the minimum window size. The popup expands to fit
+has its own 32-point row below the menus. The port uses the same four-point
+left inset and 224-point selector width. The popup expands to fit
 names and keeps Detach above the scrolling rows. As in the [pinned combo
 box item](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/combo_box/combo_box_item_view.rs),
 the popup leaves eight points on either side of the icon. A pressed row
