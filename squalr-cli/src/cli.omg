@@ -77,6 +77,13 @@ public machine cli_is_exit_line(
     )
 }
 
+data LineAction [copy] {
+    case Finish;
+    case Continue;
+    case ReadError;
+    case InvalidUtf8;
+}
+
 // A single line can span any number of console reads. Keep the page
 // allocation for the next line and give it back on exit or read failure.
 public machine cli_run(
@@ -89,7 +96,8 @@ public machine cli_run(
     terminates?
     crashes? Abort
     crashes? Trap {
-    transition |storage|::vm_byte_buffer_allocate(4096) {
+    let allocation: |storage|::VmByteBufferResult = |storage|::vm_byte_buffer_allocate(4096);
+    transition allocation {
         |storage|::VmByteBufferResult::Ok { buffer } -> blocks? read(this, move buffer, 0),
         |storage|::VmByteBufferResult::Failed { .. } -> allocation_error()
     }
@@ -126,34 +134,50 @@ public machine cli_run(
         terminates?
         crashes? Trap
         crashes? Abort {
-        transition {
-            eof && used == 0 && count == 0 -> finish(move buffer),
-            used <= capacity && count <= capacity - used -> {
-                let length: u64 = used + count;
-                let bytes: @[u8] = |pages|::as_slice(@buffer.storage);
-                transition length <= bytes.length {
-                    true -> {
-                        let text: @[u8] = @bytes[0..length];
-                        let start: u64 = |args_utils|::arg_trim_start(text);
-                        let end: u64 = |args_utils|::arg_trim_end(text, start);
-                        let command: @[u8] = @text[start..end];
-                        transition {
-                            !|byte_observation|::valid_utf8(text) -> invalid_utf8(move buffer),
-                            cli_is_exit_line(command) -> finish(move buffer),
-                            _ -> {
-                                _ = blocks? cli_parse_and_execute(@mutable this.engine, command, true);
-                                transition eof {
-                                    true -> finish(move buffer),
-                                    false -> blocks? read(this, move buffer, 0)
-                                }
-                            }
+        let action: LineAction = match {
+            eof && used == 0 && count == 0 -> LineAction::Finish,
+            used <= capacity && count <= capacity - used -> blocks? consume(this, |pages|::as_slice(@buffer.storage), used + count, eof),
+            _ -> LineAction::ReadError
+        };
+        transition action {
+            LineAction::Finish -> finish(move buffer),
+            LineAction::ReadError -> read_error(move buffer),
+            LineAction::InvalidUtf8 -> invalid_utf8(move buffer),
+            LineAction::Continue -> blocks? read(this, move buffer, 0)
+        }
+    }
+
+    machine consume(
+        this: @mutable Cli,
+        bytes: @[u8],
+        length: u64,
+        eof: bool8
+    ) -> LineAction
+        blocks?
+        terminates?
+        crashes? Trap
+        crashes? Abort {
+        let action: LineAction = match length <= bytes.length {
+            true -> {
+                let text: @[u8] = @bytes[0..length];
+                let start: u64 = |args_utils|::arg_trim_start(text);
+                let end: u64 = |args_utils|::arg_trim_end(text, start);
+                let command: @[u8] = @text[start..end];
+                match {
+                    !|byte_observation|::valid_utf8(text) -> LineAction::InvalidUtf8,
+                    cli_is_exit_line(command) -> LineAction::Finish,
+                    _ -> {
+                        _ = blocks? cli_parse_and_execute(@mutable this.engine, command, true);
+                        match eof {
+                            true -> LineAction::Finish,
+                            false -> LineAction::Continue
                         }
-                    },
-                    false -> read_error(move buffer)
+                    }
                 }
             },
-            _ -> read_error(move buffer)
-        }
+            false -> LineAction::ReadError
+        };
+        action
     }
 
     machine grow(
@@ -168,25 +192,54 @@ public machine cli_run(
         crashes? Trap
         crashes? Abort {
         transition used < capacity && count == capacity - used && capacity <= 9223372036854775807 {
-            true -> {
-                transition |storage|::vm_byte_buffer_allocate(capacity * 2) {
-                    |storage|::VmByteBufferResult::Ok { buffer as replacement } -> {
-                        mutable larger: |storage|::VirtualMemoryByteBuffer = move replacement;
-                        let copied: bool8 = |command_framer|::copy_buffer(@mutable larger, @buffer);
-                        |storage|::vm_byte_buffer_release(move buffer);
-                        transition copied {
-                            true -> blocks? read(this, move larger, capacity),
-                            false -> read_error(move larger)
-                        }
-                    },
-                    |storage|::VmByteBufferResult::Failed { .. } -> {
-                        |storage|::vm_byte_buffer_release(move buffer);
-                        allocation_error()
-                    }
-                }
-            },
+            true -> blocks? allocate_larger(this, move buffer, capacity, capacity * 2),
             false -> read_error(move buffer)
         }
+    }
+
+    machine allocate_larger(
+        this: @mutable Cli,
+        buffer: |storage|::VirtualMemoryByteBuffer,
+        used: u64,
+        capacity: u64
+    )
+        blocks?
+        terminates?
+        crashes? Trap
+        crashes? Abort {
+        let allocation: |storage|::VmByteBufferResult = |storage|::vm_byte_buffer_allocate(capacity);
+        transition allocation {
+            |storage|::VmByteBufferResult::Ok { buffer as replacement } -> blocks? replace(this, move buffer, move replacement, used),
+            |storage|::VmByteBufferResult::Failed { .. } -> growth_failed(move buffer)
+        }
+    }
+
+    machine replace(
+        this: @mutable Cli,
+        buffer: |storage|::VirtualMemoryByteBuffer,
+        replacement: |storage|::VirtualMemoryByteBuffer,
+        used: u64
+    )
+        blocks?
+        terminates?
+        crashes? Trap
+        crashes? Abort {
+        mutable larger: |storage|::VirtualMemoryByteBuffer = move replacement;
+        let copied: bool8 = |command_framer|::copy_buffer(@mutable larger, @buffer);
+        |storage|::vm_byte_buffer_release(move buffer);
+        transition copied {
+            true -> blocks? read(this, move larger, used),
+            false -> read_error(move larger)
+        }
+    }
+
+    machine growth_failed(
+        buffer: |storage|::VirtualMemoryByteBuffer
+    )
+        crashes? Trap
+        crashes? Abort {
+        |storage|::vm_byte_buffer_release(move buffer);
+        allocation_error()
     }
 
     machine finish(
@@ -232,13 +285,13 @@ machine cli_parse_and_execute(
     terminates?
     crashes? Abort
     crashes? Trap {
-    transition line.length <= 512 {
+    let succeeded: bool8 = match line.length <= 512 {
         true -> {
             mutable word: [u8; 512];
             blocks? dispatch(engine, line, session, @mutable word[..])
         },
         false -> {
-            transition |storage|::vm_byte_buffer_allocate(line.length) {
+            match |storage|::vm_byte_buffer_allocate(line.length) {
                 |storage|::VmByteBufferResult::Ok { buffer } -> {
                     mutable word: |storage|::VirtualMemoryByteBuffer = move buffer;
                     let success: bool8 = blocks? dispatch(engine, line, session, |pages|::as_mut_slice(@mutable word.storage));
@@ -248,7 +301,8 @@ machine cli_parse_and_execute(
                 |storage|::VmByteBufferResult::Failed { .. } -> shell_error(session, "Failed to allocate command input.")
             }
         }
-    }
+    };
+    succeeded
 
     machine dispatch(
         engine: @mutable |squalr_engine|::SqualrEngine,
@@ -261,12 +315,12 @@ machine cli_parse_and_execute(
         crashes? Abort
         crashes? Trap {
         let head: |command_line_parser|::CommandLineHead = |command_line_parser|::command_line_head_with_buffer(line, word);
-        transition head {
+        let succeeded: bool8 = match head {
             |command_line_parser|::CommandLineHead::Expanded { plan } -> {
-                transition line.length <= 512 && plan.length <= 8192 {
+                match line.length <= 512 && plan.length <= 8192 {
                     true -> blocks? parse_normal(engine, line, head, word),
                     false -> {
-                        transition |storage|::vm_byte_buffer_allocate(plan.length) {
+                        match |storage|::vm_byte_buffer_allocate(plan.length) {
                             |storage|::VmByteBufferResult::Ok { buffer } -> {
                                 blocks? dispatched(engine, parse_expanded(line, plan, word, move buffer))
                             },
@@ -277,7 +331,8 @@ machine cli_parse_and_execute(
             },
             |command_line_parser|::CommandLineHead::Group { .. } -> blocks? parse_normal(engine, line, head, word),
             _ -> diagnostic(session, head, line, word)
-        }
+        };
+        succeeded
     }
 
     machine shell_error(
@@ -311,7 +366,7 @@ machine cli_parse_and_execute(
             true -> |diagnostic_writer|::Style::Prompt,
             false -> |diagnostic_writer|::Style::OneShot
         };
-        transition |diagnostics|::render(style, head, line, word, @mutable bytes[..]) {
+        let rendered: bool8 = match |diagnostics|::render(style, head, line, word, @mutable bytes[..]) {
             |diagnostics|::Rendered::Inline { length } -> print_diagnostic(session, head, @bytes[..], length),
             |diagnostics|::Rendered::Large { buffer, length } -> {
                 let success: bool8 = print_diagnostic(session, head, |pages|::as_slice(@buffer.bytes), length);
@@ -319,7 +374,8 @@ machine cli_parse_and_execute(
                 success
             },
             |diagnostics|::Rendered::Failed -> shell_error(session, "Failed to allocate command diagnostic.")
-        }
+        };
+        rendered
     }
 
     // The prompt logs parse failures on stdout. A failed one-shot command
@@ -330,7 +386,7 @@ machine cli_parse_and_execute(
         bytes: @[u8],
         length: u64
     ) -> bool8 {
-        transition length <= bytes.length {
+        let printed: bool8 = match length <= bytes.length {
             true -> {
                 let success: bool8 = head in |command_line_parser|::CommandLineHead::Help || head in |command_line_parser|::CommandLineHead::Version;
                 match session || success {
@@ -340,7 +396,8 @@ machine cli_parse_and_execute(
                 success
             },
             false -> false
-        }
+        };
+        printed
     }
 
     // Release the expansion buffer before entering the engine. The parsed
@@ -413,9 +470,9 @@ machine cli_parse_and_execute(
         terminates?
         crashes? Abort
         crashes? Trap {
-        transition |picker|::requested(@command) {
+        let succeeded: bool8 = match |picker|::requested(@command) {
             true -> {
-                transition blocks? |desktop|::Desktop::pick_folder() {
+                match blocks? |desktop|::Desktop::pick_folder() {
                     |picker|::Choice::Selected { request } -> {
                         let selected: |unprivileged_command|::UnprivilegedCommand<'catalog> = |unprivileged_command|::UnprivilegedCommand::Project {
                             command: |project_command|::ProjectCommand::Open { request: request }
@@ -434,7 +491,8 @@ machine cli_parse_and_execute(
                 }
             },
             false -> blocks? submit_local(engine, @command)
-        }
+        };
+        succeeded
     }
 
     machine submit_local<'catalog>(
