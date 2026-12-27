@@ -90,10 +90,8 @@ and upstream.json.
   Verify moving a live window between monitors with different DPIs.
 - **UPSTREAM-OMEGA-COMPILER-BLOCKERS.** Track and clear remaining upstream
   `CathedralOS/Omega` issues affecting standalone package checks and execution:
-  - Migrate remaining local matches and terminal dispatches across the
-    workspace for [Omega #29279](https://github.com/CathedralOS/Omega/issues/29279).
-    Preserve branch evaluation and tail cycles. Recheck all packages with
-    both enforcing compilers when they are available.
+  - Recheck the workspace with the Omega-written compiler when it can build
+    all packages under the [terminal dispatch rules](https://github.com/CathedralOS/Omega/issues/29279).
   - Recheck Linux filesystem calling policy during package review.
   - Provide the missing Psi host binding for
     `LinuxStripThreadIo::pthread_create_strip` and verify headless execution.
