@@ -1385,8 +1385,8 @@ list executors as the TUI. The [pinned toolbar](https://github.com/Squalr/Squalr
 offers Refresh and Windowed. The [28-point process rows](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/process_selector/process_entry_view.rs)
 reserve space for an optional icon. The [full list keeps provider order](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/process_selector/view_data/process_selector_view_data.rs#L547-L648).
 The windowed list sorts by ASCII case-insensitive name and then PID.
-The port sorts an index and paints only the visible rows. Its two
-page buffers grow together when a full query reports too many rows.
+The port sorts an index and paints only the visible rows. The entry,
+order and icon buffers grow together when a full query reports too many rows.
 An incomplete window walk or a truncated name can produce a partial
 list even with spare capacity.
 
@@ -1396,6 +1396,16 @@ the filter changes and when the shortcut opens. It retains one list and
 resets the pane's scroll position when switching filters. A sorted index
 of windowed entries serves the shortcut even when the pane shows all rows.
 
+On Windows the pane and shortcut share one icon per provider row. Once
+input drains, the desktop tries up to 16 visible rows per frame, starting
+with the shortcut. Failed lookups become eligible again after five seconds.
+The batch size and retry delay follow the [pinned selector](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/process_selector/view_data/process_selector_view_data.rs).
+Rust requests RGBA images asynchronously through the engine. The Windows
+desktop currently loads executable icons synchronously and draws native
+handles into the software surface. It closes each process handle after
+querying the path and destroys cached icons before replacing or releasing
+the list. This also prevents a reused PID from inheriting an old icon.
+
 The [pinned process shortcut](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/main_window/main_shortcut_bar_view.rs)
 has its own toolbar. The port puts it at the right of the menu strip to
 preserve dock height at the minimum window size. The popup expands to fit
@@ -1403,8 +1413,8 @@ names and keeps Detach above the scrolling rows. A single selection here
 or a double-click in the pane resolves a PID against the displayed list.
 Refreshing invalidates earlier presses. On Linux both controls use the
 engine's existing process commands. The caption changes after a successful
-open or close. Windows reports unavailable opening in Output. Process
-icons and a macOS provider remain outstanding.
+open or close. Windows reports unavailable opening in Output. Linux
+process icons and a macOS provider remain outstanding.
 
 The desktop also offers the project folder picker in the center of an
 empty or failed list. On failure it points to the diagnostic in Output.
@@ -1859,7 +1869,8 @@ finds no process. Rust collects IDs in a hash set. Omega keeps the first
 occurrence of each ID in request order. An empty request needs no pages.
 An invalid count or allocation failure has a distinct result. The request
 still holds at most 64 IDs and each icon holds at most 16,384 RGBA bytes.
-The current process providers supply no icons. The Linux `process_icons`
+The engine providers supply no RGBA icons. The Windows desktop cache is
+local to the renderer. The Linux `process_icons`
 profile checks this through the standalone dispatcher and verifies pixel
 storage separately with a one-pixel image.
 
