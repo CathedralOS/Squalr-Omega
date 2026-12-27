@@ -529,7 +529,8 @@ Paste needs [sized clipboard reads](https://github.com/CathedralOS/Omega/pull/24
 The editor preserves the selection if cut fails or paste supplies no text.
 
 On Linux, start the desktop in a Wayland or X11 session with Cairo,
-PangoCairo and a system font installed. Text copy, cut and paste also
+PangoCairo, GIO, GdkPixbuf and a system font installed. Process icons
+use the installed GdkPixbuf loaders. Text copy, cut and paste also
 need `wl-copy` and `wl-paste` from `wl-clipboard` on Wayland or `xclip`
 on X11. Missing helpers leave the other desktop commands available.
 You can move or resize the window while waiting for a paste. If you type,
@@ -1696,17 +1697,21 @@ on cancellation and 77 when the picker fails or the path does not fit.
 It leaves the project and settings untouched. The interactive desktop
 currently runs on Windows and Linux.
 
-To check the desktop Process Selector on Windows, run
+To check the desktop Process Selector on Windows or Linux, run
 `omega build --profile desktop_process_check squalr/build.omg` and then
-`squalr/build/omega-program.exe`. The check starts with a single slot,
+`squalr/build/omega-program.exe` on Windows or `squalr/build/omega-program`
+on Linux. The check starts with a single slot,
 grows the list and looks up its own executable. It samples row colors on
 hover, press, drag outside, refresh and release. It also checks the Windowed
-filter, the diagnostic for opening its own entry, icon batching and retries.
+filter, icon batching and retries. On Linux it opens and detaches from
+its own entry. On Windows it checks the diagnostic for unavailable opening.
 It checks the pressed tint on both Detach and the process rows, including
 scrolling another row into the pressed position.
-To verify a real icon, pass the PID of a running application with an
-embedded icon. For example, run `squalr/build/omega-program.exe $PID` in
-PowerShell. The check scrolls to that row, projects the same entry into
+To verify a real icon, pass the PID of a running application with an icon.
+Run `squalr/build/omega-program.exe $PID` in PowerShell. On Linux, run
+`htop` in another terminal with its desktop entry and icon installed, then
+run `squalr/build/omega-program "$(pgrep -n -x htop)"`.
+The check scrolls to that row, projects the same entry into
 the shortcut popup, samples both icons and checks cache reuse and cleanup.
 Exit code 1 indicates an allocation failure, 2 a missing executable, 3 a
 drawing failure, 4 a failed filtered query, 5 an invalid windowed row,
@@ -1926,9 +1931,9 @@ shows windowed programs even when the pane shows all programs.
 On Linux, double-click a row in the pane or choose a program from the
 shortcut to open it. The shortcut then shows its name. Reopen the list
 and choose **Detach from current process** to close the session.
-On Windows, the pane and shortcut show executable icons when available.
-Opening a Windows process, Linux process icons and the macOS process
-provider are still pending.
+The pane and shortcut show executable icons on Windows and installed
+application icons on Linux when available. Opening a Windows process and
+the macOS process provider are still pending.
 
 When Project Explorer is empty or cannot load the list, **Open project
 folder** opens the same picker as **Browse**. It opens an individual
