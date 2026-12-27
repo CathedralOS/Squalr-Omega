@@ -1407,24 +1407,29 @@ the desktop starts the full list in the background at startup. Switching
 filters resets the scroll position and uses the most recent matching
 snapshot while the next query runs.
 
-The desktop allows one list worker at a time. The worker has private
+The desktop runs one process worker at a time. The worker has private
 provider state and its own page buffer. The UI checks for completion
 between frames, joins the worker and publishes only the requested view.
 Repeated requests for the same view share a pending query. A different
 request replaces the pending choice and discards the superseded reply.
 This differs from Rust's separate outstanding requests for each filter.
-The desktop falls back to a synchronous query if thread creation fails.
+The desktop runs the same job synchronously if thread creation fails.
 It joins outstanding work before the window closes or the event loop
 replaces its storage, then retries interrupted work when the loop resumes.
 
 Windows and Linux cache one icon per provider row in each snapshot. Once
-input drains, the desktop tries up to 16 lookups per frame, starting
-with the opened process and then the popup and visible rows.
-Failed lookups become eligible again after five seconds.
+input drains, the desktop queues up to 16 distinct rows, starting with
+the opened process and then the popup and visible rows. A pending list
+request goes first when the current batch finishes. The worker gets
+copies of the process names and exclusive use of the lookup tables.
+The desktop keeps painting the previous handles until it joins the
+worker. A direct lookup for an absent row is discarded if the selection
+changed, even if the new selection has the same PID. Failed lookups
+become eligible again five seconds after the desktop receives the reply.
 The batch size and retry delay follow the [pinned selector](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/process_selector/view_data/process_selector_view_data.rs).
 Rust requests RGBA images asynchronously through the engine. The Windows
-desktop currently loads executable icons synchronously and draws native
-handles into the software surface. It closes each process handle after
+worker loads executable icons and returns native handles for drawing
+into the software surface. It closes each process handle after
 querying the path and destroys cached icons before replacing or releasing
 their snapshot. This prevents a reused PID from inheriting an old row icon.
 
@@ -1448,7 +1453,7 @@ GdkPixbuf decodes to 16 × 16 pixels using the installed loaders. SVG
 support depends on a loader such as librsvg. Rows that resolve to the
 same icon name share one Cairo surface. Each row owns a reference and
 the name index borrows it. Refresh and shutdown discard the index before
-releasing the rows. Discovery and decoding run synchronously on the desktop.
+releasing the rows. Discovery and decoding run on the process worker.
 
 The [pinned process shortcut](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/main_window/main_shortcut_bar_view.rs)
 has its own 32-point row below the menus. The port uses the same four-point
