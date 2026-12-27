@@ -1854,7 +1854,15 @@ types with the same set of value formats can be combined. Clear the
 checked entries to switch to a different set, such as **String (UTF-8)**.
 
 Use **Scan mode** and **Value format** to choose how to enter values.
-The fields stack as the pane narrows. Pattern uses hexadecimal and accepts
+You can also click the format icon at the right of a value field or press
+Shift+F10 or the Menu key while editing. Use the arrows and Enter to
+choose a format or Escape to cancel. Like the Rust editor, both
+**Interpret as** and **Convert to** keep the text you typed and change
+how all the rows read it. For example, decimal `10` becomes hexadecimal
+`10` (sixteen) when you switch formats.
+
+The fields stack as the pane narrows. Pattern hides the format button,
+uses hexadecimal and accepts
 wildcards such as `DE AD xx EF`. Returning to Element or Array restores
 your previous format. **Scan settings** opens the Scan tab in Settings.
 
