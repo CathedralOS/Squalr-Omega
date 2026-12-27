@@ -1242,6 +1242,15 @@ Other modifiers, including explicit offsets and display formats, reset
 when you choose a new type. Press F2 or double-click the property name
 to edit the complete declaration.
 
+Use **Container Type** just below **Data Type** to switch between
+**Element** and **Array**. Switching to Array starts with one element.
+Click **Array Size** or press F2 to change the length. Enter saves the
+new declaration to every selected item. For example, a size of 12 on
+`u8` saves `u8[12]`. A size of zero becomes one. The format button
+lets you view and enter the size in decimal, binary or hexadecimal.
+Switching back to Element removes the size. The element type and
+union condition come from the first selected item.
+
 Click the format button to preview a field’s saved value, even when
 the field is read-only. Numbers offer **BIN**, **DEC** and **HEX**.
 Booleans also offer **T/F** for `true` and `false`. The other formats
@@ -1571,7 +1580,7 @@ Press Enter to restore a maximized pane before rearranging it.
 | Symbol Tree | Up and Down select rows. Right expands a row or enters it. Left collapses an open row or selects its parent. Enter toggles expansion or defines a field in an unassigned range. Tab moves between form controls. Down opens the number format, container or type menu. Type to filter types, use the arrows to select and press Enter to apply. Escape dismisses the menu. F2 renames a module, stored field or standalone symbol. Delete asks for confirmation. Menu or Shift+F10 opens row actions. Escape cancels. |
 | Symbol Resolvers | Up and Down select a resolver or expression node. Enter opens the selection. F2 opens Rename. Enter accepts a valid name. Delete asks for confirmation with Cancel focused. Menu or Shift+F10 opens the row actions. Tab moves between controls. Left and Right change node type. Arrows select an operator. Enter in a text field saves the draft. Escape cancels. |
 | Symbol Layout Editor | Up and Down select a row. Enter edits the selected layout, F2 renames it and Delete asks for confirmation with Cancel selected. Tab moves between controls. On Kind or the size format button, Enter opens the menu. Use Up and Down to highlight a choice, Enter to apply it or Escape to dismiss the menu. Enter in a draft text field saves and Escape discards the draft. |
-| Details Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Shift+Left and Shift+Right resize columns. Shift+Home restores automatic widths. Menu or Shift+F10 opens choices or previews. Enter on a project Data Type opens the picker. F2 edits the full value. Symbol Tree details are read-only. Escape cancels. Enter applies layout and expression edits to their drafts or saves project properties across the selected files. |
+| Details Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Shift+Left and Shift+Right resize columns. Shift+Home restores automatic widths. Menu or Shift+F10 opens choices or previews. Enter on Data Type or Container Type opens the picker. F2 edits the full value. Symbol Tree details are read-only. Escape cancels. Enter applies layout and expression edits to their drafts or saves project properties across the selected files. |
 | Process Selector | F5 refreshes the list. Tab between Refresh and Windowed, then press Enter or Space to activate. Up and Down scroll a row. Page Up and Page Down scroll a pane. Home and End jump to either end. |
 | Select a process | Tab past Plugins and press Down, Enter or Space to open the windowed list. Use the arrows, Page Up, Page Down, Home or End to choose an entry. Enter or Space confirms, F5 refreshes and Escape closes the list. |
 | Project Explorer | Up and Down select a project. Home and End jump to either end. Page Up and Page Down move by a pane. F5 refreshes the list. Enter opens the selection. F2 starts a rename, Enter saves and Escape cancels. In the tree, Shift+Tab moves focus to Close. |
@@ -1722,10 +1731,11 @@ longer than 32 KiB, then forces a module rename to fail on disk. It checks
 the original name, layout order and registry generation before retrying
 and reopening the project to verify the saved catalog. It removes those
 entries and checks the empty catalog after another reopen. It uses the
-Details Viewer type picker on two items, reopens both and checks their
-array length and union condition. It sets and clears properties, grows
-a file past 64 KiB, checks that selection follows
-a batch rename with colliding filenames and forces a failed save. It
+Details Viewer type and container pickers on two items, checks invalid
+and zero sizes, then enters a hexadecimal length. It reopens both items
+and checks their array length and union condition. It sets and clears
+properties, grows a file past 64 KiB, checks that selection follows a
+batch rename with colliding filenames and forces a failed save. It
 reopens the files to verify the text and the previous value of the
 failed edit. It then creates two child projects and rejects invalid and
 duplicate names. With the first project selected, it opens the second

@@ -150,6 +150,21 @@ bounds still match. Project types use the
 [element label](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/data_type_selector/data_type_selector_view.rs).
 F2 or a double-click on the property name opens the complete declaration.
 
+The [pinned Struct Viewer](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/struct_viewer/view_data/struct_viewer_view_data.rs#L862-L923)
+adds **Container Type** after a readable data type declaration and **Array
+Size** for arrays. The desktop derives both rows from the same stored
+property. They inherit its write permissions and leave room for all 64
+stored fields. Element and Array are the two container choices. The size
+uses the unsigned 64-bit value editor. Arrays without a fixed length show
+one until the user chooses a size. A zero length is raised to one.
+
+The [Rust edit](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/struct_viewer/view_data/struct_viewer_view_data.rs#L495-L524)
+constructs a fresh field definition. Omega keeps the first item's
+`active resolver(...)` condition when changing mode or size so a
+container edit cannot silently remove its union condition. Like the
+type selector, a batch applies one declaration to all selected items.
+Selecting the current mode leaves the original declaration untouched.
+
 The Details Viewer dropdowns use the client area so a short or narrow
 dock can still show search and the option list. The searchable lists
 follow the [Rust sizing rules](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/struct_viewer/struct_viewer_entry_view.rs)
