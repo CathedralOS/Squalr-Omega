@@ -1328,8 +1328,9 @@ with the engine constraint builder when inputs change. It leaves blank
 fields neutral and marks invalid drafts in red. The pane is disconnected
 and displays no synthetic results.
 
-The empty project list offers a second way to invoke the existing
-project folder picker.
+The desktop also offers the project folder picker in the center of an
+empty or failed list. On failure it points to the diagnostic in Output.
+Both shortcuts use the same Browse action.
 
 The desktop represents the 14 pinned windows as tab groups and nested
 splits. A singleton uses a one-tab group. Each split has at least two
@@ -1397,9 +1398,17 @@ independently of the scale reported by the window manager.
 
 Windows, Linux and macOS share the desktop event loop, dock layout,
 Output prompt and Project Explorer. Linux and macOS use the same
-POSIX entry and project commands. A missing projects directory starts empty.
-An unreadable directory reports an error. When the list outgrows its
-storage, the desktop retries with enough space for the counted entries.
+POSIX entry and project commands. When the list outgrows its storage,
+the desktop retries with enough space for the counted entries.
+
+The [default project root](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-projects/src/settings/project_settings_config.rs#L58-L66)
+and [project list executor](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine/src/command_executors/project/list/project_list_request_executor.rs#L18-L49)
+allow a missing directory on first launch. After a directory open fails,
+the port checks metadata to distinguish a missing root from an existing
+file or an access error. It includes the path in the session log for
+read errors. The command still returns an empty list if the open fails.
+The desktop and TUI discard incomplete rows on a stream error so the
+user cannot select an entry from a partial refresh.
 
 Linux and macOS use PangoCairo for UTF-8 measurement and drawing. They
 request [Noto Sans at the pinned sizes](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/fonts/font_library.rs#L22)
