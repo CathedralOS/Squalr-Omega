@@ -23,17 +23,30 @@ public machine allocate(
     crashes? Trap {
     let size: u64 = |vm|::page_round_up_4k(length);
     transition length > 0 && size >= length {
-        true -> {
-            transition |pages|::allocate_bytes(size) {
-                |pages|::ZeroedAllocation::<u8>::Ready { storage as allocated_pages } ->
-                    Document::Buffer {
-                        storage: |buffer|::open(move allocated_pages),
-                        length: length
-                    },
-                |pages|::ZeroedAllocation::<u8>::Failed -> Document::Failed
-            }
-        },
+        true -> allocate_pages(size, length),
         false -> Document::Failed
+    }
+
+    machine allocate_pages(
+        size: u64,
+        length: u64
+    ) -> Document
+        crashes? Abort
+        crashes? Trap {
+        let allocation: |pages|::ZeroedAllocation<u8> = |pages|::allocate_bytes(size);
+        transition allocation {
+            |pages|::ZeroedAllocation::<u8>::Ready { storage } -> open_buffer(move storage, length),
+            |pages|::ZeroedAllocation::<u8>::Failed -> Document::Failed
+        }
+    }
+
+    machine open_buffer(
+        storage: |pages|::PageBuffer<u8>,
+        length: u64
+    ) -> Document
+        crashes? Abort
+        crashes? Trap {
+        Document::Buffer { storage: |buffer|::open(move storage), length: length }
     }
 }
 
@@ -44,13 +57,14 @@ public machine finish_read(
     reaches |vm|::OsPageMemory
     crashes? Abort
     crashes? Trap {
-    transition input {
+    let released: bool8 = match input {
         Document::Buffer { storage, length as _ } -> {
             |buffer|::close(move storage);
             true
         },
         Document::Failed -> false
-    }
+    };
+    released
 }
 
 public machine encode_info(
@@ -59,21 +73,30 @@ public machine encode_info(
     reaches |vm|::OsPageMemory
     crashes? Abort
     crashes? Trap {
-    transition allocate(|codec|::measure_project_info_stub_json(source)) {
-        Document::Buffer { storage, length } -> {
-            mutable output: |buffer|::EditBuffer = move storage;
-            let encoded: u64 = |codec|::encode_project_info_stub_json(
-                source.has_project_icon_rgba,
-                @source.project_icon_rgba,
-                @source.project_manifest,
-                @source.project_symbol_catalog,
-                source.has_plugin_configuration,
-                @source.plugin_configuration,
-                |pages|::as_mut_slice(@mutable output.bytes)
-            );
-            verified_encoding(move output, encoded, length)
-        },
+    let document: Document = allocate(|codec|::measure_project_info_stub_json(source));
+    transition document {
+        Document::Buffer { storage, length } -> encode(source, move storage, length),
         Document::Failed -> Document::Failed
+    }
+
+    machine encode(
+        source: @|info|::ProjectInfo,
+        storage: |buffer|::EditBuffer,
+        length: u64
+    ) -> Document
+        crashes? Trap
+        crashes? Abort {
+        mutable output: |buffer|::EditBuffer = move storage;
+        let encoded: u64 = |codec|::encode_project_info_stub_json(
+            source.has_project_icon_rgba,
+            @source.project_icon_rgba,
+            @source.project_manifest,
+            @source.project_symbol_catalog,
+            source.has_plugin_configuration,
+            @source.plugin_configuration,
+            |pages|::as_mut_slice(@mutable output.bytes)
+        );
+        verified_encoding(move output, encoded, length)
     }
 }
 
@@ -87,11 +110,18 @@ machine verified_encoding(
     crashes? Trap {
     transition encoded == length && length > 0 {
         true -> Document::Buffer { storage: move output, length: length },
-        false -> {
-            |buffer|::close(move output);
-            Document::Failed
-        }
+        false -> discard(move output)
     }
+}
+
+machine discard(
+    storage: |buffer|::EditBuffer
+) -> Document
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap {
+    |buffer|::close(move storage);
+    Document::Failed
 }
 
 // Measure and finish the same pretty encoding before opening a file for
@@ -102,13 +132,22 @@ public machine encode_item(
     reaches |vm|::OsPageMemory
     crashes? Abort
     crashes? Trap {
-    transition allocate(|codec|::measure_project_item_json(source)) {
-        Document::Buffer { storage, length } -> {
-            mutable output: |buffer|::EditBuffer = move storage;
-            let encoded: u64 = |codec|::encode_project_item_json(source, |pages|::as_mut_slice(@mutable output.bytes));
-            verified_encoding(move output, encoded, length)
-        },
+    let document: Document = allocate(|codec|::measure_project_item_json(source));
+    transition document {
+        Document::Buffer { storage, length } -> encode(source, move storage, length),
         Document::Failed -> Document::Failed
+    }
+
+    machine encode(
+        source: @|item|::ProjectItem,
+        storage: |buffer|::EditBuffer,
+        length: u64
+    ) -> Document
+        crashes? Abort
+        crashes? Trap {
+        mutable output: |buffer|::EditBuffer = move storage;
+        let encoded: u64 = |codec|::encode_project_item_json(source, |pages|::as_mut_slice(@mutable output.bytes));
+        verified_encoding(move output, encoded, length)
     }
 }
 
@@ -130,25 +169,31 @@ public machine read_contents(
     ) -> bool8
         blocks?
         terminates by remaining {
+        let count: u64 = match remaining > 0 && remaining <= contents.length {
+            true -> {
+                let tail: @mutable [u8] = @mutable contents[contents.length - remaining..contents.length];
+                match blocks? |filesystem|::Filesystem::read(file, tail, remaining) {
+                    |filesystem|::IoResult::Ok { count as received } -> received,
+                    _ -> 0
+                }
+            },
+            false -> 0
+        };
         transition {
-            remaining == 0 -> {
-                mutable extra: [u8; 1];
-                transition blocks? |filesystem|::Filesystem::read(file, @mutable extra[..], 1) {
-                    |filesystem|::IoResult::Ok { count } -> count == 0,
-                    _ -> false
-                }
-            },
-            remaining <= contents.length -> {
-                transition blocks? |filesystem|::Filesystem::read(file, @mutable contents[contents.length - remaining..contents.length], remaining) {
-                    |filesystem|::IoResult::Ok { count } -> {
-                        transition count > 0 && count <= remaining {
-                            true -> blocks? read_exact(file, contents, remaining - count),
-                            false -> false
-                        }
-                    },
-                    _ -> false
-                }
-            },
+            remaining == 0 -> blocks? at_eof(file),
+            count > 0 && count <= remaining -> blocks? read_exact(file, contents, remaining - count),
+            _ -> false
+        }
+    }
+
+    machine at_eof(
+        file: |filesystem|::File
+    ) -> bool8
+        blocks? {
+        mutable extra: [u8; 1];
+        let result: |filesystem|::IoResult = blocks? |filesystem|::Filesystem::read(file, @mutable extra[..], 1);
+        transition result {
+            |filesystem|::IoResult::Ok { count } -> count == 0,
             _ -> false
         }
     }
@@ -164,14 +209,13 @@ public machine read_path(
     crashes? Abort
     crashes? Trap
     blocks? {
-    transition blocks? |filesystem|::Filesystem::metadata_path(path) {
-        |filesystem|::MetadataResult::Ok { meta } -> {
-            transition |filesystem|::metadata_is_file(@meta) {
-                true -> blocks? open(path),
-                false -> Document::Failed
-            }
-        },
-        _ -> Document::Failed
+    let regular: bool8 = match blocks? |filesystem|::Filesystem::metadata_path(path) {
+        |filesystem|::MetadataResult::Ok { meta } -> |filesystem|::metadata_is_file(@meta),
+        _ -> false
+    };
+    transition regular {
+        true -> blocks? open(path),
+        false -> Document::Failed
     }
 
     machine open(
@@ -180,20 +224,34 @@ public machine read_path(
         blocks?
         crashes? Abort
         crashes? Trap {
-        transition blocks? |filesystem|::Filesystem::open(path) {
-            |filesystem|::OpenResult::Ok { file } -> {
-                let input: Document = blocks? read(file);
-                let closed: |filesystem|::UnitResult = blocks? |filesystem|::Filesystem::close(file);
-                transition closed {
-                    |filesystem|::UnitResult::Ok -> move input,
-                    _ -> {
-                        _ = finish_read(move input);
-                        Document::Failed
-                    }
-                }
-            },
+        let result: |filesystem|::OpenResult = blocks? |filesystem|::Filesystem::open(path);
+        transition result {
+            |filesystem|::OpenResult::Ok { file } -> blocks? read_and_close(file),
             _ -> Document::Failed
         }
+    }
+
+    machine read_and_close(
+        file: |filesystem|::File
+    ) -> Document
+        blocks?
+        crashes? Abort
+        crashes? Trap {
+        let input: Document = blocks? read(file);
+        let closed: |filesystem|::UnitResult = blocks? |filesystem|::Filesystem::close(file);
+        transition closed {
+            |filesystem|::UnitResult::Ok -> move input,
+            _ -> close_failed(move input)
+        }
+    }
+
+    machine close_failed(
+        input: Document
+    ) -> Document
+        crashes? Abort
+        crashes? Trap {
+        _ = finish_read(move input);
+        Document::Failed
     }
 
     machine read(
@@ -202,14 +260,18 @@ public machine read_path(
         blocks?
         crashes? Abort
         crashes? Trap {
-        transition blocks? |filesystem|::Filesystem::metadata(file) {
+        let size: u64 = match blocks? |filesystem|::Filesystem::metadata(file) {
             |filesystem|::MetadataResult::Ok { meta } -> {
-                transition |filesystem|::metadata_is_file(@meta) && meta.length > 0 {
-                    true -> blocks? fill(file, meta.length as u64),
-                    false -> Document::Failed
+                match |filesystem|::metadata_is_file(@meta) && meta.length > 0 {
+                    true -> meta.length as u64,
+                    false -> 0
                 }
             },
-            _ -> Document::Failed
+            _ -> 0
+        };
+        transition size > 0 {
+            true -> blocks? fill(file, size),
+            false -> Document::Failed
         }
     }
 
@@ -220,19 +282,27 @@ public machine read_path(
         blocks?
         crashes? Abort
         crashes? Trap {
-        transition allocate(size) {
-            Document::Buffer { storage, length } -> {
-                mutable input: |buffer|::EditBuffer = move storage;
-                let bytes: @mutable [u8] = |pages|::as_mut_slice(@mutable input.bytes);
-                transition length <= bytes.length && (blocks? read_contents(file, @mutable bytes[0..length])) {
-                    true -> Document::Buffer { storage: move input, length: length },
-                    false -> {
-                        |buffer|::close(move input);
-                        Document::Failed
-                    }
-                }
-            },
+        let document: Document = allocate(size);
+        transition document {
+            Document::Buffer { storage, length } -> blocks? load(file, move storage, length),
             Document::Failed -> Document::Failed
+        }
+    }
+
+    machine load(
+        file: |filesystem|::File,
+        storage: |buffer|::EditBuffer,
+        length: u64
+    ) -> Document
+        blocks?
+        crashes? Abort
+        crashes? Trap {
+        mutable input: |buffer|::EditBuffer = move storage;
+        let bytes: @mutable [u8] = |pages|::as_mut_slice(@mutable input.bytes);
+        let complete: bool8 = length <= bytes.length && (blocks? read_contents(file, @mutable bytes[0..length]));
+        transition complete {
+            true -> Document::Buffer { storage: move input, length: length },
+            false -> discard(move input)
         }
     }
 }
@@ -247,17 +317,33 @@ public machine read_descriptor(
     crashes? Abort
     crashes? Trap {
     transition size > 0 {
-        true -> {
-            transition allocate((size as u64) + 1) {
-                Document::Buffer { storage, length } -> {
-                    mutable input: |buffer|::EditBuffer = move storage;
-                    let count: u64 = fill(fd, |pages|::as_mut_slice(@mutable input.bytes), length);
-                    finish(move input, count, length)
-                },
-                Document::Failed -> Document::Failed
-            }
-        },
+        true -> prepare(fd, (size as u64) + 1),
         false -> Document::Failed
+    }
+
+    machine prepare(
+        fd: i32,
+        limit: u64
+    ) -> Document
+        crashes? Abort
+        crashes? Trap {
+        let document: Document = allocate(limit);
+        transition document {
+            Document::Buffer { storage, length } -> load(fd, move storage, length),
+            Document::Failed -> Document::Failed
+        }
+    }
+
+    machine load(
+        fd: i32,
+        storage: |buffer|::EditBuffer,
+        length: u64
+    ) -> Document
+        crashes? Abort
+        crashes? Trap {
+        mutable input: |buffer|::EditBuffer = move storage;
+        let count: u64 = fill(fd, |pages|::as_mut_slice(@mutable input.bytes), length);
+        finish(move input, count, length)
     }
 
     machine fill(
@@ -282,9 +368,6 @@ machine finish(
     crashes? Trap {
     transition limit > 1 && count == limit - 1 {
         true -> Document::Buffer { storage: move storage, length: count },
-        false -> {
-            |buffer|::close(move storage);
-            Document::Failed
-        }
+        false -> discard(move storage)
     }
 }
