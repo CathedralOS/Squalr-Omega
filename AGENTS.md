@@ -13,6 +13,14 @@ relationships should remain recognizable.
   Avoid single-letter import aliases.
 - Run `omega source format -- <files>` on every touched Omega file and
   verify with `omega source format --check -- <files>` before committing.
+- Follow Omega's [local work and terminal dispatch](https://github.com/CathedralOS/Omega/blob/40032dd2fa35016ea97fe025af32b1c64b0d894e/wiki/spec/language/patterns.md#local-work-and-terminal-dispatch)
+  rule for new and edited machines, including tests. Every normal `match`
+  arm rejoins local work. Never end a machine with a `match` expression
+  or put a `transition` inside one. A `transition` is final. Each arm
+  returns a value or Unit, crashes directly, or makes one terminal call.
+  Keep intermediate calls out of subjects, guards, results and arguments.
+  Bind common inputs once and keep conditional work in the selected
+  successor with explicit parameters. Preserve tail calls and effects.
 - A build-only package is unported, not an implemented empty library. Do not
   add successful placeholder bodies, mocked scan outputs or unused framework.
 - Use ordinary Omega data, ownership, machines and build mechanisms. Compiler

@@ -32,7 +32,7 @@ and upstream.json.
   Once the CLI fits the macOS loader stack, verify project selection and
   cancellation in the system dialog, export paths and folder opening.
   Lift address item link and serialized property limits. Support indirect
-  item targets and the remaining module, pointer size and offset edits.
+  item targets and the remaining pointer size and offset edits.
   Refresh display values for requested paths in project item list snapshots
   and apply saved display preferences in the viewer.
 - **UNBOUNDED-SNAPSHOT-MULTI-REGION-STORAGE.** Wire
@@ -92,10 +92,13 @@ and upstream.json.
   Verify moving a live window between monitors with different DPIs.
 - **UPSTREAM-OMEGA-COMPILER-BLOCKERS.** Track and clear remaining upstream
   `CathedralOS/Omega` issues affecting standalone package checks and execution:
+  - Migrate remaining local matches and terminal dispatches across the
+    workspace for [Omega #29279](https://github.com/CathedralOS/Omega/issues/29279).
+    Preserve branch evaluation and tail cycles. Recheck all packages with
+    both enforcing compilers when they are available.
   - Resolve the remaining standalone `omega --check squalr-engine-api/build.omg`
     failures. Start with termination and index bounds in
-    `storage_size_text_put_suffix` and link storage bounds in
-    `symbolic_pointer_chain.omg`. Recheck `SymbolicStructResolverLocalCallbacks`
+    `storage_size_text_put_suffix`. Recheck `SymbolicStructResolverLocalCallbacks`
     once the package passes those checks.
   - Recheck Linux filesystem calling policy during package review.
   - Resolve the native synchronization refusal for callback applications
