@@ -1,0 +1,141 @@
+use src/views/process_selector/process_list_worker.omg as worker;
+use src/views/process_selector/view_data/process_selector_view_data.omg as model;
+use src/views/process_selector/process_list.omg as query;
+use {system}/virtual_memory/pages.omg;
+use {system}/thread/thread.omg;
+use {squalr_engine_api}/src/structures/processes/process_info.omg as info;
+use {squalr_engine}/src/squalr_engine.omg as engine;
+
+// The caller pins this local for a whole event pump. Only the worker
+// accesses job while handle is live. The UI owns the visible snapshots.
+public data Loader [linear] {
+    job: |worker|::Job;
+    handle: u64;
+    windowed: bool8;
+    shortcut_only: bool8;
+}
+
+public machine allocate(
+    rows: @|model|::Rows
+) -> |pages|::ZeroedAllocation<|info|::ProcessInfo>
+    crashes? Abort
+    crashes? Trap
+{
+    let full: u64 = |pages|::as_slice(@rows.full.entries).length;
+    let windowed: u64 = |pages|::as_slice(@rows.windowed.entries).length;
+    let count: u64 = match full > windowed {
+        true -> full,
+        false -> windowed
+    };
+    |pages|::allocate_zeroed::<|info|::ProcessInfo>(count)
+}
+
+public machine create(
+    buffer: |pages|::PageBuffer<|info|::ProcessInfo>
+) -> Loader {
+    Loader { job: |worker|::Job { entries: move buffer,.. }, .. }
+}
+
+// Join before moving or retiring the storage, including on exit, paste
+// and buffer growth. Requeue an interrupted request for the next pump.
+public machine stop(
+    loader: @mutable Loader,
+    pane: @mutable |model|::ProcessSelector
+)
+    blocks?
+{
+    match loader.handle != 0 {
+        true -> {
+            blocks? |thread|::ThreadHost::join_worker(loader.handle);
+            loader.handle = 0;
+            match !pane.refresh {
+                true -> {
+                    pane.refresh = true;
+                    pane.shortcut_only = loader.shortcut_only;
+                },
+                false -> {}
+            };
+        },
+        false -> {}
+    };
+    pane.loading = false;
+}
+
+public machine release(
+    loader: Loader
+)
+    crashes? Abort
+    crashes? Trap
+{
+    release_job(move loader.job);
+
+    machine release_job(
+        job: |worker|::Job
+    )
+        crashes? Abort
+        crashes? Trap
+    {
+        |pages|::release_plain(move job.entries);
+    }
+}
+
+// One request may run at a time. Keep the latest requested view while
+// the current query drains and never publish a superseded response.
+public machine advance(
+    loader: @mutable Loader,
+    engine: @mutable |engine|::SqualrEngine,
+    pane: @mutable |model|::ProcessSelector,
+    rows: @mutable |model|::Rows
+) -> bool8
+    blocks?
+    terminates?
+    crashes? Abort
+    crashes? Trap
+{
+    let joined: bool8 = match loader.handle != 0 {
+        true -> blocks? |worker|::ListThread::try_join(loader.handle),
+        false -> false
+    };
+    let changed: bool8 = match joined {
+        true -> {
+            loader.handle = 0;
+            pane.loading = false;
+            let same: bool8 = loader.windowed == pane.windowed && (!pane.refresh || loader.shortcut_only == pane.shortcut_only);
+            match same {
+                true -> {
+                    pane.shortcut_only = loader.shortcut_only;
+                    |query|::accept(pane, rows, |pages|::as_slice(@loader.job.entries), loader.job.result);
+                },
+                false -> {}
+            };
+            same
+        },
+        false -> false
+    };
+    // The shortcut can supersede the startup query before a full list
+    // exists. Resume that initial load as soon as the menu closes.
+    let initial: bool8 = pane.status in |model|::Status::Initial && !pane.shortcut.open;
+    let launch: bool8 = !joined && loader.handle == 0 && (initial || pane.refresh || pane.retry);
+    match launch {
+        true -> {
+            let filtered: bool8 = pane.windowed || pane.shortcut_only;
+            let target: @|model|::Snapshot = |model|::snapshot(rows, filtered);
+            loader.windowed = pane.windowed;
+            loader.shortcut_only = pane.shortcut_only;
+            loader.job.capacity = |pages|::as_slice(@target.entries).length;
+            loader.job.windowed = filtered;
+            loader.handle = |worker|::ListThread::start(@mutable loader.job);
+            match loader.handle != 0 {
+                true -> {
+                    pane.loading = true;
+                    pane.refresh = false;
+                    pane.retry = false;
+                    pane.shortcut_only = false;
+                },
+                false -> |query|::ProcessHost::refresh(engine, pane, rows)
+            };
+        },
+        false -> {}
+    };
+    changed || launch
+}

@@ -1402,9 +1402,20 @@ uses a separate windowed snapshot. Both snapshots grow independently.
 The full pane keeps its rows, scroll position, icons and click revision
 even if the shortcut needs a larger buffer or its query fails. When
 Windowed is checked, the pane and shortcut use the same filtered result.
-Rust requests the list asynchronously at startup. The port still queries
-synchronously on first display, on refresh, when the filter changes and
-when the shortcut opens. Switching filters resets the pane's scroll position.
+Like the [pinned selector](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/process_selector/process_selector_view.rs#L23-L28),
+the desktop starts the full list in the background at startup. Switching
+filters resets the scroll position and uses the most recent matching
+snapshot while the next query runs.
+
+The desktop allows one list worker at a time. The worker has private
+provider state and its own page buffer. The UI checks for completion
+between frames, joins the worker and publishes only the requested view.
+Repeated requests for the same view share a pending query. A different
+request replaces the pending choice and discards the superseded reply.
+This differs from Rust's separate outstanding requests for each filter.
+The desktop falls back to a synchronous query if thread creation fails.
+It joins outstanding work before the window closes or the event loop
+replaces its storage, then retries interrupted work when the loop resumes.
 
 Windows and Linux cache one icon per provider row in each snapshot. Once
 input drains, the desktop tries up to 16 lookups per frame, starting

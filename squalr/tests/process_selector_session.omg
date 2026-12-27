@@ -17,6 +17,10 @@ use {squalr_engine_api}/src/events/logging/log_recorded_event.omg as record;
 use src/views/process_selector/view_data/process_selector_view_data.omg as model;
 use src/views/process_selector/view_data/process_icons.omg as icons;
 use src/views/process_selector/process_list.omg as query;
+use src/views/process_selector/process_list_loader.omg as loader;
+use {omega}/language/core/concurrency/wait_wake.omg;
+use {system}/time/time_host.omg;
+use {omega}/language/core/authority/time_authority.omg as time;
 use src/views/process_selector/process_selector_view.omg as selector;
 use src/views/main_window/main_shortcut_bar_view.omg as shortcut;
 use src/ui/geometry.omg;
@@ -97,8 +101,10 @@ public LinuxCheck satisfies Platform {
 // application needs to have a window for the filtered request to succeed.
 public machine main()
     reaches |streams|::ProcessArguments + |unsafe|::RawMemoryRead
+    reaches |time_host|::TimeHost + |time|::ExecutionDelay + |wait_wake|::WaitWake
     reaches |process_list|::ProcessListHost + |presentation|::WindowManagement + |vm|::OsPageMemory + |presentation|::SurfacePresentation + |unsafe|::ForeignCodeExecution + |process|::ProcessExit
     reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    blocks?
     terminates?
     crashes? Abort
     crashes? Trap
@@ -106,7 +112,7 @@ public machine main()
     let status: i32 = match |pages|::allocate_zeroed::<|engine|::SqualrEngine>(1) {
         |pages|::ZeroedAllocation::<|engine|::SqualrEngine>::Ready { storage } -> {
             mutable memory: |pages|::PageBuffer<|engine|::SqualrEngine> = move storage;
-            let result: i32 = start(|pages|::as_mut_slice(@mutable memory));
+            let result: i32 = blocks? start(|pages|::as_mut_slice(@mutable memory));
             |pages|::release_plain(move memory);
             result
         },
@@ -117,6 +123,7 @@ public machine main()
     machine start(
         slots: @mutable [|engine|::SqualrEngine]
     ) -> i32
+        blocks?
         terminates?
         crashes? Abort
         crashes? Trap
@@ -126,7 +133,7 @@ public machine main()
             false -> {}
         };
         transition slots.length == 1 {
-            true -> verify(@mutable slots[0], 1),
+            true -> blocks? verify(@mutable slots[0], 1),
             false -> 1
         }
     }
@@ -135,13 +142,14 @@ public machine main()
         session: @mutable |engine|::SqualrEngine,
         capacity: u64
     ) -> i32
+        blocks?
         terminates?
         crashes? Abort
         crashes? Trap
     {
         let allocation: |model|::Allocation = |model|::allocate(capacity);
         transition allocation {
-            |model|::Allocation::Ready { rows } -> refresh(session, capacity, move rows),
+            |model|::Allocation::Ready { rows } -> blocks? refresh(session, capacity, move rows),
             |model|::Allocation::Failed -> 1
         }
 
@@ -150,6 +158,7 @@ public machine main()
             capacity: u64,
             rows: |model|::Rows
         ) -> i32
+            blocks?
             terminates?
             crashes? Abort
             crashes? Trap
@@ -158,8 +167,8 @@ public machine main()
             mutable pane: |model|::ProcessSelector;
             |query|::ProcessHost::refresh(session, @mutable pane, @mutable storage);
             transition pane.retry && capacity <= 9223372036854775807u64 {
-                true -> retry(session, capacity * 2, move storage),
-                false -> check_and_release(session, @mutable pane, move storage)
+                true -> blocks? retry(session, capacity * 2, move storage),
+                false -> blocks? check_and_release(session, @mutable pane, move storage)
             }
         }
 
@@ -168,12 +177,13 @@ public machine main()
             next_capacity: u64,
             rows: |model|::Rows
         ) -> i32
+            blocks?
             terminates?
             crashes? Abort
             crashes? Trap
         {
             |model|::release(move rows);
-            verify(session, next_capacity)
+            blocks? verify(session, next_capacity)
         }
 
         machine check_and_release(
@@ -181,14 +191,91 @@ public machine main()
             pane: @mutable |model|::ProcessSelector,
             rows: |model|::Rows
         ) -> i32
+            blocks?
             terminates?
             crashes? Abort
             crashes? Trap
         {
             mutable storage: |model|::Rows = move rows;
-            let result: i32 = examine(session, pane, @mutable storage);
+            let checked: i32 = examine(session, pane, @mutable storage);
+            mutable initial: |model|::ProcessSelector;
+            let loaded: bool8 = blocks? background(session, @mutable initial, @mutable storage);
+            let result: i32 = match {
+                checked != 0 -> checked,
+                !loaded -> 13,
+                _ -> 0
+            };
             |model|::release(move storage);
             result
+        }
+    }
+
+    // Supersede startup before its first poll. Closing the menu must
+    // resume the missing full list without an explicit refresh.
+    machine background(
+        session: @mutable |engine|::SqualrEngine,
+        pane: @mutable |model|::ProcessSelector,
+        rows: @mutable |model|::Rows
+    ) -> bool8
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        let valid: bool8 = match |loader|::allocate(rows) {
+            |pages|::ZeroedAllocation::<|info|::ProcessInfo>::Ready { storage } -> {
+                mutable worker: |loader|::Loader = |loader|::create(move storage);
+                let revision: u64 = pane.revision;
+                let count: u64 = pane.count;
+                let launched: bool8 = blocks? |loader|::advance(@mutable worker, session, pane, rows);
+                let active: bool8 = launched && pane.loading && worker.handle != 0 && pane.revision == revision;
+                |shortcut|::open(pane);
+                let finished: bool8 = blocks? drain(@mutable worker, session, pane, rows, 5000);
+                let filtered: bool8 = finished && pane.windowed_snapshot && pane.windowed_revision != revision && pane.revision == revision && pane.count == count
+                    && !pane.retry && !pane.loading && (pane.windowed_status in |model|::Status::Loaded || pane.windowed_status in |model|::Status::Partial);
+                pane.shortcut.open = false;
+                let resumed: bool8 = blocks? |loader|::advance(@mutable worker, session, pane, rows);
+                let resumed_worker: bool8 = resumed && pane.loading && worker.handle != 0;
+                let completed: bool8 = blocks? drain(@mutable worker, session, pane, rows, 5000);
+                let current: u32 = |process_list|::ProcessListHost::current_id();
+                let listed: bool8 = completed && !pane.windowed_snapshot && pane.revision != revision && find_process(
+                    |pages|::as_slice(@rows.full.entries),
+                    current,
+                    pane.count,
+                    0
+                ) < pane.count;
+                pane.refresh = true;
+                let again: bool8 = blocks? |loader|::advance(@mutable worker, session, pane, rows);
+                let running: bool8 = again && pane.loading && worker.handle != 0;
+                blocks? |loader|::stop(@mutable worker, pane);
+                let stopped: bool8 = !pane.loading && worker.handle == 0 && pane.refresh;
+                pane.refresh = false;
+                |loader|::release(move worker);
+                (active && filtered && resumed_worker && listed && running && stopped)
+            },
+            |pages|::ZeroedAllocation::<|info|::ProcessInfo>::Failed -> false
+        };
+        valid
+
+        machine drain(
+            worker: @mutable |loader|::Loader,
+            session: @mutable |engine|::SqualrEngine,
+            pane: @mutable |model|::ProcessSelector,
+            rows: @mutable |model|::Rows,
+            remaining: u64
+        ) -> bool8
+            blocks?
+            terminates?
+            crashes? Abort
+            crashes? Trap
+        {
+            blocks? |time_host|::TimeHost::sleep(2);
+            _ = blocks? |loader|::advance(worker, session, pane, rows);
+            transition {
+                !pane.loading && !pane.refresh -> true,
+                remaining == 0 -> false,
+                _ -> blocks? drain(worker, session, pane, rows, remaining - 1)
+            }
         }
     }
 
