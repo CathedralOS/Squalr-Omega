@@ -584,7 +584,7 @@ Run the input checks without opening a window or building the renderer.
 Change the target to test another desktop configuration in Psi.
 
 ```sh
-omega run --tests --target linux_x86_64 --build-input input_tests.omg --build-input window_dependency.omg --build-input src/ui/keyboard.omg --build-input src/ui/geometry.omg --build-input src/ui/input_time.omg --build-input src/ui/pointer.omg --build-input src/ui/text_cursor.omg --build-input src/views/output/output_command_state.omg --build-input tests/window_input.omg squalr/input_tests.omg
+omega run --tests --target linux_x86_64 --build-input input_tests.omg --build-input window_dependency.omg --build-input src/ui/keyboard.omg --build-input src/ui/geometry.omg --build-input src/ui/input_time.omg --build-input src/ui/pointer.omg --build-input src/ui/wheel_motion.omg --build-input src/ui/text_cursor.omg --build-input src/views/output/output_command_state.omg --build-input tests/window_input.omg squalr/input_tests.omg
 ```
 
 Keep the same input files and replace `run --tests --target linux_x86_64`
@@ -680,7 +680,8 @@ icon and pressed row, then releases over the adjacent pane to open the
 confirmation. The Output check drags off Paste and verifies cancellation.
 At both display scales, the Settings check samples the scrollbar before
 and during a drag, follows it outside the window and checks the color
-again after release.
+again after release. It then checks the first frame of wheel scrolling
+and the final offset.
 Exit code 0 means all frames passed. Exit code 77 means the window could
 not open. The check leaves projects and settings alone.
 
@@ -726,6 +727,11 @@ The handle brightens when you move the pointer over it. It stays white
 during a drag, even if you move the pointer outside the window.
 The four-point gap between the rows and the scrollbar lets you move
 off a row without selecting it or dropping a dragged item.
+
+One wheel step scrolls a pane by 40 points. Most of the movement
+happens in the first tenth of a second. Small trackpad movements
+take effect on the next frame. Moving the pointer into another pane
+stops the animation. Drop-down lists still scroll by whole rows.
 
 Drag a divider to resize adjacent panes. Drag a title or tab at least
 24 pixels to show the drop buttons. Hover over the center button to
