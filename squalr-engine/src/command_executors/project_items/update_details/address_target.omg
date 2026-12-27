@@ -3,6 +3,8 @@ use {omega}/language/core/numeric/numeric_conversion.omg as numeric;
 use {squalr_engine_api}/src/commands/command_line/args_utils.omg as bytes;
 use {squalr_engine_api}/src/structures/data_types/data_type_ref.omg as types;
 use {squalr_engine_api}/src/structures/data_values/data_value.omg as values;
+use {squalr_engine_api}/src/structures/data_values/pointer_scan_pointer_size.omg as sizes;
+use {squalr_engine_projects}/src/project/serialization/pointer_chain_text.omg as offsets;
 use {squalr_engine_api}/src/structures/memory/symbolic_pointer_chain.omg as links;
 use {squalr_engine_api}/src/structures/projects/project_items/built_in_types/project_item_type_address.omg as address;
 use {squalr_engine_api}/src/structures/projects/project_items/details/project_item_details_projection.omg as projection;
@@ -20,7 +22,13 @@ public machine matches(
     |bytes|::arg_bytes_equal(name, "module") && |paths|::item_is_address_type(item)
 }
 
-machine text(
+public machine supported(
+    property: @[u8]
+) -> bool8 {
+    |bytes|::arg_bytes_equal(property, "pointer_size") || |bytes|::arg_bytes_equal(property, "pointer_offsets")
+}
+
+public machine text(
     input: @[u8]
 ) -> |values|::DataValue {
     let kind: |types|::DataTypeRef = |types|::data_type_ref_new("string_utf8");
@@ -57,54 +65,35 @@ machine has(
     |properties|::valued_struct_find_field(@item.properties, name) in |properties|::ValuedStructFieldLookup::Found
 }
 
-// Prepare both fields before touching the item. Removing a legacy address
-// can free the last slot needed for the serialized target.
-public machine prepare(
-    item: @|items|::ProjectItem,
-    value: @|values|::DataValue
-) -> Plan {
-    let name: @[u8] = |values|::data_value_get_value_bytes(value);
-    let valid: bool8 = name.length <= 256 && |observation|::valid_utf8(name);
-    transition valid {
-        true -> plan_update(item, name),
-        false -> Plan::Invalid
-    }
-}
-
-machine plan_update(
-    item: @|items|::ProjectItem,
-    name: @[u8]
-) -> Plan {
+// Removing a legacy address can free the last slot needed for the pair.
+machine fits(
+    item: @|items|::ProjectItem
+) -> bool8 {
     let used: u64 = item.properties.field_count +| item.properties.nested_count;
     let available: u64 = match has(item, "address") {
         true -> 65u64 -| used,
         false -> 64u64 -| used
     };
-    let fits: bool8 = match available {
+    let enough: bool8 = match available {
         0 -> has(item, "module") && has(item, "target_data"),
         1 -> has(item, "module") || has(item, "target_data"),
         _ -> true
     };
-    transition fits {
-        true -> load(item, name),
-        false -> Plan::Full
-    }
+    enough
 }
 
-machine load(
+// A legacy item with no target or address starts at offset zero. Preserve
+// the stored module when the edit only changes the size or links.
+public machine read(
     item: @|items|::ProjectItem,
-    name: @[u8]
-) -> Plan {
-    mutable chain: |owned|::OwnedSymbolicPointerChain = |owned|::owned_symbolic_pointer_chain_default();
-    let loaded: bool8 = match |codec|::read(item, @mutable chain) {
+    chain: @mutable |owned|::OwnedSymbolicPointerChain
+) -> bool8 {
+    let loaded: bool8 = match |codec|::read(item, chain) {
         |codec|::Read::Loaded -> true,
         |codec|::Read::Invalid -> false,
-        |codec|::Read::Missing -> load_legacy_address(item, @mutable chain)
+        |codec|::Read::Missing -> load_legacy_address(item, chain)
     };
-    transition loaded {
-        true -> encode(name, @mutable chain),
-        false -> Plan::Invalid
-    }
+    loaded
 }
 
 machine load_legacy_address(
@@ -114,14 +103,63 @@ machine load_legacy_address(
     mutable module_name: [u8; 256];
     let legacy: |paths|::DirectAddress = |paths|::read_direct_address(item, @mutable module_name);
     let offset: i64 = |numeric|::narrow_u64_to_i64_wrapping(legacy.address);
-    (legacy.valid || !has(item, "address")) && |owned|::owned_symbolic_pointer_chain_add_link(chain, |links|::symbolic_pointer_chain_link_new_offset(offset))
+    let module: @[u8] = |projection|::read_string_field(item, "module");
+    let ok: bool8 = (legacy.valid || !has(item, "address")) && module.length <= 256 && |observation|::valid_utf8(module);
+    match ok {
+        true -> |owned|::owned_symbolic_pointer_chain_set_module_name(chain, module),
+        false -> {}
+    };
+    ok && |owned|::owned_symbolic_pointer_chain_add_link(chain, |links|::symbolic_pointer_chain_link_new_offset(offset))
+}
+
+// Rebuild both persisted fields from one scratch chain. A failed edit
+// never changes either the module mirror or the original target.
+public machine prepare(
+    item: @|items|::ProjectItem,
+    property: @[u8],
+    value: @|values|::DataValue
+) -> Plan {
+    let input: @[u8] = |values|::data_value_get_value_bytes(value);
+    let valid: bool8 = |paths|::item_is_address_type(item) && |observation|::valid_utf8(input);
+    transition valid {
+        false -> Plan::Invalid,
+        true -> update(item, property, input)
+    }
+}
+
+machine update(
+    item: @|items|::ProjectItem,
+    property: @[u8],
+    input: @[u8]
+) -> Plan {
+    mutable chain: |owned|::OwnedSymbolicPointerChain = |owned|::owned_symbolic_pointer_chain_default();
+    let loaded: bool8 = read(item, @mutable chain);
+    let changed: bool8 = match {
+        !loaded -> false,
+        |bytes|::arg_bytes_equal(property, "module") && input.length <= 256 -> {
+            |owned|::owned_symbolic_pointer_chain_set_module_name(@mutable chain, input);
+            true
+        },
+        |bytes|::arg_bytes_equal(property, "pointer_size") -> {
+            let size: |sizes|::PointerScanPointerSizeParse = |sizes|::pointer_scan_pointer_size_from_str_window(input, 0, input.length);
+            chain.pointer_size = size.value;
+            size.ok
+        },
+        |bytes|::arg_bytes_equal(property, "pointer_offsets") -> |offsets|::parse(input, @mutable chain),
+        _ -> false
+    };
+    let room: bool8 = changed && fits(item);
+    transition {
+        !changed -> Plan::Invalid,
+        !room -> Plan::Full,
+        _ -> encode(@chain)
+    }
 }
 
 machine encode(
-    name: @[u8],
-    chain: @mutable |owned|::OwnedSymbolicPointerChain
+    chain: @|owned|::OwnedSymbolicPointerChain
 ) -> Plan {
-    |owned|::owned_symbolic_pointer_chain_set_module_name(chain, name);
+    let name: @[u8] = |owned|::owned_symbolic_pointer_chain_get_module_name(chain);
     mutable buffer: [u8; 4096];
     let length: u64 = |codec|::encode(@mutable buffer[..], chain);
     transition length > 0 && length <= 4096 {

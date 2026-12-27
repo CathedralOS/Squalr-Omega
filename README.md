@@ -1425,6 +1425,23 @@ The viewer reads the name from the saved target. Saving updates both
 copies of the name and retains the links and pointer size. Omit `-v`
 to clear the module. Each selected item keeps its own links.
 
+For address items, **Pointer Size** and **Offsets** appear at the end
+of Details Viewer. Choose a size from the list or edit the offsets
+and press Enter. The same edits work in the CLI and desktop Output.
+
+```text
+pi update-details -p project_items/Teams/Work/Points.json --address-target-property pointer_size -v 32be;string;
+pi update-details -p project_items/Teams/Work/Points.json --address-target-property pointer_offsets -v 0x10,Today,-4;string;
+```
+
+Size choices are `24be`, `24`, `32be`, `32`, `64be` and `64`. The `be`
+suffix selects big-endian order. Changing size preserves the links.
+Editing offsets replaces the whole list, including the root. Enter
+comma-separated numbers and symbol names or a JSON array such as
+`[16,"Today",-4]`. Invalid comma-separated entries are skipped.
+The edit needs at least one valid link and room for the entire target.
+Use `--property` for a stored field with the same name.
+
 For an address or pointer item, use
 `pi update-details -p project_items/Teams/Work/Points.json --property freeze_display_format -v 'hex;string;'`
 to save `hexadecimal`. The other short forms are `bool`, `bin` and `dec`.
@@ -1442,8 +1459,8 @@ Repeat `-p` for up to 64 paths. Output skips folders and missing items.
 Setting `--property name` also renames the file. Explorer follows the
 selection even when a filename needs a numeric suffix. Each file saves
 independently, so a failed batch can include successful edits. Output
-supports stored properties and address module names. Computed fields,
-target pointer sizes and offsets require separate editors.
+supports stored properties, address module names, pointer sizes and
+offsets. Computed fields require separate editors.
 
 Use `project-items duplicate -p project_items/Teams -t project_items/Archive`
 to copy the Teams folder into Archive. Missing target folders are created
