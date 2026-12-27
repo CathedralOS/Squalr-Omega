@@ -63,6 +63,12 @@ and upstream.json.
   Verify interactive terminal modes and resize events on macOS and
   ARM64 hosts.
 - **GUI.** Finish Output dispatch for the remaining command groups.
+  Revisit [Manuscript](https://github.com/CathedralOS/Manuscript/blob/main/DESIGN.md),
+  [Illumination](https://github.com/CathedralOS/Illumination/blob/main/DESIGN.md)
+  and [Scribe](https://github.com/CathedralOS/Scribe/blob/main/DESIGN.md)
+  as their other consumers mature. Check that pinned Git dependencies work
+  from a clean checkout. Compare one control's pixels, text measurement
+  and hit testing at multiple scales before expanding adoption.
   Load process lists and icons in the background. Show the selected icon
   in the closed shortcut. Connect Windows process opening and port the
   macOS process provider.
