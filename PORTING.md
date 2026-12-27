@@ -2415,16 +2415,26 @@ Both paths skip unknown target fields and other item types, and preserve
 any top-level property of the same name. The module mirror is refreshed
 from each target when writing a size or offset list.
 
+Standalone `pointer` items use the pinned
+[stored property edits](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/structures/projects/project_items/details/project_item_details_edit_applier.rs#L52-L68).
+Use `--property pointer_size` or `--property pointer_offsets` in the CLI
+and Output. The size is a UTF-8 string such as `24be`, `u32` or `u64be`.
+Offsets are a UTF-8 JSON array of signed numbers and symbol names.
+The Details Viewer uses the stored rows in their original order and
+honors their read-only flags. Each edit preserves the base offset,
+module and other properties. An empty stored array opens with one zero
+row, and canceling leaves the empty array intact.
+
 Offset input tries a JSON array first, then comma-separated decimal,
 hexadecimal and symbolic links. As in Rust, invalid comma-separated
-entries are skipped and an empty result leaves the target unchanged.
+entries are skipped and an empty result leaves the item unchanged.
 Omega refuses an over-capacity list or symbol before publication.
 
 The desktop follows the [pinned per-link editor](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/struct_viewer/struct_viewer_view.rs#L335-L552).
 Each row retains its format and text. Existing symbolic links appear as
 strings and prevent acceptance until replaced with numbers or removed.
-The editor submits the signed hexadecimal list through the same address
-target request as Output. F2 retains the whole-list editor as an extension
+The editor submits the signed hexadecimal list through the same property
+or address target request as Output. F2 retains the whole-list editor as an extension
 for symbolic chains. The current store allows 64 links. Moving between
 rows requires the current text to fit in 256 bytes. A longer draft
 stays in the active field so it can be corrected without truncation.
