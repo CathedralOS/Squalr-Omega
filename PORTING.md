@@ -384,6 +384,10 @@ An oversized selection fails as a whole.
 
 Keyboard paste uses the selected directory, the selected file's parent,
 or the hidden root. It selects the pasted paths and focuses the first.
+The desktop sends both the source and destination of a copy relative to
+the project directory, starting with `project_items`. This lets the Linux
+executor resolve each path once even when the projects root is relative.
+The planner rejects keys outside the active item root before copying.
 Copying into the source folder uses the same snapshot as Output.
 Pasting a cut into a directory skips items already there and folders
 containing the target.
