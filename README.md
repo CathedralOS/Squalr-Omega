@@ -1866,8 +1866,9 @@ lines. Pasting preserves line breaks. Long lines wrap to the field width
 without changing the text you copy.
 The desktop still lacks plugin-specific validation for instruction text.
 
-Use **+** to add a row and **−** to remove one. The second row defaults
-to **Less than or equal to**. Relative comparisons such as **Changed**
+Use **+** to add a row and **−** to remove one. To cancel, drag off the
+button before releasing it or press Escape while holding it. The second
+row defaults to **Less than or equal to**. Relative comparisons such as **Changed**
 hide the value and keep the draft. A red underline marks a value the
 engine cannot use with the current settings. The desktop does not yet
 run scans or display results. Other unfinished panes show their porting

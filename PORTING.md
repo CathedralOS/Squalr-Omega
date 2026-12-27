@@ -1319,14 +1319,19 @@ numeric format when the user leaves Pattern. The settings shortcut
 selects the existing Scan category.
 The [comparison menu](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/scan_constraint_selector/scan_compare_type_selector_view.rs)
 groups the same 20 operators under Relative, Immediate, Delta and Binary.
-The first of five possible rows owns Add. Other rows own Remove. A
-relative operator omits the operand while retaining its draft. Numeric
+The first of five possible rows owns Add. Other rows own Remove.
+The [pinned buttons](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/scanner/element_scanner_toolbar_view.rs#L363-L390)
+both use the Add tooltip. The port labels Remove separately. Row changes
+and Scan settings require release over the same visible control. Cancelling
+leaves the draft intact.
+
+A relative operator omits the operand while retaining its draft. Numeric
 rows share the format selected above the list. Each draft uses the engine
 API's 4096-byte UTF-8 limit. The editor refuses an insertion that would
 exceed it. Rust uses an unbounded string. Squalr checks nonempty values
 with the engine constraint builder when inputs change. It leaves blank
-fields neutral and marks invalid drafts in red. The pane is disconnected
-and displays no synthetic results.
+fields neutral and marks invalid drafts in red. The empty results area
+reflects the desktop process selection. Scan execution is still pending.
 
 On Windows and Linux the desktop Process Selector uses the same process
 list executors as the TUI. The [pinned toolbar](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/process_selector/process_selector_toolbar_view.rs)
