@@ -69,9 +69,8 @@ and upstream.json.
   as their other consumers mature. Check that pinned Git dependencies work
   from a clean checkout. Compare one control's pixels, text measurement
   and hit testing at multiple scales before expanding adoption.
-  Load process lists and icons in the background. Show the selected icon
-  in the closed shortcut. Connect Windows process opening and port the
-  macOS process provider.
+  Load process lists and icons in the background. Connect Windows process
+  opening and port the macOS process provider.
   Run the full desktop on native macOS. Verify project opening, item edits,
   settings and layout persistence, rendering and Unicode text measurement.
   Read RandR monitor scales on X11 and handle changes to XSettings

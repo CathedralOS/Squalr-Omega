@@ -1397,14 +1397,24 @@ resets the pane's scroll position when switching filters. A sorted index
 of windowed entries serves the shortcut even when the pane shows all rows.
 
 On Windows and Linux the pane and shortcut share one icon per provider row. Once
-input drains, the desktop tries up to 16 visible rows per frame, starting
-with the shortcut. Failed lookups become eligible again after five seconds.
+input drains, the desktop tries up to 16 lookups per frame, starting
+with the opened process and then the popup and visible rows.
+Failed lookups become eligible again after five seconds.
 The batch size and retry delay follow the [pinned selector](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/process_selector/view_data/process_selector_view_data.rs).
 Rust requests RGBA images asynchronously through the engine. The Windows
 desktop currently loads executable icons synchronously and draws native
 handles into the software surface. It closes each process handle after
 querying the path and destroys cached icons before replacing or releasing
-the list. This also prevents a reused PID from inheriting an old icon.
+the list. This also prevents a reused PID from inheriting an old row icon.
+
+The closed shortcut retains its own reference to the opened process icon
+across list refresh, filtering and buffer growth. Linux retains the Cairo
+surface and Windows uses CopyIcon. A missing row can be resolved directly
+from the opened PID and name. A successful replacement or detach releases
+the previous selection. A failed open leaves it alone. The [pinned combo
+box](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/combo_box/combo_box_view.rs)
+uses a 16-point icon and eight points of padding on either side.
+The caption recovers the icon space if no image is available.
 
 The Linux desktop follows the [pinned process query](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-targets-native/src/process_query/linux/linux_process_query.rs)
 lookup order of executable basename, first command argument, comm and
