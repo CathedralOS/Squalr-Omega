@@ -1396,7 +1396,7 @@ the filter changes and when the shortcut opens. It retains one list and
 resets the pane's scroll position when switching filters. A sorted index
 of windowed entries serves the shortcut even when the pane shows all rows.
 
-On Windows the pane and shortcut share one icon per provider row. Once
+On Windows and Linux the pane and shortcut share one icon per provider row. Once
 input drains, the desktop tries up to 16 visible rows per frame, starting
 with the shortcut. Failed lookups become eligible again after five seconds.
 The batch size and retry delay follow the [pinned selector](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/process_selector/view_data/process_selector_view_data.rs).
@@ -1405,6 +1405,19 @@ desktop currently loads executable icons synchronously and draws native
 handles into the software surface. It closes each process handle after
 querying the path and destroys cached icons before replacing or releasing
 the list. This also prevents a reused PID from inheriting an old icon.
+
+The Linux desktop follows the [pinned process query](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-targets-native/src/process_query/linux/linux_process_query.rs)
+lookup order of executable basename, first command argument, comm and
+displayed name. GIO supplies installed application entries, so visibility,
+directory precedence and duplicate IDs follow the XDG desktop environment.
+The port ignores NoDisplay entries and indexes Exec, StartupWMClass,
+desktop ID and stem. It tries direct icon paths before indexing the user
+and shared icon trees, skipping directory symlinks to avoid loops.
+GdkPixbuf decodes to 16 × 16 pixels using the installed loaders. SVG
+support depends on a loader such as librsvg. Rows that resolve to the
+same icon name share one Cairo surface. Each row owns a reference and
+the name index borrows it. Refresh and shutdown discard the index before
+releasing the rows. Discovery and decoding run synchronously on the desktop.
 
 The [pinned process shortcut](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/main_window/main_shortcut_bar_view.rs)
 has its own toolbar. The port puts it at the right of the menu strip to
@@ -1417,8 +1430,8 @@ captured choice only while its bounds and list revision still match.
 Choosing a shortcut entry or double-clicking in the pane resolves a PID
 against the displayed list. On Linux both controls use the
 engine's existing process commands. The caption changes after a successful
-open or close. Windows reports unavailable opening in Output. Linux
-process icons and a macOS provider remain outstanding.
+open or close. Windows reports unavailable opening in Output.
+The macOS provider remains outstanding.
 
 The desktop also offers the project folder picker in the center of an
 empty or failed list. On failure it points to the diagnostic in Output.
@@ -1873,8 +1886,8 @@ finds no process. Rust collects IDs in a hash set. Omega keeps the first
 occurrence of each ID in request order. An empty request needs no pages.
 An invalid count or allocation failure has a distinct result. The request
 still holds at most 64 IDs and each icon holds at most 16,384 RGBA bytes.
-The engine providers supply no RGBA icons. The Windows desktop cache is
-local to the renderer. The Linux `process_icons`
+The engine providers supply no RGBA icons. The Windows and Linux desktop
+caches are local to the renderer. The Linux `process_icons`
 profile checks this through the standalone dispatcher and verifies pixel
 storage separately with a one-pixel image.
 
