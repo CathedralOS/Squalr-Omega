@@ -1409,6 +1409,12 @@ empty text. The command writes UTF-8 text even if the existing property
 is read-only. **Replacing a group removes all its children.** Use Struct
 Viewer for edits that keep a scalar's existing type.
 
+For an address item, edit **Module** in **Details Viewer** or run
+`pi update-details -p project_items/Teams/Work/Points.json --property module -v 'weather;string;'`.
+The viewer reads the name from the saved target. Saving updates both
+copies of the name and retains the links and pointer size. Omit `-v`
+to clear the module. Each selected item keeps its own links.
+
 For an address or pointer item, use
 `pi update-details -p project_items/Teams/Work/Points.json --property freeze_display_format -v 'hex;string;'`
 to save `hexadecimal`. The other short forms are `bool`, `bin` and `dec`.
@@ -1426,8 +1432,8 @@ Repeat `-p` for up to 64 paths. Output skips folders and missing items.
 Setting `--property name` also renames the file. Explorer follows the
 selection even when a filename needs a numeric suffix. Each file saves
 independently, so a failed batch can include successful edits. Output
-supports ordinary stored properties. Computed fields and address targets
-require separate editors.
+supports stored properties and address module names. Computed fields,
+target pointer sizes and offsets require separate editors.
 
 Use `project-items duplicate -p project_items/Teams -t project_items/Archive`
 to copy the Teams folder into Archive. Missing target folders are created

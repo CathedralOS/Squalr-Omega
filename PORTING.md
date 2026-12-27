@@ -2389,13 +2389,26 @@ flag. Invalid formats do not count as edits. The port omits the warning
 that Rust logs for each invalid item. Other item types use ordinary
 property rules, even within the same selection.
 
-Both commands reject `--address-target-property` until the engine can
-edit the target inside its serialized representation. The pinned command
-handles pointer size and offsets there and skips unknown target fields.
+For address items, `--property module` follows the pinned
+[module setter](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/structures/projects/project_items/built_in_types/project_item_type_address.rs#L145-L180).
+Details Viewer displays the target's module even if the stored `module`
+property differs. Saving synchronizes that property and `target_data`,
+including when the new name is empty. Windows reads the current file
+before editing, validates both changes and publishes one document.
+Linux prepares the pair before updating the in-memory item.
+
+On a missing target, Omega preserves a legacy eight-byte address as the
+first link and removes the old field. Without that address it starts at
+zero with `Pointer64`. Rust falls back to zero for malformed targets
+as well. Omega refuses the edit when decoding fails or the result
+exceeds the storage bounds, to avoid losing existing links.
+
+Both commands still reject `--address-target-property`. The pinned
+command handles pointer size and offsets there and skips unknown fields.
 A target edit must never overwrite a top-level property of the same name.
 
-Windows Output skips missing items and directories, rejects specialized
-target fields and applies each file edit independently. It splices the
+Windows Output skips missing items and directories and applies each
+file edit independently. It splices the
 new scalar into the original JSON, replaces a nested `field_data` object
 with a `Value` object, or appends a missing property. Explorer
 follows the returned path changes. If a name edit cannot be published,
