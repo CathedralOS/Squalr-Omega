@@ -1711,13 +1711,15 @@ To verify a real icon, pass the PID of a running application with an icon.
 Run `squalr/build/omega-program.exe $PID` in PowerShell. On Linux, run
 `htop` in another terminal with its desktop entry and icon installed, then
 run `squalr/build/omega-program "$(pgrep -n -x htop)"`.
-The check scrolls to that row, projects the same entry into
-the shortcut popup, samples both icons and checks cache reuse and cleanup.
+The check scrolls to that row and samples its icon in the pane, the
+popup and the closed field. It also checks that the selected icon
+survives list refresh and clears on detach. The Windows drawing check
+supplies the selection directly while process opening is unavailable.
 Exit code 1 indicates an allocation failure, 2 a missing executable, 3 a
 drawing failure, 4 a failed filtered query, 5 an invalid windowed row,
 6 an incorrect response to selection, 7 a batching or retry failure,
-8 a bad PID or missing icon, 9 stale cache entries after refresh and
-10 incorrect shortcut row feedback.
+8 a bad PID or icon failure, 9 stale cache entries after refresh,
+10 incorrect shortcut row feedback and 11 a missing-icon fallback failure.
 
 To check the Windows project reader, run
 `omega build --profile desktop_project_check squalr/build.omg` and then
@@ -1929,7 +1931,8 @@ or press F5 to pick up changes. A partial list is marked in the toolbar.
 The **Select a process** shortcut on the left below the menus refreshes the list and
 shows windowed programs even when the pane shows all programs.
 On Linux, double-click a row in the pane or choose a program from the
-shortcut to open it. The shortcut then shows its name. Reopen the list
+shortcut to open it. The shortcut then shows its name and, when
+available, its icon. Reopen the list
 and choose **Detach from current process** to close the session.
 The pane and shortcut show executable icons on Windows and installed
 application icons on Linux when available. Opening a Windows process and
