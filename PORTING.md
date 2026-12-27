@@ -2403,9 +2403,20 @@ zero with `Pointer64`. Rust falls back to zero for malformed targets
 as well. Omega refuses the edit when decoding fails or the result
 exceeds the storage bounds, to avoid losing existing links.
 
-Both commands still reject `--address-target-property`. The pinned
-command handles pointer size and offsets there and skips unknown fields.
-A target edit must never overwrite a top-level property of the same name.
+The CLI and desktop use the pinned
+[address target edit rules](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/structures/projects/project_items/details/project_item_details_edit_applier.rs#L93-L119)
+for `--address-target-property pointer_size` and `pointer_offsets`.
+Typed requests carry the same source separately from the property name.
+Both paths skip unknown target fields and other item types, and preserve
+any top-level property of the same name. The module mirror is refreshed
+from each target when writing a size or offset list.
+
+Offset input tries a JSON array first, then comma-separated decimal,
+hexadecimal and symbolic links. As in Rust, invalid comma-separated
+entries are skipped and an empty result leaves the target unchanged.
+Omega refuses an over-capacity list or symbol before publication. The
+desktop uses its existing text editor for the complete offset list.
+The separate Rust per-link editor is still outstanding.
 
 Windows Output skips missing items and directories and applies each
 file edit independently. It splices the
