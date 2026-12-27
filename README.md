@@ -2016,14 +2016,24 @@ The results table shows the type, address, current value and previous value.
 it. Scroll inside the table to see more rows on the same page. The footer
 shows the result count and collected bytes.
 
+The type icon above the result rows opens a list of types with matches.
+Click a checkbox or drag through the list to choose which results to show.
+Changing the filter returns to page zero. Clearing every checkbox hides all
+rows. Reopen the same list to show them again. This leaves the types used
+by the scan unchanged.
+
+Use the button beside **Value** in the table header to change the format
+of both value columns. For example, you can inspect hexadecimal results
+while continuing to enter decimal comparisons in the toolbar.
+
 Pages start at zero. Use the four arrow buttons or press Home, Page Up,
 Page Down or End while the table or its footer has focus. To jump to a page,
 click the page number, type the index and press Enter. Escape cancels.
 The desktop reads the visible page again at the interval in Scan settings.
 Page sizes above 64 use 64 rows per page so all matches stay reachable.
 
-The Linux desktop scanner check exercises the actions, paging and value
-refresh with supplied memory and an offscreen surface.
+The Linux desktop scanner check exercises the actions, type filters, value
+formats, paging and refresh with supplied memory and an offscreen surface.
 
 ```sh
 omega build --profile desktop_scan_check --build-dir build/desktop-scan squalr/build.omg
