@@ -1,5 +1,6 @@
 use {omega}/language/core/authority/filesystem_authority.omg as fs;
 use {squalr_engine_session}/src/engine_privileged_state.omg as privileged;
+use {squalr_engine_session}/src/tasks/snapshot_scan_result_freeze_task.omg as freezer;
 use {squalr_engine_api}/src/structures/snapshots/snapshot_region.omg as region;
 use {squalr_engine_api}/src/structures/scanning/constraints/anonymous_scan_constraint.omg as constraint;
 use {squalr_engine_api}/src/commands/scan/reset/scan_reset_request.omg as reset_request;
@@ -24,6 +25,8 @@ public data Action [copy] {
     case Reset;
     case Collect;
     case Start;
+    case Freeze(page_index: u64, range: |results|::Selection, single: bool8, frozen: bool8);
+    case Maintain;
     case Delete(page_index: u64, selection: |results|::Selection);
 }
 
@@ -34,6 +37,8 @@ public data Notice [copy] {
     case InvalidValue;
     case Failed;
     case IncompleteDeletion;
+    case IncompleteFreeze;
+    case FreezeWriteFailed;
 }
 
 // Drafts outlive the process. Results and queued actions belong to one
@@ -42,6 +47,7 @@ public data Session {
     connected: bool8;
     process_id: u32;
     pending: Action;
+    last_freeze_ms: u64;
     has_results: bool8;
     bytes: u64;
     notice: Notice;
@@ -69,8 +75,27 @@ public machine dispatch(
         owner.scan_settings.results_read_interval_ms,
         now
     );
+    let switched: bool8 = session.connected != connected || (connected && session.process_id != process_id);
+    // Rust's freeze task uses the results-read interval, even when the
+    // table is hidden. Service it before refreshing a page, independently
+    // of page navigation, filter changes and repaint requests.
+    let interval: u64 = |results|::read_interval(owner.scan_settings.results_read_interval_ms);
+    let maintain: bool8 = !switched && connected && session.has_results && action in Action::None && now -| session.last_freeze_ms >= interval
+        && |privileged|::engine_privileged_state_get_freeze_list_count(owner) > 0;
+    let previous_warning: bool8 = session.notice in Notice::FreezeWriteFailed;
+    match maintain {
+        true -> ScanHost::run(session, selection, owner, Action::Maintain),
+        false -> {}
+    };
+    match maintain || action in Action::Freeze {
+        true -> {
+            session.last_freeze_ms = now;
+        },
+        false -> {}
+    };
+    let warning: bool8 = session.notice in Notice::FreezeWriteFailed;
     let changed: bool8 = match {
-        session.connected != connected || (connected && session.process_id != process_id) -> {
+        switched -> {
             match session.has_results {
                 true -> clear(owner, session),
                 false -> {}
@@ -80,7 +105,7 @@ public machine dispatch(
             session.results.columns = columns;
             true
         },
-        !connected || (!update && action in Action::None) -> false,
+        !connected || (!update && action in Action::None) -> previous_warning != warning,
         action in Action::Reset -> {
             clear(owner, session);
             true
@@ -156,6 +181,32 @@ public LinuxScans satisfies ScanHost {
     {
         match action {
             Action::None -> |results|::update(@mutable session.results, owner),
+            Action::Maintain -> {
+                let expected: u64 = |privileged|::engine_privileged_state_get_freeze_list_count(owner);
+                let written: u64 = match owner.has_opened_process && owner.opened_process.process_id == session.process_id {
+                    true -> |freezer|::snapshot_scan_result_freeze_task_freeze_values(owner),
+                    false -> 0
+                };
+                match {
+                    written != expected -> {
+                        session.notice = Notice::FreezeWriteFailed;
+                    },
+                    session.notice in Notice::FreezeWriteFailed -> {
+                        session.notice = Notice::None;
+                    },
+                    _ -> {}
+                };
+            },
+            Action::Freeze { page_index, range, single, frozen } -> {
+                let current: |results|::Selection = session.results.selection;
+                let selected: bool8 = current.active && current.anchor == range.anchor && current.row == range.row;
+                let valid: bool8 = page_index == session.results.current_page_index && (single || selected) && owner.has_opened_process && owner.opened_process.process_id == session.process_id;
+                let complete: bool8 = valid && |results|::set_frozen(@mutable session.results, owner, range, frozen);
+                session.notice = match complete {
+                    true -> Notice::None,
+                    false -> Notice::IncompleteFreeze
+                };
+            },
             Action::Delete { page_index, selection as submitted } -> {
                 let current: |results|::Selection = session.results.selection;
                 let valid: bool8 = page_index == session.results.current_page_index && current.active && current.anchor == submitted.anchor && current.row == submitted.row;
