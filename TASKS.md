@@ -77,8 +77,7 @@ and upstream.json.
   Preserve the X11 selection when a suspended `xclip` owner replies after
   the reader has timed out or Squalr has closed.
   Verify live editor copy and paste on Windows and macOS.
-  Add the per-link pointer offset editor and live previews in Project
-  Explorer.
+  Add live previews in Project Explorer.
   Verify native folder selection on macOS and KDialog fallback on Linux.
   Test export folder opening in the Linux and macOS desktop sessions.
   Add Struct Viewer runtime properties and scan result selection.
