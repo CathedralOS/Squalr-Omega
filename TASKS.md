@@ -33,8 +33,7 @@ and upstream.json.
   cancellation in the system dialog, export paths and folder opening.
   Lift the link count and serialized property limits on address and
   pointer items. Support indirect item targets.
-  Refresh display values for requested paths in project item list snapshots
-  and apply saved display preferences in the viewer.
+  Refresh display values for requested paths in project item list snapshots.
 - **UNBOUNDED-SNAPSHOT-MULTI-REGION-STORAGE.** Wire
   `LiveProcessRegionScanner` (`StripPool` 8-worker 256-bit SIMD +
   `VirtualMemoryByteBuffer` `OsPageMemory` pages) directly into

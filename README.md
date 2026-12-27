@@ -1272,8 +1272,13 @@ Click the format button to preview a field’s saved value, even when
 the field is read-only. Numbers offer **BIN**, **DEC** and **HEX**.
 Booleans also offer **T/F** for `true` and `false`. The other formats
 show `1` or `0` for each Boolean. Left and Right cycle the formats outside
-the editor. Shift+F10 opens the menu even during an edit. Each field
-keeps its format until you change the project selection or reload it.
+the editor. Shift+F10 opens the menu even during an edit.
+
+For an address or pointer item, changing the **Value** preview format
+saves that preference immediately for the selected items. A decimal
+preview of `42` displays as `2A` in hexadecimal. The original preview
+text stays in the file. Other rows keep their format until you change
+the project selection or reload it.
 
 The check mark in the menu shows the current format. Move over a row
 to highlight it, then press and release on the same choice to apply it.
@@ -1455,9 +1460,9 @@ For an address or pointer item, use
 `pi update-details -p project_items/Teams/Work/Points.json --property freeze_display_format -v 'hex;string;'`
 to save `hexadecimal`. The other short forms are `bool`, `bin` and `dec`.
 Format names are case-sensitive. An invalid or empty format leaves the
-preference unchanged. Other item types store the literal text. This
-command saves the preference in the project file. Details Viewer still
-uses a temporary format for the current selection.
+preference unchanged. Other item types store the literal text. Details
+Viewer applies the saved preference when the item has a numeric or
+Boolean preview it can decode using the declared data type.
 
 An item at the 64-field limit still accepts replacements. Removing or
 replacing a group frees its child slots immediately. Adding a property

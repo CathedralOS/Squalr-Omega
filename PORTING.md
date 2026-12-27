@@ -2393,6 +2393,15 @@ flag. Invalid formats do not count as edits. The port omits the warning
 that Rust logs for each invalid item. Other item types use ordinary
 property rules, even within the same selection.
 
+Details Viewer follows the [pinned preview conversion](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/struct_viewer/view_data/struct_viewer_view_data.rs#L627-L659).
+It reads the existing UTF-8 value in the default format for the declared
+type and container, then applies the saved display format. Unsupported
+preferences fall back to the type default. Empty or invalid text stays
+as supplied. The preview uses a read-only typed field in the view.
+The format menu and Left or Right send a `DisplayFormat` details edit
+to each selected address or pointer item. This works with saved previews.
+Live refresh and runtime value writes remain pending.
+
 For address items, `--property module` follows the pinned
 [module setter](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/structures/projects/project_items/built_in_types/project_item_type_address.rs#L145-L180).
 Details Viewer displays the target's module even if the stored `module`
