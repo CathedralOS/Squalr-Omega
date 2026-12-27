@@ -15,6 +15,8 @@ and upstream.json.
   HTTP name resolution and listener bind failures. Lift remaining
   command-specific token limits, symbolic struct bounds and field error
   length limits.
+  Lift the five-comparison and four-type limits on element scan requests
+  and their per-type execution plans.
   Verify command-specific request construction against the pinned definitions.
   Support concurrent HTTP clients and the pinned server's 30-second read
   timeout.

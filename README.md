@@ -118,6 +118,18 @@ omega --check squalr-engine-api/build.omg
 omega build --profile api_values --compare-tests squalr-tests/build.omg
 ```
 
+Run the region scan and paging tests independently of the project filesystem.
+They parse a five-comparison CLI request, scan three readable regions and
+check that the last comparison reduces 15 candidates to three matches.
+They also cover deleted results and rescanning across regions.
+
+```bash
+omega build --profile region_scans --build-dir build/region-scans squalr-tests/build.omg
+./build/region-scans/omega-program
+```
+
+On Windows run `build\region-scans\omega-program.exe`.
+
 The vector comparison tests check lane order, nonzero byte offsets,
 signed zero, NaN and short input. The focused entry runs the same
 `VectorComparisons` group as the full package. It imports the three

@@ -1382,6 +1382,10 @@ selects the existing Scan category.
 The [comparison menu](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/scan_constraint_selector/scan_compare_type_selector_view.rs)
 groups the same 20 operators under Relative, Immediate, Delta and Binary.
 The first of five possible rows owns Add. Other rows own Remove.
+The engine request and each data type's scan plan hold all five comparisons.
+Rust's CLI and HTTP requests use growable vectors. The port rejects requests
+with more than five comparisons or four data types. The desktop editor can
+select more types, so dispatch still needs to handle that difference.
 The [pinned buttons](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/scanner/element_scanner_toolbar_view.rs#L363-L390)
 both use the Add tooltip. The port labels Remove separately. Row changes
 and Scan settings require release over the same visible control. Cancelling
