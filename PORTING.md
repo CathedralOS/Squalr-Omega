@@ -2418,9 +2418,16 @@ from each target when writing a size or offset list.
 Offset input tries a JSON array first, then comma-separated decimal,
 hexadecimal and symbolic links. As in Rust, invalid comma-separated
 entries are skipped and an empty result leaves the target unchanged.
-Omega refuses an over-capacity list or symbol before publication. The
-desktop uses its existing text editor for the complete offset list.
-The separate Rust per-link editor is still outstanding.
+Omega refuses an over-capacity list or symbol before publication.
+
+The desktop follows the [pinned per-link editor](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/struct_viewer/struct_viewer_view.rs#L335-L552).
+Each row retains its format and text. Existing symbolic links appear as
+strings and prevent acceptance until replaced with numbers or removed.
+The editor submits the signed hexadecimal list through the same address
+target request as Output. F2 retains the whole-list editor as an extension
+for symbolic chains. The current store allows 64 links. Moving between
+rows requires the current text to fit in 256 bytes. A longer draft
+stays in the active field so it can be corrected without truncation.
 
 Windows Output skips missing items and directories and applies each
 file edit independently. It splices the

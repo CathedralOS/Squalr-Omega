@@ -1,0 +1,475 @@
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/numeric/numeric_conversion.omg as numeric;
+use {squalr_engine_api}/src/conversions/base_system_conversions.omg as radix;
+use {squalr_engine_api}/src/structures/data_values/anonymous_value_string_format.omg as format;
+use {squalr_engine_api}/src/structures/memory/symbolic_pointer_chain.omg as link;
+use {squalr_engine_api}/src/structures/structs/owned_symbolic_pointer_chain.omg as owned;
+use {squalr_engine_api}/src/utils/json_codec.omg as json;
+use {squalr_engine_api}/src/utils/whitespace.omg;
+use src/views/output/output_command_state.omg as input;
+use src/views/struct_viewer/view_data/field_editor.omg;
+
+// StructViewerView's pointer offset rows share the active field's text
+// editor and undo history. Inactive rows keep their exact typed spelling.
+public data Row [copy] {
+    bytes: [u8; 256];
+    length: u64;
+    format: |format|::AnonymousValueStringFormat;
+}
+
+public data Draft {
+    open: bool8;
+    selected: u64;
+    count: u64;
+    scroll: i32;
+    rows: [Row; 64];
+}
+
+machine stored(
+    row: @Row
+) -> @[u8] {
+    transition row.length <= 256 {
+        true -> @row.bytes[0..row.length],
+        false -> ""
+    }
+}
+
+public machine stored_text(
+    draft: @Draft,
+    index: u64
+) -> @[u8] {
+    transition index < draft.count && index < 64 {
+        true -> stored(@draft.rows[index]),
+        false -> ""
+    }
+}
+
+public machine mode(
+    draft: @Draft,
+    index: u64
+) -> |format|::AnonymousValueStringFormat {
+    transition index < draft.count && index < 64 {
+        true -> draft.rows[index].format,
+        false -> |format|::AnonymousValueStringFormat::String
+    }
+}
+
+public machine set_mode(
+    draft: @mutable Draft,
+    index: u64,
+    format: |format|::AnonymousValueStringFormat
+) {
+    match draft.open && index < draft.count && index < 64 {
+        true -> {
+            draft.rows[index].format = format;
+        },
+        false -> {}
+    };
+}
+
+machine store(
+    row: @mutable Row,
+    value: @[u8]
+) -> bool8 {
+    mutable writer: |json|::JsonWriter = |json|::json_writer_new(false);
+    let fits: bool8 = match value.length <= 256 {
+        true -> {
+            |json|::json_writer_write_raw(@mutable writer, @mutable row.bytes[..], value);
+            row.length = writer.cursor;
+            !writer.overflowed
+        },
+        false -> false
+    };
+    fits
+}
+
+machine zero(
+    row: @mutable Row
+) {
+    row.format = |format|::AnonymousValueStringFormat::Hexadecimal;
+    _ = store(row, "0x0");
+}
+
+// PointerChainSegment::display_text uses the saturating absolute value.
+machine format_offset(
+    offset: i64,
+    output: @mutable [u8; 512]
+) -> u64 {
+    let shown: i64 = match offset < -9223372036854775807i64 {
+        true -> -9223372036854775807i64,
+        false -> offset
+    };
+    |link|::symbolic_pointer_chain_format_offset(shown, output)
+}
+
+public machine begin(
+    draft: @mutable Draft,
+    editor: @mutable |field_editor|::FieldEditor,
+    chain: @|owned|::OwnedSymbolicPointerChain
+) -> bool8 {
+    draft.open = false;
+    draft.scroll = 0;
+    draft.selected = 0;
+    draft.count = chain.link_count;
+    let loaded: bool8 = match {
+        chain.link_count == 0 -> {
+            zero(@mutable draft.rows[0]);
+            draft.count = 1;
+            true
+        },
+        chain.link_count <= 64 -> load(draft, chain, 0),
+        _ -> false
+    };
+    let ready: bool8 = loaded && focus(draft, editor, 0);
+    draft.open = ready;
+    ready
+
+    machine load(
+        draft: @mutable Draft,
+        chain: @|owned|::OwnedSymbolicPointerChain,
+        index: u64
+    ) -> bool8
+        terminates by (index, 64u64) -> |nat|::Nat::BoundedDistance {
+        let loaded: bool8 = match index < chain.link_count && index < 64 {
+            true -> load_row(@mutable draft.rows[index], chain.links[index]),
+            false -> false
+        };
+        transition {
+            index >= chain.link_count -> true,
+            loaded && index < 64 -> load(draft, chain, index + 1),
+            _ -> false
+        }
+    }
+
+    machine load_row(
+        row: @mutable Row,
+        current: |link|::SymbolicPointerChainLink
+    ) -> bool8 {
+        let loaded: bool8 = match current {
+            |link|::SymbolicPointerChainLink::Symbol { symbol } -> {
+                row.format = |format|::AnonymousValueStringFormat::String;
+                symbol.symbol_name_len <= 256 && store(row, @symbol.symbol_name[0..symbol.symbol_name_len])
+            },
+            |link|::SymbolicPointerChainLink::Offset { offset } -> {
+                row.format = |format|::AnonymousValueStringFormat::Hexadecimal;
+                mutable output: [u8; 512];
+                let length: u64 = format_offset(offset, @mutable output);
+                length > 0 && length <= 512 && store(row, @output[0..length])
+            }
+        };
+        loaded
+    }
+}
+
+machine focus(
+    draft: @mutable Draft,
+    editor: @mutable |field_editor|::FieldEditor,
+    index: u64
+) -> bool8 {
+    let ready: bool8 = match index < draft.count && index < 64 {
+        true -> {
+            draft.selected = index;
+            |field_editor|::begin_text(editor, stored(@draft.rows[index]));
+            editor.status in |field_editor|::Status::Editing
+        },
+        false -> false
+    };
+    ready
+}
+
+// Never leave a row if that would keep only a prefix of a pasted value.
+machine save_active(
+    draft: @mutable Draft,
+    editor: @|field_editor|::FieldEditor
+) -> bool8 {
+    let index: u64 = draft.selected;
+    let value: @[u8] = |input|::draft(@editor.draft, @editor.bytes[..]);
+    draft.open && index < draft.count && index < 64 && value.length == editor.draft.length && store(@mutable draft.rows[index], value)
+}
+
+public machine select(
+    draft: @mutable Draft,
+    editor: @mutable |field_editor|::FieldEditor,
+    index: u64
+) -> bool8 {
+    draft.open && index < draft.count && index < 64 && (index == draft.selected || (save_active(draft, editor) && focus(draft, editor, index)))
+}
+
+public machine append(
+    draft: @mutable Draft,
+    editor: @mutable |field_editor|::FieldEditor
+) -> bool8 {
+    let index: u64 = draft.count;
+    let appended: bool8 = match index < 64 && save_active(draft, editor) {
+        true -> {
+            zero(@mutable draft.rows[index]);
+            draft.count = index + 1;
+            focus(draft, editor, index)
+        },
+        false -> false
+    };
+    appended
+}
+
+public machine remove(
+    draft: @mutable Draft,
+    editor: @mutable |field_editor|::FieldEditor,
+    index: u64
+) -> bool8 {
+    let count: u64 = draft.count;
+    let selected: u64 = draft.selected;
+    let removed: bool8 = match count > 1 && count <= 64 && index < count && save_active(draft, editor) {
+        true -> {
+            let last: u64 = count - 1;
+            shift(draft, index, last);
+            draft.count = last;
+            match {
+                index < selected -> {
+                    draft.selected = selected - 1;
+                    true
+                },
+                index > selected -> true,
+                index == last && last > 0 -> focus(draft, editor, last - 1),
+                _ -> focus(draft, editor, index)
+            }
+        },
+        false -> false
+    };
+    removed
+
+    machine shift(
+        draft: @mutable Draft,
+        index: u64,
+        last: u64
+    )
+        terminates by (index, 63u64) -> |nat|::Nat::BoundedDistance {
+        match index < last && index < 63 {
+            true -> {
+                draft.rows[index] = draft.rows[index + 1];
+            },
+            false -> {}
+        };
+        transition index < last && index < 63 {
+            true -> shift(draft, index + 1, last),
+            false -> {}
+        }
+    }
+}
+
+machine trim(
+    value: @[u8]
+) -> @[u8] {
+    let start: u64 = |whitespace|::trim_start(value);
+    let end: u64 = |whitespace|::trim_end(value, start);
+    @value[start..end]
+}
+
+machine base(
+    format: |format|::AnonymousValueStringFormat
+) -> u64 {
+    transition format {
+        |format|::AnonymousValueStringFormat::Binary -> 2,
+        |format|::AnonymousValueStringFormat::Decimal -> 10,
+        |format|::AnonymousValueStringFormat::Hexadecimal -> 16,
+        |format|::AnonymousValueStringFormat::Address -> 16,
+        _ -> 0
+    }
+}
+
+// StructViewerView::parse_pointer_offset_with_radix removes the outer
+// sign and optional prefix before calling i64::from_str_radix. That parser
+// can itself accept a sign. Multiplication by the outer sign is checked.
+machine parse_offset(
+    value: @[u8],
+    radix: u64
+) -> |link|::SymbolicLinkOffset {
+    let token: @[u8] = trim(value);
+    let negative: bool8 = token.length > 0 && token[0] == 45;
+    let magnitude: @[u8] = match negative && token.length > 0 {
+        true -> trim(@token[1..token.length]),
+        false -> token
+    };
+    let prefixed: bool8 = magnitude.length >= 2 && magnitude[0] == 48 && ((radix == 2 && (magnitude[1] == 98 || magnitude[1] == 66)) || (radix == 16
+        && (magnitude[1] == 120 || magnitude[1] == 88)));
+    let signed_digits: @[u8] = match prefixed && magnitude.length >= 2 {
+        true -> @magnitude[2..magnitude.length],
+        false -> magnitude
+    };
+    let minus: bool8 = signed_digits.length > 0 && signed_digits[0] == 45;
+    let digits: @[u8] = match minus && signed_digits.length > 0 {
+        true -> @signed_digits[1..signed_digits.length],
+        false -> signed_digits
+    };
+    let maximum: u64 = match minus && !negative {
+        true -> 9223372036854775808u64,
+        false -> 9223372036854775807u64
+    };
+    let parsed: |radix|::RadixParse = |radix|::parse_unsigned(digits, radix, maximum);
+    let number: i64 = |numeric|::narrow_u64_to_i64_wrapping(parsed.value);
+    transition {
+        !parsed.ok || (minus && digits.length > 0 && digits[0] == 43) -> |link|::SymbolicLinkOffset { .. },
+        minus != negative && parsed.value < 9223372036854775808u64 -> |link|::SymbolicLinkOffset { found: true, offset: 0 -| number },
+        _ -> |link|::SymbolicLinkOffset { found: true, offset: number }
+    }
+}
+
+machine read_row(
+    draft: @Draft,
+    editor: @|field_editor|::FieldEditor,
+    index: u64
+) -> |link|::SymbolicLinkOffset {
+    let radix: u64 = base(mode(draft, index));
+    let value: @[u8] = match index == draft.selected {
+        true -> |input|::draft(@editor.draft, @editor.bytes[..]),
+        false -> stored_text(draft, index)
+    };
+    transition draft.open && radix > 0 && value.length <= 256 {
+        true -> parse_offset(value, radix),
+        false -> |link|::SymbolicLinkOffset { .. }
+    }
+}
+
+public machine row_valid(
+    draft: @Draft,
+    editor: @|field_editor|::FieldEditor,
+    index: u64
+) -> bool8 {
+    let parsed: |link|::SymbolicLinkOffset = read_row(draft, editor, index);
+    parsed.found
+}
+
+public machine valid(
+    draft: @Draft,
+    editor: @|field_editor|::FieldEditor
+) -> bool8 {
+    draft.open && draft.selected < draft.count && draft.count <= 64 && check_rows(draft, editor, 0)
+
+    machine check_rows(
+        draft: @Draft,
+        editor: @|field_editor|::FieldEditor,
+        index: u64
+    ) -> bool8
+        terminates by (index, 64u64) -> |nat|::Nat::BoundedDistance {
+        let accepted: bool8 = index < draft.count && row_valid(draft, editor, index);
+        transition {
+            index >= draft.count -> true,
+            accepted && index < 64 -> check_rows(draft, editor, index + 1),
+            _ -> false
+        }
+    }
+}
+
+public machine convert(
+    draft: @mutable Draft,
+    editor: @mutable |field_editor|::FieldEditor,
+    target: |format|::AnonymousValueStringFormat
+) -> bool8 {
+    let index: u64 = draft.selected;
+    let parsed: |link|::SymbolicLinkOffset = read_row(draft, editor, index);
+    let radix: u64 = base(target);
+    let converted: bool8 = match parsed.found && parsed.offset >= -9223372036854775807i64 && radix > 0 {
+        true -> {
+            mutable output: [u8; 512];
+            let length: u64 = render(parsed.offset, radix, @mutable output);
+            match length > 0 && length <= 512 {
+                true -> {
+                    |field_editor|::begin_text(editor, @output[0..length]);
+                    set_mode(draft, index, target);
+                    true
+                },
+                false -> false
+            }
+        },
+        false -> false
+    };
+    converted
+
+    machine render(
+        offset: i64,
+        radix: u64,
+        output: @mutable [u8; 512]
+    ) -> u64 {
+        let start: u64 = match offset < 0 {
+            true -> {
+                output[0] = 45;
+                1
+            },
+            false -> 0
+        };
+        let position: u64 = match radix == 2 && start < 2 {
+            true -> {
+                output[start] = 48;
+                output[start + 1] = 98;
+                start + 2
+            },
+            false -> start
+        };
+        let magnitude: i64 = match offset < 0 {
+            true -> 0 -| offset,
+            false -> offset
+        };
+        let unsigned: u64 = |numeric|::narrow_i64_to_u64_wrapping(magnitude);
+        let written: u64 = match radix == 16 {
+            true -> format_offset(offset, output),
+            false -> position +| |radix|::base_system_conversions_emit_radix(unsigned, radix, true, @mutable output[..], position)
+        };
+        written
+    }
+}
+
+// Stage the complete list outside the editor. An invalid inactive row must
+// not destroy the current spelling or the active selection and undo history.
+public machine submit(
+    draft: @mutable Draft,
+    editor: @mutable |field_editor|::FieldEditor
+) -> bool8 {
+    // At most 19 bytes per signed hexadecimal value and two for ", ".
+    mutable output: [u8; 1344];
+    mutable writer: |json|::JsonWriter = |json|::json_writer_new(false);
+    let accepted: bool8 = draft.open && draft.selected < draft.count && draft.count <= 64 && write_rows(draft, editor, @mutable writer, @mutable output, 0);
+    let length: u64 = writer.cursor;
+    let submitted: bool8 = match accepted && !writer.overflowed && length > 0 && length <= 1344 {
+        true -> {
+            |field_editor|::begin_text(editor, @output[0..length]);
+            editor.status = |field_editor|::Status::Submit;
+            draft.open = false;
+            true
+        },
+        false -> false
+    };
+    submitted
+
+    machine write_rows(
+        draft: @Draft,
+        editor: @|field_editor|::FieldEditor,
+        writer: @mutable |json|::JsonWriter,
+        output: @mutable [u8; 1344],
+        index: u64
+    ) -> bool8
+        terminates by (index, 64u64) -> |nat|::Nat::BoundedDistance {
+        let parsed: |link|::SymbolicLinkOffset = read_row(draft, editor, index);
+        let written: bool8 = match parsed.found {
+            true -> {
+                mutable scratch: [u8; 512];
+                let length: u64 = format_offset(parsed.offset, @mutable scratch);
+                match index > 0 {
+                    true -> |json|::json_writer_write_raw(writer, @mutable output[..], ", "),
+                    false -> {}
+                };
+                match length > 0 && length <= 512 {
+                    true -> {
+                        |json|::json_writer_write_raw(writer, @mutable output[..], @scratch[0..length]);
+                        !writer.overflowed
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        };
+        transition {
+            !written -> false,
+            index < 64 && index + 1 < draft.count -> write_rows(draft, editor, writer, output, index + 1),
+            _ -> true
+        }
+    }
+}

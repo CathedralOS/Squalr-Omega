@@ -1426,8 +1426,17 @@ copies of the name and retains the links and pointer size. Omit `-v`
 to clear the module. Each selected item keeps its own links.
 
 For address items, **Pointer Size** and **Offsets** appear at the end
-of Details Viewer. Choose a size from the list or edit the offsets
-and press Enter. The same edits work in the CLI and desktop Output.
+of Details Viewer. Choose a size from the list. Click the pencil beside
+Offsets or select the row and press Enter to edit individual links.
+Use Up and Down to switch rows. **+** or Insert appends a zero, and
+**−** or Ctrl+Delete removes a row while keeping at least one link.
+The format button interprets the current digits or converts their value
+to binary, decimal, hexadecimal or address notation.
+
+**Accept** or Enter saves all rows together. **Cancel** or Escape
+discards the draft. As in Rust, every row must be numeric to accept.
+To keep or enter symbolic links, select Offsets and press F2 to edit
+the whole list. The CLI and desktop Output use the same list syntax.
 
 ```text
 pi update-details -p project_items/Teams/Work/Points.json --address-target-property pointer_size -v 32be;string;
@@ -1436,7 +1445,7 @@ pi update-details -p project_items/Teams/Work/Points.json --address-target-prope
 
 Size choices are `24be`, `24`, `32be`, `32`, `64be` and `64`. The `be`
 suffix selects big-endian order. Changing size preserves the links.
-Editing offsets replaces the whole list, including the root. Enter
+Whole-list edits replace all links, including the root. Enter
 comma-separated numbers and symbol names or a JSON array such as
 `[16,"Today",-4]`. Invalid comma-separated entries are skipped.
 The edit needs at least one valid link and room for the entire target.
