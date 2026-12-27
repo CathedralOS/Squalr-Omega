@@ -1703,7 +1703,9 @@ To check the desktop Process Selector on Windows or Linux, run
 on Linux. The check starts with a single slot,
 grows the list and looks up its own executable. It samples row colors on
 hover, press, drag outside, refresh and release. It also checks the Windowed
-filter, icon batching and retries. On Linux it opens and detaches from
+filter, icon batching and retries. It starts a background query, changes
+the requested list before collecting the reply and checks that shutdown
+joins an outstanding worker. On Linux it opens and detaches from
 its own entry. On Windows it checks the diagnostic for unavailable opening.
 It checks the pressed tint on both Detach and the process rows, including
 scrolling another row into the pressed position.
@@ -1719,8 +1721,9 @@ Exit code 1 indicates an allocation failure, 2 a missing executable, 3 a
 drawing failure, 4 a failed filtered query, 5 an invalid windowed row,
 6 an incorrect response to selection, 7 a batching or retry failure,
 8 a bad PID or icon failure, 9 stale cache entries after refresh,
-10 incorrect shortcut row feedback, 11 a missing-icon fallback failure and
-12 a shortcut refresh that failed or disturbed the full list.
+10 incorrect shortcut row feedback, 11 a missing-icon fallback failure,
+12 a shortcut refresh that failed or disturbed the full list and
+13 a background query or shutdown failure.
 
 To check the Windows project reader, run
 `omega build --profile desktop_project_check squalr/build.omg` and then
@@ -1926,8 +1929,9 @@ UTF-8 labels through `DrawTextW`. Glyph coverage depends on the installed
 fonts.
 The desktop currently implements the process list, project selector and tree, Details Viewer,
 Symbol Tree, Symbol Layout Editor, Symbol Resolvers, Output, Plugins and Settings.
-On Windows and Linux, open **Process Selector** to list running programs.
-Check **Windowed** to request only programs with windows. Click Refresh
+On Windows and Linux, **Process Selector** starts loading in the background
+when the desktop opens. Check **Windowed** to show only programs with windows.
+The last list for each filter stays visible during refresh. Click Refresh
 or press F5 to pick up changes. A partial list is marked in the toolbar.
 The **Select a process** shortcut below the menus refreshes just the
 windowed programs. You can select a newly opened program there without

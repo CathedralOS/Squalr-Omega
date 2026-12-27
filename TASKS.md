@@ -69,7 +69,7 @@ and upstream.json.
   as their other consumers mature. Check that pinned Git dependencies work
   from a clean checkout. Compare one control's pixels, text measurement
   and hit testing at multiple scales before expanding adoption.
-  Load process lists and icons in the background. Connect Windows process
+  Move icon lookup off the UI thread. Connect Windows process
   opening and port the macOS process provider.
   Run the full desktop on native macOS. Verify project opening, item edits,
   settings and layout persistence, rendering and Unicode text measurement.
