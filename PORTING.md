@@ -1457,6 +1457,21 @@ field accepts decimal digits and commits on Enter. The header and
 footer stay visible before a scan. Their result controls activate
 when the engine returns types.
 
+The [row and selection freeze commands](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/results/view_data/element_scanner_results_view_data.rs#L1220-L1335)
+send the page's global handles and refresh the displayed state from the
+engine. A row checkbox leaves the selection alone. The action bar shows
+a mixed selection in either ordering. Rust's initial unchecked state can
+miss an unchecked row preceding the first checked one. Both checked and
+mixed selections request unfreeze. The footer reports partial failures.
+
+The [pinned freeze task](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-session/src/tasks/snapshot_scan_result_freeze_task.rs)
+uses the results-read interval. Omega runs one iteration on the desktop
+event loop before a due refresh, including when the pane is hidden. The
+interval is independent of page changes. A busy event loop can delay it.
+The registry holds 64 addresses, each with up to eight bytes. If a named
+module disappears or adding its offset would overflow, that iteration
+skips the entry and reports the failed write. Reset clears the registry.
+
 The [pinned Delete action](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/results/view_data/element_scanner_results_view_data.rs#L1186-L1219)
 uses the global handles in the visible range. The desktop runs the
 snapshot command synchronously and queries the page again, so it skips
@@ -1480,8 +1495,9 @@ The [pinned column dividers](https://github.com/Squalr/Squalr/blob/568aa7589b68b
 start at 40% and 70% of the table. Dragging the first moves both, while
 the second moves independently. The port stores the positions as ratios
 of the table width at the last drag. It reserves the scrollbar gutter to
-keep both menus and dividers aligned as filters or pages change. It omits
-the freeze column until that action is available. Below 280 logical pixels
+keep both menus and dividers aligned as filters or pages change. Below
+316 logical pixels the 36-pixel freeze column collapses and the selection
+checkbox remains available in the action bar. Below 280 logical pixels
 of usable width the table uses type names without row icons and restores
 the saved ratios when the pane widens.
 

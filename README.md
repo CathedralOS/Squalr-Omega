@@ -2019,9 +2019,20 @@ range. The selection stays on the current page. Changing pages or filters
 clears it. Scroll inside the table to see more rows on the same page.
 The footer shows the page number above the collected size and result count.
 
+On Linux, click a row's checkbox to freeze its current value. The checkbox
+below the table applies to the selected rows. A dash means some of those
+rows are frozen. Clicking a checked or mixed box unfreezes the selection.
+In narrow panes, use the box below the table for a single row too.
+
+Freezing repeatedly writes the captured value back to the opened process.
+It continues when you hide the scanner or change pages. Rows at the same
+address share a freeze setting. Unfreeze before deleting a result if you
+want to stop those writes. **New scan** clears the freeze list. The engine
+can hold up to 64 frozen addresses.
+
 Press Delete with the table focused or click the red trash button below
-the table to remove the selected rows from the scan. The process
-memory stays unchanged. If deleting every row on the last page makes it
+the table to remove the selected rows from the scan. Delete only changes
+the snapshot. If deleting every row on the last page makes it
 disappear, the table moves back to the new last page. The engine currently
 tracks up to 64 pending deletions per snapshot. The footer warns if some
 rows could not be removed.
