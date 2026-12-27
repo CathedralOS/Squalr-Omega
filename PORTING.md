@@ -1395,13 +1395,18 @@ order and icon buffers grow together when a full query reports too many rows.
 An incomplete window walk or a truncated name can produce a partial
 list even with spare capacity.
 
-Rust requests the list asynchronously at startup and caches both lists.
-The desktop queries synchronously on first display, on refresh, when
-the filter changes and when the shortcut opens. It retains one list and
-resets the pane's scroll position when switching filters. A sorted index
-of windowed entries serves the shortcut even when the pane shows all rows.
+The [pinned shortcut](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/main_window/main_shortcut_bar_view.rs#L179)
+requests only windowed programs. A full refresh supplies both views
+through a sorted index of its windowed entries. A later shortcut refresh
+uses a separate windowed snapshot. Both snapshots grow independently.
+The full pane keeps its rows, scroll position, icons and click revision
+even if the shortcut needs a larger buffer or its query fails. When
+Windowed is checked, the pane and shortcut use the same filtered result.
+Rust requests the list asynchronously at startup. The port still queries
+synchronously on first display, on refresh, when the filter changes and
+when the shortcut opens. Switching filters resets the pane's scroll position.
 
-On Windows and Linux the pane and shortcut share one icon per provider row. Once
+Windows and Linux cache one icon per provider row in each snapshot. Once
 input drains, the desktop tries up to 16 lookups per frame, starting
 with the opened process and then the popup and visible rows.
 Failed lookups become eligible again after five seconds.
@@ -1410,7 +1415,7 @@ Rust requests RGBA images asynchronously through the engine. The Windows
 desktop currently loads executable icons synchronously and draws native
 handles into the software surface. It closes each process handle after
 querying the path and destroys cached icons before replacing or releasing
-the list. This also prevents a reused PID from inheriting an old row icon.
+their snapshot. This prevents a reused PID from inheriting an old row icon.
 
 The closed shortcut retains its own reference to the opened process icon
 across list refresh, filtering and buffer growth. Linux retains the Cairo

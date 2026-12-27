@@ -1719,7 +1719,8 @@ Exit code 1 indicates an allocation failure, 2 a missing executable, 3 a
 drawing failure, 4 a failed filtered query, 5 an invalid windowed row,
 6 an incorrect response to selection, 7 a batching or retry failure,
 8 a bad PID or icon failure, 9 stale cache entries after refresh,
-10 incorrect shortcut row feedback and 11 a missing-icon fallback failure.
+10 incorrect shortcut row feedback, 11 a missing-icon fallback failure and
+12 a shortcut refresh that failed or disturbed the full list.
 
 To check the Windows project reader, run
 `omega build --profile desktop_project_check squalr/build.omg` and then
@@ -1928,8 +1929,10 @@ Symbol Tree, Symbol Layout Editor, Symbol Resolvers, Output, Plugins and Setting
 On Windows and Linux, open **Process Selector** to list running programs.
 Check **Windowed** to request only programs with windows. Click Refresh
 or press F5 to pick up changes. A partial list is marked in the toolbar.
-The **Select a process** shortcut on the left below the menus refreshes the list and
-shows windowed programs even when the pane shows all programs.
+The **Select a process** shortcut below the menus refreshes just the
+windowed programs. You can select a newly opened program there without
+changing the full list or losing your place in it. When **Windowed** is
+checked, the shortcut and pane refresh together.
 On Linux, double-click a row in the pane or choose a program from the
 shortcut to open it. The shortcut then shows its name and, when
 available, its icon. Reopen the list
