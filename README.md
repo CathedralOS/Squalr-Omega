@@ -1702,6 +1702,8 @@ To check the desktop Process Selector on Windows, run
 grows the list and looks up its own executable. It samples row colors on
 hover, press, drag outside, refresh and release. It also checks the Windowed
 filter, the diagnostic for opening its own entry, icon batching and retries.
+It checks the pressed tint on both Detach and the process rows, including
+scrolling another row into the pressed position.
 To verify a real icon, pass the PID of a running application with an
 embedded icon. For example, run `squalr/build/omega-program.exe $PID` in
 PowerShell. The check scrolls to that row, projects the same entry into
@@ -1709,7 +1711,8 @@ the shortcut popup, samples both icons and checks cache reuse and cleanup.
 Exit code 1 indicates an allocation failure, 2 a missing executable, 3 a
 drawing failure, 4 a failed filtered query, 5 an invalid windowed row,
 6 an incorrect response to selection, 7 a batching or retry failure,
-8 a bad PID or missing icon and 9 stale cache entries after refresh.
+8 a bad PID or missing icon, 9 stale cache entries after refresh and
+10 incorrect shortcut row feedback.
 
 To check the Windows project reader, run
 `omega build --profile desktop_project_check squalr/build.omg` and then
