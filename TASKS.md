@@ -64,8 +64,8 @@ and upstream.json.
   Verify interactive terminal modes and resize events on macOS and
   ARM64 hosts.
 - **GUI.** Finish Output dispatch for the remaining command groups.
-  Add desktop process icons, double-click opening, background refresh
-  and the windowed shortcut list. Connect the macOS process provider.
+  Add desktop process icons and background refresh. Connect Windows
+  process opening and the macOS process provider.
   Run the full desktop on native macOS. Verify project opening, item edits,
   settings and layout persistence, rendering and Unicode text measurement.
   Read RandR monitor scales on X11 and handle changes to XSettings
