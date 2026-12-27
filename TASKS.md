@@ -86,8 +86,8 @@ and upstream.json.
   Test export folder opening in the Linux and macOS desktop sessions.
   Add Struct Viewer runtime properties and scan result selection.
   Supply runtime scalar values to Symbol Tree resolvers.
-  Complete Element Scanner validation for instruction types, actions and
-  result paging. Implement the remaining Memory Viewer, Code Viewer,
+  Connect Element Scanner actions and result paging to the engine.
+  Implement the remaining Memory Viewer, Code Viewer,
   Debugger Trace and Pointer Scanner panes.
   Connect plugin changes to process activation and engine events.
   Support keyboard navigation in the remaining panes,

@@ -1347,8 +1347,18 @@ boundaries. Exact breaks can differ from egui. Mouse selection, keyboard
 movement and drawing use the same measured rows. The editor scrolls to
 keep the caret in view. Enter and Shift+Enter insert a line break.
 Ctrl+Enter has no action while the scanner is disconnected.
-The existing constraint builder checks the draft. Plugin-specific
-validation of instruction text is still pending.
+For String input, the desktop validates the visible instruction type
+through the built-in ARM, Thumb, ARM64, PowerPC, x86 or x64 assembler.
+The session calls the built-in plugin package, which owns the dependencies
+on those assemblers. Only validation status and byte count return to the
+session. The current parser holds up to 64 instructions and 32 labels
+per draft. Accepted mnemonics depend on the ported plugin.
+
+Hexadecimal input follows the [pinned byte parser](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/plugins/instruction_set/instruction_value.rs).
+It accepts continuous pairs or individual bytes separated by whitespace,
+commas or hyphens. Instruction types have a one-byte unit. The engine's
+existing comparison rule requires equality for longer values in either
+format. This validates editor input only. It does not execute a scan.
 
 The [mode dropdown](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/scanner/element_scanner_toolbar_view.rs)
 uses 28-pixel rows. Each value editor has a 32-point format button

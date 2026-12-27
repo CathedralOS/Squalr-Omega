@@ -1656,7 +1656,8 @@ when the dock is too short to fit all the options. Build it with
 tab insertion marker, maximize and restore buttons, and checkbox rendering
 and engine readback after moving Settings. It checks that an invalid scanner
 value keeps its red underline inside the focus outline and that Backspace
-clears the warning. The check also sends settings
+clears the warning. It also samples the warning after editing and
+correcting a two-line ARM instruction draft. The check sends settings
 commands outside the pane, verifies that two views refresh independently,
 compares text widths and pixels against a UTF-16 reference and measures
 a long label. It sends keyboard actions through the standalone engine,
@@ -1979,7 +1980,10 @@ Use Up and Down to move by a displayed line, Home and End for its edges,
 and Ctrl+Home or Ctrl+End for the whole draft. Hold Shift to select across
 lines. Pasting preserves line breaks. Long lines wrap to the field width
 without changing the text you copy.
-The desktop still lacks plugin-specific validation for instruction text.
+With **String** selected, the instruction plugin checks the draft as
+you edit. **Hexadecimal** accepts continuous byte pairs or individual
+bytes separated by spaces, commas or hyphens. Use **Equal to** for a
+value longer than one byte. Invalid drafts have a red underline.
 
 Use **+** to add a row and **−** to remove one. To cancel, drag off the
 button before releasing it or press Escape while holding it. The second
