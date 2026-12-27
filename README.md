@@ -2013,8 +2013,11 @@ still lack a live process opener for this workflow.
 
 The results table shows the type, address, current value and previous value.
 `??` means a value is unavailable. Click a row or use Up and Down to select
-it. Scroll inside the table to see more rows on the same page. The footer
-shows the result count and collected bytes.
+it. With no selection, Up starts at the last row and Down at the first.
+Hold Shift while clicking another row or pressing Up or Down to select a
+range. The selection stays on the current page. Changing pages or filters
+clears it. Scroll inside the table to see more rows on the same page.
+The footer shows the result count and collected bytes.
 
 The type icon above the result rows opens a list of types with matches.
 Click a checkbox or drag through the list to choose which results to show.
@@ -2025,6 +2028,11 @@ by the scan unchanged.
 Use the button beside **Value** in the table header to change the format
 of both value columns. For example, you can inspect hexadecimal results
 while continuing to enter decimal comparisons in the toolbar.
+
+Drag the divider before **Value** to move both value columns together.
+Drag the divider before **Previous Value** to change the width of **Value**.
+You can grab either divider in the header or beside any row. Widen the
+pane if the dividers are too close together to move.
 
 Pages start at zero. Use the four arrow buttons or press Home, Page Up,
 Page Down or End while the table or its footer has focus. To jump to a page,

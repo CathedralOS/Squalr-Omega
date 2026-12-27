@@ -22,6 +22,8 @@ and upstream.json.
   timeout.
   Match serde_json error priority for remaining multiply invalid inputs,
   including malformed command tags and nested settings commands.
+  Preserve omitted, empty and populated `data_type_filters` in HTTP
+  Results List and Query requests and return per-type counts in replies.
   Serialize the remaining HTTP results beyond the fixed response buffers
   and carry the opened process icon in plugin replies.
   Forward the remaining engine event families through `GET /events` and
@@ -88,7 +90,7 @@ and upstream.json.
   Test export folder opening in the Linux and macOS desktop sessions.
   Add Struct Viewer runtime properties and scan result selection.
   Supply runtime scalar values to Symbol Tree resolvers.
-  Add resizable Element Scanner columns, range selection and result actions.
+  Add Element Scanner actions on selected results.
   Lift the 64-row engine page limit and support variable-width values.
   Move scans and result refreshes off the desktop event thread.
   Enable scans on Windows and macOS when
