@@ -2008,12 +2008,22 @@ From left to right, **New scan** clears results and keeps your entries,
 **Collect values** saves a snapshot for comparisons such as **Changed**,
 and **Start scan** runs the comparisons. Press Start again to narrow the
 current results. A scan accepts up to four selected types. The type picker
-stays locked until you clear the scan or change processes. The summary shows
-the result count and collected bytes. Individual result rows and paging are
-still pending. Windows and macOS lack a live process opener for this workflow.
+stays locked until you clear the scan or change processes. Windows and macOS
+still lack a live process opener for this workflow.
 
-Run the Linux desktop scanner check with supplied memory to exercise the
-actions without opening another application.
+The results table shows the type, address, current value and previous value.
+`??` means a value is unavailable. Click a row or use Up and Down to select
+it. Scroll inside the table to see more rows on the same page. The footer
+shows the result count and collected bytes.
+
+Pages start at zero. Use the four arrow buttons or press Home, Page Up,
+Page Down or End while the table or its footer has focus. To jump to a page,
+click the page number, type the index and press Enter. Escape cancels.
+The desktop reads the visible page again at the interval in Scan settings.
+Page sizes above 64 use 64 rows per page so all matches stay reachable.
+
+The Linux desktop scanner check exercises the actions, paging and value
+refresh with supplied memory and an offscreen surface.
 
 ```sh
 omega build --profile desktop_scan_check --build-dir build/desktop-scan squalr/build.omg
