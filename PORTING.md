@@ -1429,14 +1429,30 @@ to Scan settings. It preserves the selected row and scroll offset. Loading
 a page resets both. Reads use the scalar type width. Supplied regions return
 the elements overlapping the requested interval, including interior offsets.
 
-The port's snapshot and response lists carry up to 64 rows each. Query
-uses a stride of 1–64 even when settings request a larger page. The setting
+The [pinned result filters](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/results/view_data/element_scanner_results_view_data.rs#L589-L647)
+use the surviving counts for every type, including types hidden by the
+current selection. An omitted filter selects all types. An explicitly
+empty selection shows no rows. Refinement removes unavailable choices
+and selects the surviving types if every checked type disappeared.
+Changing the filter clears the row selection and returns to page zero.
+Refresh uses the original global handles even for overlapping addresses.
+
+The desktop seeds the result format from the scan editor. Later changes
+to the table format apply to both value columns independently of the editor.
+The scanner only accepts types with identical format sets. The display
+menu lists those shared formats in the pinned order.
+
+List and Query share the same scalar page reader. In Rust, Query can
+also read into a template cloned from the current value. Omega's scalar
+transport uses the primitive type width for both commands.
+The port's snapshot and response lists carry up to 64 rows each. Both
+commands use a stride of 1–64 even when settings request a larger page. The setting
 itself is preserved. The table displays primitive values through the existing
 codec and uses the address formatter for absolute and module-relative rows.
 It supports one selected row on the current page. Column widths are fixed
 proportions and the footer wraps below 520 logical pixels. The page field
 accepts decimal digits and commits on Enter. Rust also supports range
-selection, column resizing, filtering and actions on selected results.
+selection, column resizing and actions on selected results.
 
 On Windows and Linux the desktop Process Selector uses the same process
 list executors as the TUI. The [pinned toolbar](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/process_selector/process_selector_toolbar_view.rs)
