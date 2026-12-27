@@ -1328,6 +1328,22 @@ with the engine constraint builder when inputs change. It leaves blank
 fields neutral and marks invalid drafts in red. The pane is disconnected
 and displays no synthetic results.
 
+On Windows and Linux the desktop Process Selector uses the same process
+list executors as the TUI. The [pinned toolbar](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/process_selector/process_selector_toolbar_view.rs)
+offers Refresh and Windowed. The [28-point process rows](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/process_selector/process_entry_view.rs)
+reserve space for an optional icon. The [full list keeps provider order](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/process_selector/view_data/process_selector_view_data.rs#L547-L648).
+The windowed list sorts by ASCII case-insensitive name and then PID.
+The port sorts an index and paints only the visible rows. Its two
+page buffers grow together when a full query reports too many rows.
+An incomplete window walk or a truncated name can produce a partial
+list even with spare capacity.
+
+Rust requests the list asynchronously at startup and caches both lists.
+The desktop queries synchronously on first display, on refresh and when
+the filter changes. It retains one list and resets the scroll position
+when switching filters. Process icons, opening a process from this pane
+and a macOS provider remain outstanding.
+
 The desktop also offers the project folder picker in the center of an
 empty or failed list. On failure it points to the diagnostic in Output.
 Both shortcuts use the same Browse action.
@@ -1944,7 +1960,7 @@ hex or binary preview cannot be parsed as decimal. An unquoted `r`
 refreshes only when there are no unsaved edits. Ctrl+V quotes the next
 printable character.
 
-On Linux and Windows the Process Selector loads synchronously at startup
+On Linux and Windows the TUI Process Selector loads synchronously at startup
 and on request. The engine fills a caller-provided slice through the process
 list executor. The pane stores up to 16,384 rows and their visible indices
 in page-backed storage. It flags partial lists and retains selection by PID
