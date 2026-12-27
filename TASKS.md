@@ -88,7 +88,9 @@ and upstream.json.
   Test export folder opening in the Linux and macOS desktop sessions.
   Add Struct Viewer runtime properties and scan result selection.
   Supply runtime scalar values to Symbol Tree resolvers.
-  Display Element Scanner result rows, paging and live values. Move scans
+  Add Element Scanner type filters, result display formats, resizable columns,
+  range selection and result actions. Lift the 64-row engine page limit.
+  Move scans and result refreshes
   off the desktop event thread and enable them on Windows and macOS when
   the native providers support opening and reading a process.
   Implement the remaining Memory Viewer, Code Viewer,

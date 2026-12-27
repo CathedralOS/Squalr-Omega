@@ -1421,6 +1421,23 @@ as a single operand. Explicit byte patterns, masked searches and byte-wide
 elements retain their byte search. The desktop check verifies two separate
 result ranges around a rejected value and their full 64-byte snapshot span.
 
+The [results view](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/results/element_scanner_results_view.rs)
+keeps one engine page in the desktop session. Query resolves the zero-based
+index after a scan, page change or page size change. While the pane is
+visible, Refresh follows the page's global handles every 50–5000 ms according
+to Scan settings. It preserves the selected row and scroll offset. Loading
+a page resets both. Reads use the scalar type width. Supplied regions return
+the elements overlapping the requested interval, including interior offsets.
+
+The port's snapshot and response lists carry up to 64 rows each. Query
+uses a stride of 1–64 even when settings request a larger page. The setting
+itself is preserved. The table displays primitive values through the existing
+codec and uses the address formatter for absolute and module-relative rows.
+It supports one selected row on the current page. Column widths are fixed
+proportions and the footer wraps below 520 logical pixels. The page field
+accepts decimal digits and commits on Enter. Rust also supports range
+selection, column resizing, filtering and actions on selected results.
+
 On Windows and Linux the desktop Process Selector uses the same process
 list executors as the TUI. The [pinned toolbar](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/process_selector/process_selector_toolbar_view.rs)
 offers Refresh and Windowed. The [28-point process rows](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/process_selector/process_entry_view.rs)
