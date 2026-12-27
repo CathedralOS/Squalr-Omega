@@ -642,8 +642,9 @@ both count and offset contributes two uses. The project limits of 64
 resolvers and 128 nodes per definition apply. The editor visits nodes
 in expression order and reuses the slots of replaced descendants.
 It edits signed 128-bit decimal literals, local fields, relative and
-global symbol fields, type sizes, all 18 binary operators and
-conditionals. The two symbol field kinds start with `Symbol.Field`.
+global symbol fields, relative and global pointer chains, type sizes,
+all 18 binary operators and conditionals. The two symbol field kinds
+start with `Symbol.Field`.
 Global fields also start with the module name `module`. The editor
 trims the module and splits the path on dots, skipping empty segments.
 It preserves Unicode field names and formats offsets in uppercase hex.
@@ -652,8 +653,20 @@ Each definition shares eight path slots between symbol and chain nodes.
 Replacing a branch can reuse its paths when no other branch needs them.
 A path edit must fit 64 links and 256 bytes of both input and display
 text. If the edit would overflow, the draft keeps the previous path.
-Longer saved paths are read-only. Existing chain nodes retain their
-stored data until explicitly replaced.
+Longer saved paths are read-only. A global module rename preserves the
+links even when the path is read-only or shared with another node.
+
+The node inspector and Details Viewer use the same nine kinds in the
+[pinned order](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/structures/projects/symbol_resolvers/symbol_resolver_details.rs).
+A new chain starts with one zero link and `Pointer64`. A new global
+chain also has the module name `module`. Editing a path preserves the
+stored pointer size. As in the [Rust link parser](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/structures/memory/symbolic_pointer_chain.rs),
+the editor tries a JSON array of signed integers and strings first.
+Otherwise it keeps valid comma-separated names and signed decimal or
+hexadecimal offsets. With no valid links the editor supplies one zero.
+Omega accepts and displays the exact signed minimum as
+`-0x8000000000000000` so a text edit can preserve it. Rust saturates
+the absolute value to `0x7FFFFFFFFFFFFFFF` for display.
 
 The pinned [resolver forms](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_resolver_editor/symbol_resolver_takeover_host_view.rs)
 separate naming from expression editing. Create saves a zero literal

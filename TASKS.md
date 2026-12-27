@@ -83,7 +83,6 @@ and upstream.json.
   Test export folder opening in the Linux and macOS desktop sessions.
   Add Struct Viewer runtime properties and scan result selection.
   Supply runtime scalar values to Symbol Tree resolvers.
-  Add chain node authoring to the resolver editor and Struct Viewer.
   Complete Element Scanner validation for instruction types, actions and
   result paging. Implement the remaining Memory Viewer, Code Viewer,
   Debugger Trace and Pointer Scanner panes.
@@ -93,10 +92,11 @@ and upstream.json.
   Verify moving a live window between monitors with different DPIs.
 - **UPSTREAM-OMEGA-COMPILER-BLOCKERS.** Track and clear remaining upstream
   `CathedralOS/Omega` issues affecting standalone package checks and execution:
-  - Resolve proof search exhaustion in `hex_digit` in
-    `symbolic_pointer_chain.omg` during `omega --check squalr-engine-api/build.omg`.
-    Then recheck the earlier binder or region proof failure for
-    `SymbolicStructResolverLocalCallbacks` in `symbolic_struct_resolver.omg`.
+  - Resolve the remaining standalone `omega --check squalr-engine-api/build.omg`
+    failures. Start with termination and index bounds in
+    `storage_size_text_put_suffix` and link storage bounds in
+    `symbolic_pointer_chain.omg`. Recheck `SymbolicStructResolverLocalCallbacks`
+    once the package passes those checks.
   - Recheck Linux filesystem calling policy during package review.
   - Resolve the native synchronization refusal for callback applications
     (machine 0, tag 152) when building `squalr-tests` for `linux_x86_64`.
