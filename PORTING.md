@@ -1359,6 +1359,11 @@ Changing it revalidates all rows. Pattern hides the button. The port
 also keeps a shared toolbar selector and a Menu key shortcut so a field
 narrower than 64 points can use its entire width for text.
 In a narrow dock the fields wrap, followed by the settings shortcut.
+At 176–295 logical pixels of usable width the port puts short labels
+beside the pickers so Type and Mode fit above the tabs at 512×256.
+Narrower panes keep labels above full-width pickers. If the toolbar
+overflows vertically, the port reserves room for a draggable scrollbar
+and measures the wrapped controls again at the reduced width.
 Below 224 logical pixels the value editor moves under the comparison
 and its action button. A comparison without a value skips that line.
 Pattern temporarily forces hexadecimal. The session remembers the last
