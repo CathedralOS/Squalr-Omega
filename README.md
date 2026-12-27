@@ -1957,9 +1957,12 @@ choose a format or Escape to cancel. Like the Rust editor, both
 how all the rows read it. For example, decimal `10` becomes hexadecimal
 `10` (sixteen) when you switch formats.
 
-The fields stack as the pane narrows. Pattern hides the format button,
-uses hexadecimal and accepts
-wildcards such as `DE AD xx EF`. Returning to Element or Array restores
+The fields stack as the pane narrows. In a short pane, drag the scrollbar
+or use the mouse wheel to reach the remaining controls. Tab scrolls the
+focused control into view.
+
+Pattern hides the format button, uses hexadecimal and accepts wildcards
+such as `DE AD xx EF`. Returning to Element or Array restores
 your previous format. **Scan settings** opens the Scan tab in Settings.
 
 Instruction types use **Sequence** mode. Press Enter or Shift+Enter to
