@@ -1560,6 +1560,7 @@ Press Enter to restore a maximized pane before rearranging it.
 | Symbol Resolvers | Up and Down select a resolver or expression node. Enter opens the selection. F2 opens Rename. Enter accepts a valid name. Delete asks for confirmation with Cancel focused. Menu or Shift+F10 opens the row actions. Tab moves between controls. Left and Right change node type. Arrows select an operator. Enter in a text field saves the draft. Escape cancels. |
 | Symbol Layout Editor | Up and Down select a row. Enter edits the selected layout, F2 renames it and Delete asks for confirmation with Cancel selected. Tab moves between controls. On Kind or the size format button, Enter opens the menu. Use Up and Down to highlight a choice, Enter to apply it or Escape to dismiss the menu. Enter in a draft text field saves and Escape discards the draft. |
 | Details Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Shift+Left and Shift+Right resize columns. Shift+Home restores automatic widths. Menu or Shift+F10 opens choices or previews. Enter on a project Data Type opens the picker. F2 edits the full value. Symbol Tree details are read-only. Escape cancels. Enter applies layout and expression edits to their drafts or saves project properties across the selected files. |
+| Process Selector | F5 refreshes the list. Tab between Refresh and Windowed, then press Enter or Space to activate. Up and Down scroll a row. Page Up and Page Down scroll a pane. Home and End jump to either end. |
 | Project Explorer | Up and Down select a project. Home and End jump to either end. Page Up and Page Down move by a pane. F5 refreshes the list. Enter opens the selection. F2 starts a rename, Enter saves and Escape cancels. In the tree, Shift+Tab moves focus to Close. |
 | Element Scanner | Tab and Shift+Tab move between controls. Enter or Down opens the type, mode, format or comparison menu. Use the arrows to move, Enter or Space to select, and Escape to close. Left and Right also change a closed mode or format field. Ctrl+A, Ctrl+X, Ctrl+C and Ctrl+V work in value fields. |
 | Output log | Up and Down scroll by a line. Page Up and Page Down scroll by a pane. Home and End go to the oldest and newest messages. Ctrl+C copies selected text. Menu then Enter copies all retained messages. |
@@ -1618,6 +1619,14 @@ The check prints the selected folder and exits with 0. It exits with 2
 on cancellation and 77 when the picker fails or the path does not fit.
 It leaves the project and settings untouched. The interactive desktop
 currently runs on Windows and Linux.
+
+To check the desktop Process Selector on Windows, run
+`omega build --profile desktop_process_check squalr/build.omg` and then
+`squalr/build/omega-program.exe`. The check starts with a single slot,
+grows the list and looks up its own executable. It also checks the row
+highlight and the Windowed filter. Exit code 1 indicates an allocation
+failure, 2 a missing executable, 3 a drawing failure, 4 a failed filtered
+query and 5 an invalid windowed row.
 
 To check the Windows project reader, run
 `omega build --profile desktop_project_check squalr/build.omg` and then
@@ -1818,8 +1827,14 @@ the measured title widths and wrap into rows when needed. Short panes
 compress the rows to keep controls visible. Windows measures and draws
 UTF-8 labels through `DrawTextW`. Glyph coverage depends on the installed
 fonts.
-The desktop currently implements the project selector and tree, Details Viewer,
+The desktop currently implements the process list, project selector and tree, Details Viewer,
 Symbol Tree, Symbol Layout Editor, Symbol Resolvers, Output, Plugins and Settings.
+On Windows and Linux, open **Process Selector** to list running programs.
+Check **Windowed** to request only programs with windows. Click Refresh
+or press F5 to pick up changes. A partial list is marked in the toolbar.
+The desktop cannot yet open a process or display its icon. The macOS
+process provider is still pending.
+
 When Project Explorer is empty or cannot load the list, **Open project
 folder** opens the same picker as **Browse**. It opens an individual
 project and leaves the saved-project root unchanged.

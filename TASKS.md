@@ -64,6 +64,8 @@ and upstream.json.
   Verify interactive terminal modes and resize events on macOS and
   ARM64 hosts.
 - **GUI.** Finish Output dispatch for the remaining command groups.
+  Add desktop process icons, double-click opening, background refresh
+  and the windowed shortcut list. Connect the macOS process provider.
   Run the full desktop on native macOS. Verify project opening, item edits,
   settings and layout persistence, rendering and Unicode text measurement.
   Read RandR monitor scales on X11 and handle changes to XSettings
@@ -83,9 +85,8 @@ and upstream.json.
   Supply runtime scalar values to Symbol Tree resolvers.
   Add chain node authoring to the resolver editor and Struct Viewer.
   Complete Element Scanner validation for instruction types, actions and
-  result paging. Implement the remaining panes beyond Project
-  Explorer, Struct Viewer, Symbol Tree, Symbol Layout Editor, Symbol Resolver Editor,
-  Output, Plugins, Element Scanner and Settings.
+  result paging. Implement the remaining Memory Viewer, Code Viewer,
+  Debugger Trace and Pointer Scanner panes.
   Connect plugin changes to process activation and engine events.
   Support keyboard navigation in the remaining panes,
   IME composition and Linux, macOS and Windows ARM64 presentation.
