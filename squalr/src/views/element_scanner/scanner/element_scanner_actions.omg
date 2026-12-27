@@ -1,0 +1,270 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {squalr_engine_session}/src/engine_privileged_state.omg as privileged;
+use {squalr_engine_api}/src/structures/snapshots/snapshot_region.omg as region;
+use {squalr_engine_api}/src/structures/scanning/constraints/anonymous_scan_constraint.omg as constraint;
+use {squalr_engine_api}/src/commands/scan/reset/scan_reset_request.omg as reset_request;
+use {squalr_engine_api}/src/commands/scan/reset/scan_reset_response.omg as reset_response;
+use {squalr_engine_api}/src/commands/scan/new/scan_new_request.omg as new_request;
+use {squalr_engine_api}/src/commands/scan/new/scan_new_response.omg as new_response;
+use {squalr_engine_api}/src/commands/scan/collect_values/scan_collect_values_request.omg as collect_request;
+use {squalr_engine_api}/src/commands/scan/collect_values/scan_collect_values_response.omg as collect_response;
+use {squalr_engine_api}/src/commands/scan/element_scan/element_scan_request.omg as scan_request;
+use {squalr_engine_api}/src/commands/scan/element_scan/element_scan_response.omg as scan_response;
+use {squalr_engine}/src/command_executors/scan/reset/scan_reset_request_executor.omg as reset;
+use {squalr_engine}/src/command_executors/scan/new/scan_new_request_executor.omg as prepare;
+use {squalr_engine}/src/command_executors/scan/collect_values/scan_collect_values_request_executor.omg as collect;
+use {squalr_engine}/src/command_executors/scan/element_scan/element_scan_request_executor.omg as scan;
+use src/views/element_scanner/scanner/view_data/element_scanner_view_data.omg as model;
+use src/ui/widgets/controls/data_type_selector/data_type_selection.omg as types;
+
+public data Action [copy] {
+    case None;
+    case Reset;
+    case Collect;
+    case Start;
+}
+
+public data Notice [copy] {
+    case None;
+    case MissingType;
+    case TooManyTypes;
+    case InvalidValue;
+    case Failed;
+}
+
+// Drafts outlive the process. Results and queued actions belong to one
+// opened process and are discarded together when the selection changes.
+public data Session {
+    connected: bool8;
+    process_id: u32;
+    pending: Action;
+    has_results: bool8;
+    count: u64;
+    bytes: u64;
+    notice: Notice;
+}
+
+public machine dispatch(
+    session: @mutable Session,
+    selection: @|model|::ElementScannerViewData,
+    owner: @mutable |privileged|::EnginePrivilegedState,
+    connected: bool8,
+    process_id: u32
+) -> bool8
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+{
+    let action: Action = session.pending;
+    session.pending = Action::None;
+    let changed: bool8 = match {
+        session.connected != connected || (connected && session.process_id != process_id) -> {
+            match session.has_results {
+                true -> clear(owner, session),
+                false -> {}
+            };
+            $session = Session { connected: connected, process_id: process_id, .. };
+            true
+        },
+        !connected || action in Action::None -> false,
+        action in Action::Reset -> {
+            clear(owner, session);
+            true
+        },
+        _ -> {
+            ScanHost::run(session, selection, owner, action);
+            true
+        }
+    };
+    changed
+}
+
+machine clear(
+    owner: @mutable |privileged|::EnginePrivilegedState,
+    session: @mutable Session
+) {
+    let request: |reset_request|::ScanResetRequest = |reset_request|::ScanResetRequest {};
+    let response: |reset_response|::ScanResetResponse = |reset|::scan_reset_request_executor_execute(owner, @request);
+    match response.success {
+        true -> {
+            session.has_results = false;
+            session.count = 0;
+            session.bytes = 0;
+            session.notice = Notice::None;
+        },
+        false -> {
+            session.notice = Notice::Failed;
+        }
+    };
+}
+
+// The live bounds and read providers currently depend on Linux. Select
+// them at the same target boundary as the process opener.
+public boundary trait ScanHost {
+    machine run(
+        session: @mutable Session,
+        selection: @|model|::ElementScannerViewData,
+        owner: @mutable |privileged|::EnginePrivilegedState,
+        action: Action
+    )
+        reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort;
+}
+
+public Unavailable satisfies ScanHost {
+    machine run(
+        session: @mutable Session,
+        selection: @|model|::ElementScannerViewData,
+        owner: @mutable |privileged|::EnginePrivilegedState,
+        action: Action
+    )
+        reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        session.notice = Notice::Failed;
+    }
+}
+
+public LinuxScans satisfies ScanHost {
+    machine run(
+        session: @mutable Session,
+        selection: @|model|::ElementScannerViewData,
+        owner: @mutable |privileged|::EnginePrivilegedState,
+        action: Action
+    )
+        reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        mutable references: |region|::DataTypeRefSet = |region|::data_type_ref_set_empty();
+        let complete: bool8 = selected_types(@selection.types, @mutable references, 0);
+        match {
+            !complete -> {
+                session.notice = Notice::TooManyTypes;
+            },
+            references.count == 0 && action in Action::Start -> {
+                session.notice = Notice::MissingType;
+            },
+            action in Action::Collect -> collect_values(session, owner, references),
+            _ -> start(session, selection, owner, references)
+        };
+    }
+}
+
+machine selected_types(
+    selection: @|types|::DataTypeSelection,
+    references: @mutable |region|::DataTypeRefSet,
+    slot: u64
+) -> bool8
+    requires slot <= 128
+    terminates by 128u64 - slot
+{
+    let pushed: bool8 = match slot < selection.count && slot < 128 {
+        true -> {
+            let index: u64 = selection.selected[slot];
+            index < selection.available && index < 128 && |region|::data_type_ref_set_push(references, @selection.items[index].reference)
+        },
+        false -> false
+    };
+    transition {
+        slot == selection.count -> true,
+        slot >= 128 || !pushed -> false,
+        _ -> selected_types(selection, references, slot + 1)
+    }
+}
+
+machine collect_values(
+    session: @mutable Session,
+    owner: @mutable |privileged|::EnginePrivilegedState,
+    references: |region|::DataTypeRefSet
+)
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+{
+    let requested: bool8 = references.count > 0;
+    let request: |collect_request|::CollectValuesRequest = |collect_request|::CollectValuesRequest { data_type_refs: references };
+    let response: |collect_response|::CollectValuesResponse = |collect|::collect_values_request_executor_execute(owner, @request);
+    match response.success {
+        true -> {
+            session.notice = Notice::None;
+            session.bytes = response.scan_results_metadata.total_size_in_bytes;
+            session.count = response.scan_results_metadata.result_count;
+            session.has_results = session.has_results || (requested && session.bytes > 0);
+        },
+        false -> {
+            session.notice = Notice::Failed;
+        }
+    };
+}
+
+machine constraints(
+    selection: @|model|::ElementScannerViewData,
+    values: @mutable |scan_request|::ScanConstraintSet,
+    index: u64
+) -> bool8
+    requires index <= 5
+    terminates by 5u64 - index
+{
+    let pushed: bool8 = match index < selection.count && index < 5 {
+        true -> {
+            let rule: |constraint|::AnonymousScanConstraint = |model|::build_constraint(selection, index);
+            !selection.rows[index].invalid && (!rule.has_value || selection.rows[index].length > 0) && |scan_request|::scan_constraint_set_push(values, @rule)
+        },
+        false -> false
+    };
+    transition {
+        index == selection.count -> index > 0,
+        index >= 5 || !pushed -> false,
+        _ -> constraints(selection, values, index + 1)
+    }
+}
+
+// Prepare only the first pass. Each subsequent comparison refines the
+// existing snapshot until the user invokes New Scan.
+machine start(
+    session: @mutable Session,
+    selection: @|model|::ElementScannerViewData,
+    owner: @mutable |privileged|::EnginePrivilegedState,
+    references: |region|::DataTypeRefSet
+)
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+{
+    mutable values: |scan_request|::ScanConstraintSet = |scan_request|::scan_constraint_set_empty();
+    let complete: bool8 = constraints(selection, @mutable values, 0);
+    let ready: bool8 = match complete && !session.has_results {
+        true -> {
+            let request: |new_request|::ScanNewRequest = |new_request|::ScanNewRequest {};
+            let response: |new_response|::ScanNewResponse = |prepare|::scan_new_request_executor_execute(owner, @request);
+            response.success
+        },
+        false -> complete
+    };
+    match {
+        !complete -> {
+            session.notice = Notice::InvalidValue;
+        },
+        !ready -> {
+            session.notice = Notice::Failed;
+        },
+        _ -> {
+            let request: |scan_request|::ElementScanRequest = |scan_request|::ElementScanRequest { data_type_refs: references, scan_constraints: values };
+            let response: |scan_response|::ElementScanResponse = |scan|::element_scan_request_executor_execute(owner, @request);
+            match response.success {
+                true -> {
+                    session.notice = Notice::None;
+                    session.has_results = true;
+                    session.count = response.scan_results_metadata.result_count;
+                    session.bytes = response.scan_results_metadata.total_size_in_bytes;
+                },
+                false -> {
+                    session.notice = Notice::Failed;
+                }
+            };
+        }
+    };
+}
