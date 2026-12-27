@@ -851,6 +851,13 @@ a file to insert them immediately after that file. To reorder siblings,
 cut them and use this menu on the file they should follow. **New Address**
 and **New Folder** use the clicked folder or the clicked file's parent.
 
+**Strip Symbol Information** replaces symbolic offsets with numbers and
+saves the project immediately. It appears when the project catalog can
+resolve every symbol in at least one address item. Right-click a selected
+row to apply it to the selection, or an unselected row to change just
+that item. Items with an unknown symbol keep their entire original target.
+The catalog entries remain available for other items.
+
 Right-click empty space below the rows to create an item at the project
 root, even when a nested item is selected. This menu also offers **Paste**
 when the root can receive at least one copied or cut item. Dismissing the
@@ -1419,6 +1426,11 @@ a folder or `project-items rename -p project_items/Score.json -n Points`
 to rename a file. Use the path from the project folder or the full path
 as stored in the open project. Explorer expands the parents and selects
 the renamed item even if the old row was hidden.
+
+Use `pi strip-symbol -p project_items/Points.json` to replace the item's
+symbol references with numeric offsets. Repeat `-p` for up to 64 paths.
+The command saves changed items immediately. If all targets are already
+numeric or have unresolved symbols, Output reports that nothing changed.
 
 Use `project-items move -p project_items/Points.json -t project_items/Team`
 to move an item. The command creates missing target folders under

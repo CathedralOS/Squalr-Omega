@@ -383,7 +383,17 @@ immediately after it. A cut skips the target itself, moves only items
 from other parents and orders the resulting siblings in one request.
 Copy uses the paths returned by the duplicate executor so the saved order
 includes any collision suffixes. The Windows port also opens the menu
-with the Menu key or Shift+F10. Runtime and symbol actions are pending.
+with the Menu key or Shift+F10. Runtime actions and symbol promotion
+are pending.
+
+Like the [pinned row menu](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/project_explorer/project_hierarchy/project_hierarchy_project_item_context_menu_view.rs),
+Explorer offers **Strip Symbol Information** before the creation commands
+if any target has a fully resolvable symbolic offset chain. Explorer uses
+the same selection rule as Cut and checks each target on a private copy.
+It sends only eligible items to the shared `project-items strip-symbol`
+executor, so other selected rows do not consume the 64-path allowance.
+Larger eligible selections are refused as a whole. Explorer and Output
+preserve the selected rows and refresh Struct Viewer after a change.
 
 F2 and double-clicking the item name follow the pinned single-item rename
 workflow. The editor selects just that row, highlights the display name and
