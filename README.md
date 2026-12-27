@@ -1701,10 +1701,15 @@ To check the desktop Process Selector on Windows, run
 `squalr/build/omega-program.exe`. The check starts with a single slot,
 grows the list and looks up its own executable. It samples row colors on
 hover, press, drag outside, refresh and release. It also checks the Windowed
-filter and the diagnostic for opening its own entry on Windows.
-Exit code 1 indicates an allocation
-failure, 2 a missing executable, 3 a drawing failure, 4 a failed filtered
-query, 5 an invalid windowed row and 6 an incorrect response to selection.
+filter, the diagnostic for opening its own entry, icon batching and retries.
+To verify a real icon, pass the PID of a running application with an
+embedded icon. For example, run `squalr/build/omega-program.exe $PID` in
+PowerShell. The check scrolls to that row, projects the same entry into
+the shortcut popup, samples both icons and checks cache reuse and cleanup.
+Exit code 1 indicates an allocation failure, 2 a missing executable, 3 a
+drawing failure, 4 a failed filtered query, 5 an invalid windowed row,
+6 an incorrect response to selection, 7 a batching or retry failure,
+8 a bad PID or missing icon and 9 stale cache entries after refresh.
 
 To check the Windows project reader, run
 `omega build --profile desktop_project_check squalr/build.omg` and then
@@ -1918,7 +1923,8 @@ shows windowed programs even when the pane shows all programs.
 On Linux, double-click a row in the pane or choose a program from the
 shortcut to open it. The shortcut then shows its name. Reopen the list
 and choose **Detach from current process** to close the session.
-Windows supports listing only. Process icons and the macOS process
+On Windows, the pane and shortcut show executable icons when available.
+Opening a Windows process, Linux process icons and the macOS process
 provider are still pending.
 
 When Project Explorer is empty or cannot load the list, **Open project
