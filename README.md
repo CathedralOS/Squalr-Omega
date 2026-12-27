@@ -1305,6 +1305,12 @@ from the command for deleting a whole project.
 To change the saved-project root, place `project_settings.json` beside the executable.
 For example, use `{"projects_root":"D:/Projects","project_update_interval_ms":200}`.
 By default the desktop looks in the Squalr folder under Documents.
+If it cannot locate Documents, it looks in `./Squalr`. A missing folder
+gives you an empty list. If a file occupies that path or the folder
+cannot be read, check **Output** for the path and the reason. On a
+case-insensitive drive, an executable named `squalr` in the working
+directory can block `./Squalr`. Set `projects_root` to a separate folder
+to resolve the conflict.
 
 The **Output** pane shows the session's most recent 4096 log records.
 At startup the desktop and TUI show **Squalr started**, the CPU's
@@ -1622,9 +1628,11 @@ list and refreshing against a missing directory. It uses the fixture paths
 to exercise a 301-row list. It checks the final row’s selection border,
 hover tint, folder and pencil. It verifies that the pencil’s click target
 ends before the scrollbar gap and keeps the selection after a change
-in position. If the check fails, exit code 1 indicates a storage issue,
-2–6 identify fixture loading or navigation failures, 10–16 identify
-long-list failures and 20–24 identify rename validation failures.
+in position. Exit code 1 indicates a storage issue and 2–6 identify
+fixture loading or navigation failures. Code 7 means the reader failed
+to reject a regular file or clear the error on a subsequent missing folder.
+Codes 10–16 identify long-list failures and 20–24 identify rename
+validation failures.
 The Inventory project in `squalr/tests/fixtures/project_previews` checks
 type icons, pointer paths, the path tooltip in a narrow pane, saved
 values, missing text and the boundary between the name and value
@@ -1812,8 +1820,9 @@ UTF-8 labels through `DrawTextW`. Glyph coverage depends on the installed
 fonts.
 The desktop currently implements the project selector and tree, Details Viewer,
 Symbol Tree, Symbol Layout Editor, Symbol Resolvers, Output, Plugins and Settings.
-In an empty Project Explorer, **Open project folder** opens the same
-picker as **Browse**.
+When Project Explorer is empty or cannot load the list, **Open project
+folder** opens the same picker as **Browse**. It opens an individual
+project and leaves the saved-project root unchanged.
 
 Element Scanner lets you prepare up to five comparisons before opening
 a process. Open **Data type** to select one or more types. Click a
