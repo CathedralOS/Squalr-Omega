@@ -1365,22 +1365,25 @@ uses 28-pixel rows. Each value editor has a 32-point format button
 beside the draft, as in the [pinned value box](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/data_value_box/data_value_box_view.rs).
 The [two sets of menu entries](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/data_value_box/data_value_box_convert_item_view.rs)
 both set the format on an owned draft without rewriting the characters.
-Changing it revalidates all rows. Pattern hides the button. The port
-also keeps a shared toolbar selector and a Menu key shortcut so a field
-narrower than 64 points can use its entire width for text.
-In a narrow dock the fields wrap, followed by the settings shortcut.
-At 176–295 logical pixels of usable width the port puts short labels
-beside the pickers so Type and Mode fit above the tabs at 512×256.
-Narrower panes keep labels above full-width pickers. If the toolbar
-overflows vertically, the port reserves room for a draggable scrollbar
-and measures the wrapped controls again at the reduced width.
-Below 224 logical pixels the value editor moves under the comparison
-and its action button. A comparison without a value skips that line.
-Pattern temporarily forces hexadecimal. The session remembers the last
-numeric format when the user leaves Pattern. The settings shortcut
-selects the existing Scan category.
+Changing it revalidates all rows. Pattern hides the button and uses
+hexadecimal until the user returns to a numeric mode. A field narrower
+than 64 points uses the entire width for text. Shift+F10 or the Menu key
+still opens the format menu.
+
+The pinned 34-pixel top row contains New scan, a 160-pixel type picker,
+a 100-pixel mode picker, Collect values and Start scan. The next row
+places a 232-pixel comparison beside the 212-pixel value box and a
+36-pixel action. Tabs follow the controls from left to right.
+The port reduces picker widths in narrow docks. Below 320 logical
+pixels, mode, Collect and Start wrap together. Below 224 pixels the
+editor moves underneath the comparison and action. A relative
+comparison skips this extra line. When the pane overflows vertically,
+the port measures it again with room for a scrollbar.
+
 The [comparison menu](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/scan_constraint_selector/scan_compare_type_selector_view.rs)
 groups the same 20 operators under Relative, Immediate, Delta and Binary.
+Its 160- and 204-pixel columns use 32-pixel rows. The port scales these
+rows down in short windows to keep every comparison reachable.
 The first of five possible rows owns Add. Other rows own Remove.
 The engine request and each data type's scan plan hold all five comparisons.
 Rust's CLI and HTTP requests use growable vectors. The port rejects requests
@@ -1388,12 +1391,12 @@ with more than five comparisons or four data types. The desktop editor can
 select more types. Dispatch reports the limit before starting a scan and
 preserves the current snapshot. It also rejects invalid or missing operands.
 The [pinned buttons](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/scanner/element_scanner_toolbar_view.rs#L363-L390)
-both use the Add tooltip. The port labels Remove separately. Row changes
-and Scan settings require release over the same visible control. Cancelling
+both use the Add tooltip. The port labels Remove separately. Adding or
+removing a row requires release over the original control. Cancelling
 leaves the draft intact.
 
 A relative operator omits the operand while retaining its draft. Numeric
-rows share the format selected above the list. Each draft uses the engine
+rows share the format selected in any value box. Each draft uses the engine
 API's 4096-byte UTF-8 limit. The editor refuses an insertion that would
 exceed it. Rust uses an unbounded string. Squalr checks nonempty values
 with the engine constraint builder when inputs change. It leaves blank
@@ -1408,12 +1411,9 @@ the event thread and can delay input. Counts come from response metadata.
 Opening a different process or closing the current one discards pending
 actions and the prior results while retaining the editor drafts.
 
-The three 36 × 28 controls use the pinned icons. The port groups them
-beside Scan settings to keep the wrapping type, mode and format pickers
-usable in narrow docks. Tab visits the buttons after Scan settings and
-before the comparison rows. A press on one process cannot submit a scan
-on a different PID. The Linux desktop check uses a supplied eight-element
-region and the same keyboard actions and engine executors as the application.
+A press on one process cannot submit a scan on a different PID.
+The Linux desktop check uses supplied regions and the same keyboard
+actions and engine executors as the application.
 For integer equality the Rust scanner can search raw bytes. A decoded
 Omega window holds one value per candidate, so the runner uses the existing
 scalar iterator when the byte search would read several numeric values
@@ -1451,9 +1451,30 @@ itself is preserved. The table displays primitive values through the existing
 codec and uses the address formatter for absolute and module-relative rows.
 The [page selection](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/results/view_data/element_scanner_results_view_data.rs#L1021-L1096)
 stores an anchor and a moving end. Shift-click and Shift with Up or Down
-extend the range in either direction. The footer wraps below 520 logical
-pixels. The page field accepts decimal digits and commits on Enter.
-Actions on the selected results and the link to Struct Viewer remain open.
+extend the range in either direction. The 64-pixel footer centers the current
+page between four arrows above the metric size and count. The page
+field accepts decimal digits and commits on Enter. The header and
+footer stay visible before a scan. Their result controls activate
+when the engine returns types.
+
+The [pinned Delete action](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/results/view_data/element_scanner_results_view_data.rs#L1186-L1219)
+uses the global handles in the visible range. The desktop runs the
+snapshot command synchronously and queries the page again, so it skips
+Rust's optimistic removal while waiting for a reply. A partial deletion
+shows a warning in the footer. The 32-pixel action bar aligns the trash
+button with the type column. The remaining actions and the link
+to Struct Viewer are still open.
+
+The engine can delete from a retained snapshot after the process closes.
+The desktop discards its queued actions when the process changes. Duplicate
+and stale handles do not count twice or emit extra update events. The
+snapshot retains up to 64 deleted indices until the next refinement
+commits them to the filter ranges or a reset clears the scan. An empty
+type contributes no address to the union of remaining ranges.
+The snapshot retains the byte stride of its decoded elements while
+trimming both current and previous values and recollecting pages.
+Supplied pages in a merged region share one stride. This storage
+stride is independent of the scan alignment.
 
 The [pinned column dividers](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/results/element_scanner_results_view.rs#L596-L636)
 start at 40% and 70% of the table. Dragging the first moves both, while
@@ -1461,8 +1482,8 @@ the second moves independently. The port stores the positions as ratios
 of the table width at the last drag. It reserves the scrollbar gutter to
 keep both menus and dividers aligned as filters or pages change. It omits
 the freeze column until that action is available. Below 280 logical pixels
-of usable width the table uses compact columns and restores the saved
-ratios when the pane widens.
+of usable width the table uses type names without row icons and restores
+the saved ratios when the pane widens.
 
 On Windows and Linux the desktop Process Selector uses the same process
 list executors as the TUI. The [pinned toolbar](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/process_selector/process_selector_toolbar_view.rs)

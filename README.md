@@ -1964,14 +1964,14 @@ folder** opens the same picker as **Browse**. It opens an individual
 project and leaves the saved-project root unchanged.
 
 Element Scanner lets you prepare up to five comparisons before opening
-a process. Open **Data type** to select one or more types. Click a
+a process. Open the type picker beside **New scan** to select types. Click a
 checkbox or drag across several entries to select or clear them together.
 The label shows the active type and how many others are selected. Only
 types with the same set of value formats can be combined. Clear the
 checked entries to switch to a different set, such as **String (UTF-8)**.
 
-Use **Scan mode** and **Value format** to choose how to enter values.
-You can also click the format icon at the right of a value field or press
+Choose the scan mode beside the type picker. To change the shared value
+format, click the icon at the right of a value field or press
 Shift+F10 or the Menu key while editing. Use the arrows and Enter to
 choose a format or Escape to cancel. Like the Rust editor, both
 **Interpret as** and **Convert to** keep the text you typed and change
@@ -1984,7 +1984,7 @@ focused control into view.
 
 Pattern hides the format button, uses hexadecimal and accepts wildcards
 such as `DE AD xx EF`. Returning to Element or Array restores
-your previous format. **Scan settings** opens the Scan tab in Settings.
+your previous format. Open **Settings** and select **Scan** for scan options.
 
 Instruction types use **Sequence** mode. Press Enter or Shift+Enter to
 start a line. Each field shows three lines and scrolls with the caret.
@@ -2003,8 +2003,8 @@ row defaults to **Less than or equal to**. Relative comparisons such as **Change
 hide the value and keep the draft. A red underline marks a value the
 engine cannot use with the current settings.
 
-On Linux, open a process to enable the three buttons beside **Scan settings**.
-From left to right, **New scan** clears results and keeps your entries,
+On Linux, open a process to enable the three buttons on the first row.
+**New scan** clears results and keeps your entries,
 **Collect values** saves a snapshot for comparisons such as **Changed**,
 and **Start scan** runs the comparisons. Press Start again to narrow the
 current results. A scan accepts up to four selected types. The type picker
@@ -2017,7 +2017,14 @@ it. With no selection, Up starts at the last row and Down at the first.
 Hold Shift while clicking another row or pressing Up or Down to select a
 range. The selection stays on the current page. Changing pages or filters
 clears it. Scroll inside the table to see more rows on the same page.
-The footer shows the result count and collected bytes.
+The footer shows the page number above the collected size and result count.
+
+Press Delete with the table focused or click the red trash button below
+the table to remove the selected rows from the scan. The process
+memory stays unchanged. If deleting every row on the last page makes it
+disappear, the table moves back to the new last page. The engine currently
+tracks up to 64 pending deletions per snapshot. The footer warns if some
+rows could not be removed.
 
 The type icon above the result rows opens a list of types with matches.
 Click a checkbox or drag through the list to choose which results to show.
@@ -2041,7 +2048,8 @@ The desktop reads the visible page again at the interval in Scan settings.
 Page sizes above 64 use 64 rows per page so all matches stay reachable.
 
 The Linux desktop scanner check exercises the actions, type filters, value
-formats, paging and refresh with supplied memory and an offscreen surface.
+formats, paging, refresh and range deletion with supplied memory and an
+offscreen surface.
 
 ```sh
 omega build --profile desktop_scan_check --build-dir build/desktop-scan squalr/build.omg
