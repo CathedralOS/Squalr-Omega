@@ -1309,8 +1309,13 @@ The existing constraint builder checks the draft. Plugin-specific
 validation of instruction text is still pending.
 
 The [mode dropdown](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/scanner/element_scanner_toolbar_view.rs)
-uses 28-pixel rows. Omega uses the same dropdown for a single format
-shared by all rows. Rust puts a format button in the value editor.
+uses 28-pixel rows. Each value editor has a 32-point format button
+beside the draft, as in the [pinned value box](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/data_value_box/data_value_box_view.rs).
+The [two sets of menu entries](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/data_value_box/data_value_box_convert_item_view.rs)
+both set the format on an owned draft without rewriting the characters.
+Changing it revalidates all rows. Pattern hides the button. The port
+also keeps a shared toolbar selector and a Menu key shortcut so a field
+narrower than 64 points can use its entire width for text.
 In a narrow dock the fields wrap, followed by the settings shortcut.
 Below 224 logical pixels the value editor moves under the comparison
 and its action button. A comparison without a value skips that line.
