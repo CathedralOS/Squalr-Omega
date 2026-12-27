@@ -2001,9 +2001,24 @@ Use **+** to add a row and **−** to remove one. To cancel, drag off the
 button before releasing it or press Escape while holding it. The second
 row defaults to **Less than or equal to**. Relative comparisons such as **Changed**
 hide the value and keep the draft. A red underline marks a value the
-engine cannot use with the current settings. The desktop does not yet
-run scans or display results. Other unfinished panes show their porting
-status.
+engine cannot use with the current settings.
+
+On Linux, open a process to enable the three buttons beside **Scan settings**.
+From left to right, **New scan** clears results and keeps your entries,
+**Collect values** saves a snapshot for comparisons such as **Changed**,
+and **Start scan** runs the comparisons. Press Start again to narrow the
+current results. A scan accepts up to four selected types. The type picker
+stays locked until you clear the scan or change processes. The summary shows
+the result count and collected bytes. Individual result rows and paging are
+still pending. Windows and macOS lack a live process opener for this workflow.
+
+Run the Linux desktop scanner check with supplied memory to exercise the
+actions without opening another application.
+
+```sh
+omega build --profile desktop_scan_check --build-dir build/desktop-scan squalr/build.omg
+./build/desktop-scan/omega-program
+```
 
 General, Memory and Scan settings are saved beside the executable.
 Keyboard edits to settings save after each change. Slider drags save on

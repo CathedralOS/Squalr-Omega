@@ -1328,7 +1328,7 @@ Hit testing inverts the rounded edges of half-open rectangles. This
 keeps a click on the first painted pixel inside a control at fractional
 scales, even when the last logical column is only partly visible.
 
-The disconnected Element Scanner uses the pinned
+The Element Scanner uses the pinned
 [view defaults](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/scanner/view_data/element_scanner_view_data.rs)
 of i32, Element and Decimal. The desktop follows the pinned
 [type selector](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/data_type_selector/data_type_selector_view.rs)
@@ -1346,7 +1346,7 @@ Wrapping uses the host font and prefers spaces and tabs, then UTF-8 scalar
 boundaries. Exact breaks can differ from egui. Mouse selection, keyboard
 movement and drawing use the same measured rows. The editor scrolls to
 keep the caret in view. Enter and Shift+Enter insert a line break.
-Ctrl+Enter has no action while the scanner is disconnected.
+Ctrl+Enter has no action.
 For String input, the desktop validates the visible instruction type
 through the built-in ARM, Thumb, ARM64, PowerPC, x86 or x64 assembler.
 The session calls the built-in plugin package, which owns the dependencies
@@ -1385,7 +1385,8 @@ The first of five possible rows owns Add. Other rows own Remove.
 The engine request and each data type's scan plan hold all five comparisons.
 Rust's CLI and HTTP requests use growable vectors. The port rejects requests
 with more than five comparisons or four data types. The desktop editor can
-select more types, so dispatch still needs to handle that difference.
+select more types. Dispatch reports the limit before starting a scan and
+preserves the current snapshot. It also rejects invalid or missing operands.
 The [pinned buttons](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/scanner/element_scanner_toolbar_view.rs#L363-L390)
 both use the Add tooltip. The port labels Remove separately. Row changes
 and Scan settings require release over the same visible control. Cancelling
@@ -1396,8 +1397,29 @@ rows share the format selected above the list. Each draft uses the engine
 API's 4096-byte UTF-8 limit. The editor refuses an insertion that would
 exceed it. Rust uses an unbounded string. Squalr checks nonempty values
 with the engine constraint builder when inputs change. It leaves blank
-fields neutral and marks invalid drafts in red. The empty results area
-reflects the desktop process selection. Scan execution is still pending.
+fields neutral and marks invalid drafts in red.
+
+The Linux desktop follows the pinned [scan action sequence](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/scanner/view_data/element_scanner_view_data.rs).
+New scan sends Reset. Collect values locks the type picker when a requested
+snapshot has collected bytes. Start scan sends New only for the first pass,
+then sends ElementScan. Later passes reuse the snapshot, including after
+a successful scan with zero matches. The synchronous executors run on
+the event thread and can delay input. Counts come from response metadata.
+Opening a different process or closing the current one discards pending
+actions and the prior results while retaining the editor drafts.
+
+The three 36 × 28 controls use the pinned icons. The port groups them
+beside Scan settings to keep the wrapping type, mode and format pickers
+usable in narrow docks. Tab visits the buttons after Scan settings and
+before the comparison rows. A press on one process cannot submit a scan
+on a different PID. The Linux desktop check uses a supplied eight-element
+region and the same keyboard actions and engine executors as the application.
+For integer equality the Rust scanner can search raw bytes. A decoded
+Omega window holds one value per candidate, so the runner uses the existing
+scalar iterator when the byte search would read several numeric values
+as a single operand. Explicit byte patterns, masked searches and byte-wide
+elements retain their byte search. The desktop check verifies two separate
+result ranges around a rejected value and their full 64-byte snapshot span.
 
 On Windows and Linux the desktop Process Selector uses the same process
 list executors as the TUI. The [pinned toolbar](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/process_selector/process_selector_toolbar_view.rs)
