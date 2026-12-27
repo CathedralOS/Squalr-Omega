@@ -1339,10 +1339,20 @@ An incomplete window walk or a truncated name can produce a partial
 list even with spare capacity.
 
 Rust requests the list asynchronously at startup and caches both lists.
-The desktop queries synchronously on first display, on refresh and when
-the filter changes. It retains one list and resets the scroll position
-when switching filters. Process icons, opening a process from this pane
-and a macOS provider remain outstanding.
+The desktop queries synchronously on first display, on refresh, when
+the filter changes and when the shortcut opens. It retains one list and
+resets the pane's scroll position when switching filters. A sorted index
+of windowed entries serves the shortcut even when the pane shows all rows.
+
+The [pinned process shortcut](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/main_window/main_shortcut_bar_view.rs)
+has its own toolbar. The port puts it at the right of the menu strip to
+preserve dock height at the minimum window size. The popup expands to fit
+names and keeps Detach above the scrolling rows. A single selection here
+or a double-click in the pane resolves a PID against the displayed list.
+Refreshing invalidates earlier presses. On Linux both controls use the
+engine's existing process commands. The caption changes after a successful
+open or close. Windows reports unavailable opening in Output. Process
+icons and a macOS provider remain outstanding.
 
 The desktop also offers the project folder picker in the center of an
 empty or failed list. On failure it points to the diagnostic in Output.

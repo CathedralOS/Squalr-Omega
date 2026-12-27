@@ -1561,6 +1561,7 @@ Press Enter to restore a maximized pane before rearranging it.
 | Symbol Layout Editor | Up and Down select a row. Enter edits the selected layout, F2 renames it and Delete asks for confirmation with Cancel selected. Tab moves between controls. On Kind or the size format button, Enter opens the menu. Use Up and Down to highlight a choice, Enter to apply it or Escape to dismiss the menu. Enter in a draft text field saves and Escape discards the draft. |
 | Details Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Shift+Left and Shift+Right resize columns. Shift+Home restores automatic widths. Menu or Shift+F10 opens choices or previews. Enter on a project Data Type opens the picker. F2 edits the full value. Symbol Tree details are read-only. Escape cancels. Enter applies layout and expression edits to their drafts or saves project properties across the selected files. |
 | Process Selector | F5 refreshes the list. Tab between Refresh and Windowed, then press Enter or Space to activate. Up and Down scroll a row. Page Up and Page Down scroll a pane. Home and End jump to either end. |
+| Select a process | Tab past Plugins and press Down, Enter or Space to open the windowed list. Use the arrows, Page Up, Page Down, Home or End to choose an entry. Enter or Space confirms, F5 refreshes and Escape closes the list. |
 | Project Explorer | Up and Down select a project. Home and End jump to either end. Page Up and Page Down move by a pane. F5 refreshes the list. Enter opens the selection. F2 starts a rename, Enter saves and Escape cancels. In the tree, Shift+Tab moves focus to Close. |
 | Element Scanner | Tab and Shift+Tab move between controls. Enter or Down opens the type, mode, format or comparison menu. Use the arrows to move, Enter or Space to select, and Escape to close. Left and Right also change a closed mode or format field. Ctrl+A, Ctrl+X, Ctrl+C and Ctrl+V work in value fields. |
 | Output log | Up and Down scroll by a line. Page Up and Page Down scroll by a pane. Home and End go to the oldest and newest messages. Ctrl+C copies selected text. Menu then Enter copies all retained messages. |
@@ -1624,9 +1625,10 @@ To check the desktop Process Selector on Windows, run
 `omega build --profile desktop_process_check squalr/build.omg` and then
 `squalr/build/omega-program.exe`. The check starts with a single slot,
 grows the list and looks up its own executable. It also checks the row
-highlight and the Windowed filter. Exit code 1 indicates an allocation
+highlight, the Windowed filter and the diagnostic for opening its own
+entry on Windows. Exit code 1 indicates an allocation
 failure, 2 a missing executable, 3 a drawing failure, 4 a failed filtered
-query and 5 an invalid windowed row.
+query, 5 an invalid windowed row and 6 an incorrect response to selection.
 
 To check the Windows project reader, run
 `omega build --profile desktop_project_check squalr/build.omg` and then
@@ -1832,8 +1834,13 @@ Symbol Tree, Symbol Layout Editor, Symbol Resolvers, Output, Plugins and Setting
 On Windows and Linux, open **Process Selector** to list running programs.
 Check **Windowed** to request only programs with windows. Click Refresh
 or press F5 to pick up changes. A partial list is marked in the toolbar.
-The desktop cannot yet open a process or display its icon. The macOS
-process provider is still pending.
+The **Select a process** shortcut in the top right refreshes the list and
+shows windowed programs even when the pane shows all programs.
+On Linux, double-click a row in the pane or choose a program from the
+shortcut to open it. The shortcut then shows its name. Reopen the list
+and choose **Detach from current process** to close the session.
+Windows supports listing only. Process icons and the macOS process
+provider are still pending.
 
 When Project Explorer is empty or cannot load the list, **Open project
 folder** opens the same picker as **Browse**. It opens an individual
