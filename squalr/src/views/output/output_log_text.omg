@@ -61,16 +61,15 @@ machine locate(
     terminates by 4096u64 - index {
     let slot: u64 = |history|::slot(written, index);
     let next: u64 = |history|::slot(written, index + 1);
-    transition index < 4096 && slot < entries.length && slot < 4096 {
-        true -> {
-            let bytes: @[u8] = |record|::log_recorded_event_get_message(@entries[slot]);
-            transition {
-                offset <= bytes.length -> Chunk { position: index, byte: offset },
-                next < 4096 && next < entries.length && entries[next].continues_previous -> locate(entries, written, index + 1, offset - bytes.length),
-                _ -> Chunk { position: 4096, .. }
-            }
-        },
-        false -> Chunk { position: 4096, .. }
+    let length: u64 = match index < 4096 && slot < entries.length && slot < 4096 {
+        true -> |record|::log_recorded_event_get_message(@entries[slot]).length,
+        false -> 0
+    };
+    transition {
+        index >= 4096 || slot >= entries.length || slot >= 4096 -> Chunk { position: 4096, .. },
+        offset <= length -> Chunk { position: index, byte: offset },
+        next < 4096 && next < entries.length && entries[next].continues_previous -> locate(entries, written, index + 1, offset - length),
+        _ -> Chunk { position: 4096, .. }
     }
 }
 
@@ -82,11 +81,11 @@ machine selected_span(
     let range: |selection|::Range = |selection|::ordered(selected);
     let first: u64 = range.start.message -| |selection|::oldest(written);
     let last: u64 = range.end.message -| |selection|::oldest(written);
-    transition |selection|::selected(selected) && |selection|::retained(selected, written) && first < 4096 && last < 4096 {
+    let span: Span = match |selection|::selected(selected) && |selection|::retained(selected, written) && first < 4096 && last < 4096 {
         true -> {
             let head: Chunk = locate(entries, written, first, range.start.byte);
             let tail: Chunk = locate(entries, written, last, range.end.byte);
-            transition head.position <= tail.position && tail.position < 4096 {
+            match head.position <= tail.position && tail.position < 4096 {
                 true -> Span {
                         first: head.position,
                         limit: tail.position + 1,
@@ -97,7 +96,8 @@ machine selected_span(
             }
         },
         false -> Span { .. }
-    }
+    };
+    span
 }
 
 // Join original messages in chronological order. A line feed separates
@@ -120,7 +120,8 @@ machine write_range(
     measure: bool8,
     span: Span
 ) -> u64 {
-    transition span.first < span.limit && span.first < 4096 && span.limit <= |history|::retained(written) {
+    let valid: bool8 = span.first < span.limit && span.first < 4096 && span.limit <= |history|::retained(written);
+    transition valid {
         true -> append(entries, written, buffer, measure, span, span.first, 0),
         false -> 0
     }
@@ -137,20 +138,22 @@ machine write_range(
         requires position <= 4096
         terminates by 4096u64 - position {
         let slot: u64 = |history|::slot(written, position);
-        transition {
-            position == span.limit -> used,
-            position >= 4096 || slot >= entries.length || used >= 2147483647 -> 0,
-            _ -> {
+        mutable next: u64 = used;
+        let accepted: bool8 = match position != span.limit && position < 4096 && slot < entries.length && used < 2147483647 {
+            true -> {
                 let text: @[u8] = portion(|record|::log_recorded_event_get_message(@entries[slot]), span, position);
                 let separate: bool8 = position > span.first && !entries[slot].continues_previous;
-                let start: u64 = match !separate {
-                    true -> used,
-                    false -> used + 1
+                let start: u64 = match separate {
+                    true -> used + 1,
+                    false -> used
                 };
-                transition {
-                    text.length > 512 -> 0,
-                    measure -> append(entries, written, buffer, measure, span, position + 1, start + text.length),
-                    start > buffer.length || text.length > buffer.length - start -> 0,
+                match {
+                    text.length > 512 -> false,
+                    measure -> {
+                        next = start + text.length;
+                        true
+                    },
+                    start > buffer.length || text.length > buffer.length - start -> false,
                     _ -> {
                         match separate && used < buffer.length {
                             true -> {
@@ -159,10 +162,17 @@ machine write_range(
                             false -> {}
                         };
                         copy(text, @mutable buffer[start..buffer.length], 0);
-                        append(entries, written, buffer, measure, span, position + 1, start + text.length)
+                        next = start + text.length;
+                        true
                     }
                 }
-            }
+            },
+            false -> false
+        };
+        transition {
+            position == span.limit -> used,
+            accepted && position < 4096 -> append(entries, written, buffer, measure, span, position + 1, next),
+            _ -> 0
         }
     }
 
@@ -173,11 +183,14 @@ machine write_range(
     )
         requires index <= 512
         terminates by 512u64 - index {
-        transition index < text.length && index < buffer.length && index < 512 {
+        match index < text.length && index < buffer.length && index < 512 {
             true -> {
                 buffer[index] = text[index];
-                copy(text, buffer, index + 1)
             },
+            false -> {}
+        };
+        transition index < text.length && index < buffer.length && index < 512 {
+            true -> copy(text, buffer, index + 1),
             false -> {}
         }
     }
@@ -229,13 +242,23 @@ machine prepare_span(
     mutable empty: [u8; 1];
     let length: u64 = write_range(entries, written, @mutable empty[..], true, span);
     transition length > 0 && length <= 2147483647 {
-        true -> {
-            transition |pages|::allocate_bytes(|vm|::page_round_up_4k(length)) {
-                |pages|::ZeroedAllocation::<u8>::Ready { storage as allocated_pages } -> allocated(entries, written, span, length, move allocated_pages),
-                |pages|::ZeroedAllocation::<u8>::Failed -> LogText::Failed
-            }
-        },
+        true -> allocate(entries, written, span, length),
         false -> LogText::Failed
+    }
+
+    machine allocate(
+        entries: @[|record|::LogRecordedEvent],
+        written: u64,
+        span: Span,
+        length: u64
+    ) -> LogText
+        crashes? Abort
+        crashes? Trap {
+        let allocation: |pages|::ZeroedAllocation<u8> = |pages|::allocate_bytes(|vm|::page_round_up_4k(length));
+        transition allocation {
+            |pages|::ZeroedAllocation::<u8>::Ready { storage } -> allocated(entries, written, span, length, move storage),
+            |pages|::ZeroedAllocation::<u8>::Failed -> LogText::Failed
+        }
     }
 
     machine allocated(
@@ -251,11 +274,17 @@ machine prepare_span(
         let copied: u64 = write_range(entries, written, |pages|::as_mut_slice(@mutable buffer.bytes), false, span);
         transition copied == length {
             true -> LogText::Ready { buffer: move buffer, length: length },
-            false -> {
-                |edit_buffer|::close(move buffer);
-                LogText::Failed
-            }
+            false -> discard(move buffer)
         }
+    }
+
+    machine discard(
+        buffer: |edit_buffer|::EditBuffer
+    ) -> LogText
+        crashes? Abort
+        crashes? Trap {
+        |edit_buffer|::close(move buffer);
+        LogText::Failed
     }
 }
 
@@ -267,14 +296,15 @@ public machine publish(
     blocks?
     crashes? Abort
     crashes? Trap {
-    transition text {
+    let published: bool8 = match text {
         LogText::Failed -> false,
         LogText::Ready { buffer, length } -> {
             let copied: bool8 = blocks? send(window, |pages|::as_slice(@buffer.bytes), length);
             |edit_buffer|::close(move buffer);
             copied
         }
-    }
+    };
+    published
 
     machine send(
         window: u64,
