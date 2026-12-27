@@ -1699,9 +1699,10 @@ currently runs on Windows and Linux.
 To check the desktop Process Selector on Windows, run
 `omega build --profile desktop_process_check squalr/build.omg` and then
 `squalr/build/omega-program.exe`. The check starts with a single slot,
-grows the list and looks up its own executable. It also checks the row
-highlight, the Windowed filter and the diagnostic for opening its own
-entry on Windows. Exit code 1 indicates an allocation
+grows the list and looks up its own executable. It samples row colors on
+hover, press, drag outside, refresh and release. It also checks the Windowed
+filter and the diagnostic for opening its own entry on Windows.
+Exit code 1 indicates an allocation
 failure, 2 a missing executable, 3 a drawing failure, 4 a failed filtered
 query, 5 an invalid windowed row and 6 an incorrect response to selection.
 
