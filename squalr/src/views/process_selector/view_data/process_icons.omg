@@ -22,10 +22,23 @@ public data Catalog {
     images: u64;
 }
 
+// A batch owns copies of the names and destinations, never a borrow of
+// the visible rows. Only one batch or list query runs at a time.
+public data Request {
+    process: |info|::ProcessInfo;
+    position: u64;
+    windowed: bool8;
+    opened_only: bool8;
+    handle: u64;
+}
+
 public data Batch {
     attempted: u64;
     changed: bool8;
     pending: bool8;
+    requests: [Request; 16];
+    full: Catalog;
+    windowed: Catalog;
 }
 
 public boundary trait IconHost {
@@ -170,18 +183,15 @@ machine clear(
 public machine prepare(
     entries: @[|info|::ProcessInfo],
     order: @[u64],
-    slots: @mutable [Slot],
-    catalog: @mutable Catalog,
+    slots: @[Slot],
+    windowed: bool8,
     ordered: bool8,
     index: u64,
     end: u64,
     now: u64,
     batch: @mutable Batch
 )
-    reaches |unsafe|::ForeignCodeExecution + |process_list|::ProcessListHost + |presentation|::SurfacePresentation
-    reaches |unsafe|::RawMemoryRead + |streams|::ProcessArguments
-    reaches |fs|::FilesystemContentRead + |fs|::FilesystemMetadataQuery + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
-    terminates?
+    terminates by (index, end) -> |nat|::Nat::BoundedDistance
 {
     match index < end && index < order.length && !batch.pending {
         true -> {
@@ -190,24 +200,79 @@ public machine prepare(
                 false -> index
             };
             match position < entries.length && position < slots.length {
-                true -> request(@mutable slots[position], entries[position].process_id, |info|::process_info_get_name(@entries[position]), catalog, now, batch),
+                true ->
+                    request(
+                        @slots[position],
+                        entries[position].process_id,
+                        |info|::process_info_get_name(@entries[position]),
+                        position,
+                        windowed,
+                        false,
+                        now,
+                        batch
+                    ),
                 false -> {}
             };
         },
         false -> {}
     };
     transition index < end && index < order.length && !batch.pending {
-        true -> prepare(entries, order, slots, catalog, ordered, index + 1, end, now, batch),
+        true -> prepare(entries, order, slots, windowed, ordered, index + 1, end, now, batch),
         false -> {}
     }
 }
 
 machine request(
-    slot: @mutable Slot,
+    slot: @Slot,
     process_id: u32,
     name: @[u8],
-    catalog: @mutable Catalog,
+    position: u64,
+    windowed: bool8,
+    opened_only: bool8,
     now: u64,
+    batch: @mutable Batch
+) {
+    let eligible: bool8 = process_id != 0 && slot.handle == 0 && now >= slot.retry_at;
+    let duplicate: bool8 = eligible && queued(batch, position, windowed, opened_only, 0);
+    let index: u64 = batch.attempted;
+    match {
+        !eligible || duplicate -> {},
+        index >= 16 -> {
+            batch.pending = true;
+        },
+        _ -> {
+            let process: |info|::ProcessInfo = |info|::process_info_new_named(process_id, name, name.length, false);
+            batch.requests[index] = Request {
+                process: process,
+                position: position,
+                windowed: windowed,
+                opened_only: opened_only,
+                handle: 0
+            };
+            batch.attempted = index + 1;
+        }
+    };
+
+    // A provider row may be visible in the pane and the shortcut together.
+    machine queued(
+        batch: @Batch,
+        position: u64,
+        windowed: bool8,
+        opened_only: bool8,
+        index: u64
+    ) -> bool8
+        terminates by (index, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition {
+            index >= batch.attempted || index >= 16 -> false,
+            batch.requests[index].position == position && batch.requests[index].windowed == windowed && batch.requests[index].opened_only == opened_only -> true,
+            _ -> queued(batch, position, windowed, opened_only, index + 1)
+        }
+    }
+}
+
+// Only the worker performs provider lookup and image decoding.
+public machine resolve(
     batch: @mutable Batch
 )
     reaches |unsafe|::ForeignCodeExecution + |process_list|::ProcessListHost + |presentation|::SurfacePresentation
@@ -215,25 +280,111 @@ machine request(
     reaches |fs|::FilesystemContentRead + |fs|::FilesystemMetadataQuery + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
     terminates?
 {
-    match {
-        process_id == 0 || slot.handle != 0 || now < slot.retry_at -> {},
-        batch.attempted >= 16 -> {
-            batch.pending = true;
-        },
-        _ -> {
-            batch.attempted = batch.attempted + 1;
-            slot.process_id = process_id;
-            slot.handle = IconHost::load(process_id, name, catalog);
-            match slot.handle == 0 {
-                true -> {
-                    slot.retry_at = now +| 5000;
-                },
-                false -> {
-                    batch.changed = true;
-                }
-            };
+    load_next(@mutable batch.requests[..], batch.attempted, @mutable batch.full, @mutable batch.windowed, 0);
+
+    machine load_next(
+        requests: @mutable [Request],
+        count: u64,
+        full: @mutable Catalog,
+        windowed: @mutable Catalog,
+        index: u64
+    )
+        terminates?
+    {
+        match index < count && index < requests.length {
+            true -> {
+                let id: u32 = requests[index].process.process_id;
+                let name: @[u8] = |info|::process_info_get_name(@requests[index].process);
+                let handle: u64 = match {
+                    requests[index].opened_only -> {
+                        mutable private_catalog: Catalog;
+                        let icon: u64 = IconHost::load(id, name, @mutable private_catalog);
+                        IconHost::reset(@mutable private_catalog);
+                        icon
+                    },
+                    requests[index].windowed -> IconHost::load(id, name, windowed),
+                    _ -> IconHost::load(id, name, full)
+                };
+                requests[index].handle = handle;
+            },
+            false -> {}
+        };
+        transition index < count && index < requests.length {
+            true -> load_next(requests, count, full, windowed, index + 1),
+            false -> {}
         }
-    };
+    }
+}
+
+// The event loop owns slots. It can keep painting their previous handles
+// until the worker joins. A direct lookup can outlive the selection.
+public machine publish(
+    batch: @mutable Batch,
+    full: @mutable [Slot],
+    windowed: @mutable [Slot],
+    opened: @mutable Slot,
+    selected: u32,
+    now: u64
+)
+    reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+{
+    apply(@mutable batch.requests[..], batch.attempted, full, windowed, opened, selected, now, @mutable batch.changed, 0);
+
+    machine apply(
+        requests: @mutable [Request],
+        count: u64,
+        full: @mutable [Slot],
+        windowed: @mutable [Slot],
+        opened: @mutable Slot,
+        selected: u32,
+        now: u64,
+        changed: @mutable bool8,
+        index: u64
+    )
+        terminates by (index, count) -> |nat|::Nat::BoundedDistance
+    {
+        match index < count && index < requests.length {
+            true -> {
+                let id: u32 = requests[index].process.process_id;
+                let position: u64 = requests[index].position;
+                let handle: u64 = requests[index].handle;
+                let rows: @mutable [Slot] = match requests[index].windowed {
+                    true -> windowed,
+                    false -> full
+                };
+                match {
+                    requests[index].opened_only && selected == id -> install(opened, id, handle, now, changed),
+                    !requests[index].opened_only && position < rows.length -> install(@mutable rows[position], id, handle, now, changed),
+                    handle != 0 -> {
+                        _ = IconHost::release(handle);
+                    },
+                    _ -> {}
+                };
+                requests[index].handle = 0;
+            },
+            false -> {}
+        };
+        transition index < count && index < requests.length {
+            true -> apply(requests, count, full, windowed, opened, selected, now, changed, index + 1),
+            false -> {}
+        }
+    }
+
+    machine install(
+        slot: @mutable Slot,
+        id: u32,
+        handle: u64,
+        now: u64,
+        changed: @mutable bool8
+    ) {
+        slot.process_id = id;
+        slot.handle = handle;
+        slot.retry_at = match handle == 0 {
+            true -> now +| 5000,
+            false -> 0
+        };
+        $changed = $changed || handle != 0;
+    }
 }
 
 // Reuse the provider row even if it is offscreen. Search only on selection
@@ -244,21 +395,18 @@ public machine prepare_opened(
     name: @[u8],
     entries: @[|info|::ProcessInfo],
     count: u64,
-    slots: @mutable [Slot],
-    catalog: @mutable Catalog,
+    slots: @[Slot],
+    windowed: bool8,
     now: u64,
     batch: @mutable Batch
 )
-    reaches |unsafe|::ForeignCodeExecution + |process_list|::ProcessListHost + |presentation|::SurfacePresentation
-    reaches |unsafe|::RawMemoryRead + |streams|::ProcessArguments
-    reaches |fs|::FilesystemContentRead + |fs|::FilesystemMetadataQuery + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
-    terminates?
+    reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
 {
     let index: u64 = find(entries, count, process_id, 0);
     match {
         selected.handle != 0 || process_id == 0 -> {},
         index < count && index < slots.length -> {
-            request(@mutable slots[index], process_id, name, catalog, now, batch);
+            request(@slots[index], process_id, name, index, windowed, false, now, batch);
             selected.process_id = process_id;
             selected.retry_at = slots[index].retry_at;
             match slots[index].process_id == process_id && slots[index].handle != 0 {
@@ -275,10 +423,8 @@ public machine prepare_opened(
         },
         _ -> {
             // A windowed-only listing may omit the opened process.
-            // Its private lookup index must not borrow a detached handle.
-            mutable lookup: Catalog;
-            request(selected, process_id, name, @mutable lookup, now, batch);
-            IconHost::reset(@mutable lookup);
+            selected.process_id = process_id;
+            request(selected, process_id, name, 0, false, true, now, batch);
         }
     };
 

@@ -1703,9 +1703,10 @@ To check the desktop Process Selector on Windows or Linux, run
 on Linux. The check starts with a single slot,
 grows the list and looks up its own executable. It samples row colors on
 hover, press, drag outside, refresh and release. It also checks the Windowed
-filter, icon batching and retries. It starts a background query, changes
-the requested list before collecting the reply and checks that shutdown
-joins an outstanding worker. On Linux it opens and detaches from
+filter, icon batching and retries. It changes the requested list before
+collecting the background reply, checks that icons appear only after the
+worker joins and rejects a late icon for a reopened selection. It also
+checks shutdown with a job in flight. On Linux it opens and detaches from
 its own entry. On Windows it checks the diagnostic for unavailable opening.
 It checks the pressed tint on both Detach and the process rows, including
 scrolling another row into the pressed position.
@@ -1723,7 +1724,7 @@ drawing failure, 4 a failed filtered query, 5 an invalid windowed row,
 8 a bad PID or icon failure, 9 stale cache entries after refresh,
 10 incorrect shortcut row feedback, 11 a missing-icon fallback failure,
 12 a shortcut refresh that failed or disturbed the full list and
-13 a background query or shutdown failure.
+13 a background list, icon or shutdown failure.
 
 To check the Windows project reader, run
 `omega build --profile desktop_project_check squalr/build.omg` and then
@@ -1941,8 +1942,8 @@ On Linux, double-click a row in the pane or choose a program from the
 shortcut to open it. The shortcut then shows its name and, when
 available, its icon. Reopen the list
 and choose **Detach from current process** to close the session.
-The pane and shortcut show executable icons on Windows and installed
-application icons on Linux when available. Opening a Windows process and
+The pane and shortcut load executable icons on Windows and installed
+application icons on Linux in the background. Opening a Windows process and
 the macOS process provider are still pending.
 
 When Project Explorer is empty or cannot load the list, **Open project
