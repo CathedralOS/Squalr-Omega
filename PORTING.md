@@ -1535,6 +1535,16 @@ and drop targets stop before the gap. Output and plugin details keep
 space for the bar while measuring text so that showing it does not
 change line breaks.
 
+The pinned app disables floating scrollbars but keeps the
+[foreground colors](https://github.com/emilk/egui/blob/0.33.3/crates/egui/src/style.rs#L580-L650)
+from egui's floating style. The software painter uses the dark track
+and the idle, hovered and pressed foreground colors with rounded corners.
+As in [egui's scroll area](https://github.com/emilk/egui/blob/0.33.3/crates/egui/src/containers/scroll_area.rs#L1370-L1442),
+only the handle brightens on hover. Pressing anywhere on the track keeps
+the handle white until release, even outside the pane. Wheel scrolling
+and release recheck the handle under a stationary pointer without
+selecting a different picker row.
+
 The [egui grip](https://github.com/emilk/egui/blob/0.33.3/crates/egui/src/containers/scroll_area.rs#L1186-L1197)
 scales with the visible fraction of the content. Squalr sets its minimum
 length to 48 points. On tracks of 48 points or less the port lowers that

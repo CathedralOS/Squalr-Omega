@@ -678,6 +678,9 @@ arrow at both display scales. Another check
 opens the resolver menu across a dock divider, verifies the red Delete
 icon and pressed row, then releases over the adjacent pane to open the
 confirmation. The Output check drags off Paste and verifies cancellation.
+At both display scales, the Settings check samples the scrollbar before
+and during a drag, follows it outside the window and checks the color
+again after release.
 Exit code 0 means all frames passed. Exit code 77 means the window could
 not open. The check leaves projects and settings alone.
 
@@ -719,6 +722,8 @@ opens the split layout. Close and maximize take effect when you release
 over the same button. Move off the button before releasing to cancel.
 
 Drag a scrollbar or click its track to move through a long list.
+The handle brightens when you move the pointer over it. It stays white
+during a drag, even if you move the pointer outside the window.
 The four-point gap between the rows and the scrollbar lets you move
 off a row without selecting it or dropping a dragged item.
 
