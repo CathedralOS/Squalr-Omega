@@ -44,13 +44,13 @@ public machine posix_main()
     crashes? Trap {
     mutable terminal: |posix|::TerminalGuard;
     let acquired: |guard|::Acquisition = |posix|::acquire(@mutable terminal);
-    transition acquired {
+    match acquired {
         |guard|::Acquisition::Ready -> {
             let allocated: bool8 = blocks? run();
             finish(allocated, |posix|::restore(@terminal))
         },
         _ -> failed(acquired)
-    }
+    };
 }
 
 public machine windows_main()
@@ -61,13 +61,13 @@ public machine windows_main()
     crashes? Trap {
     mutable terminal: |windows|::TerminalGuard;
     let acquired: |guard|::Acquisition = |windows|::acquire(@mutable terminal);
-    transition acquired {
+    match acquired {
         |guard|::Acquisition::Ready -> {
             let allocated: bool8 = blocks? run();
             finish(allocated, |windows|::restore(@terminal))
         },
         _ -> failed(acquired)
-    }
+    };
 }
 
 machine failed(
@@ -87,7 +87,7 @@ machine finish(
     restored: bool8
 )
     reaches |process|::StandardError + |exit|::ProcessExit {
-    transition {
+    match {
         allocated && restored -> {},
         restored -> {
             |stderr|::ErrorConsole::write_line("Error: Failed to allocate terminal session.");
@@ -97,7 +97,21 @@ machine finish(
             |stderr|::ErrorConsole::write_line("Error: Failed to restore terminal mode.");
             |exit|::ProcessExit::exit_process(1);
         }
-    }
+    };
+}
+
+// These allocations grow independently. Transfer them together across
+// the retry cycle so each exit still releases every owned buffer.
+data InputBuffers {
+    edit: |buffer|::EditBuffer;
+    search: |buffer|::EditBuffer;
+    filter: |buffer|::EditBuffer;
+    formats: |buffer|::EditBuffer;
+}
+
+data ReadResult [copy] {
+    case Done(full: bool8);
+    case Continue(size: |events|::Size, changed: bool8);
 }
 
 data Session {
@@ -115,7 +129,8 @@ machine run(
     terminates?
     crashes? Abort
     crashes? Trap {
-    transition |pages|::allocate_zeroed::<Session>(1) {
+    let allocation: |pages|::ZeroedAllocation<Session> = |pages|::allocate_zeroed::<Session>(1);
+    transition allocation {
         |pages|::ZeroedAllocation::<Session>::Ready { storage as allocated_pages } -> blocks? with_storage(move allocated_pages),
         |pages|::ZeroedAllocation::<Session>::Failed -> false
     }
@@ -196,14 +211,15 @@ machine start(
         terminates?
         crashes? Abort
         crashes? Trap {
-        transition |pages|::allocate_bytes(4096) {
+        let completed: bool8 = match |pages|::allocate_bytes(4096) {
             |pages|::ZeroedAllocation::<u8>::Ready { storage as allocated_pages } ->
                 blocks? with_searches(session, shell, decoder, move allocated, |buffer|::open(move allocated_pages)),
             |pages|::ZeroedAllocation::<u8>::Failed -> {
                 |buffer|::close(move allocated);
                 false
             }
-        }
+        };
+        completed
     }
 
     machine with_searches(
@@ -217,7 +233,7 @@ machine start(
         terminates?
         crashes? Abort
         crashes? Trap {
-        transition |pages|::allocate_bytes(4096) {
+        let completed: bool8 = match |pages|::allocate_bytes(4096) {
             |pages|::ZeroedAllocation::<u8>::Ready { storage as allocated_pages } ->
                 blocks? with_filter(session, shell, decoder, move edit, move search, |buffer|::open(move allocated_pages)),
             |pages|::ZeroedAllocation::<u8>::Failed -> {
@@ -225,7 +241,8 @@ machine start(
                 |buffer|::close(move search);
                 false
             }
-        }
+        };
+        completed
     }
 
     machine with_filter(
@@ -240,16 +257,24 @@ machine start(
         terminates?
         crashes? Abort
         crashes? Trap {
-        transition |pages|::allocate_bytes(4096) {
-            |pages|::ZeroedAllocation::<u8>::Ready { storage as allocated_pages } ->
-                blocks? with_projects(session, shell, decoder, move edit, move search, move filter, |buffer|::open(move allocated_pages), 1),
+        let completed: bool8 = match |pages|::allocate_bytes(4096) {
+            |pages|::ZeroedAllocation::<u8>::Ready { storage as allocated_pages } -> {
+                let inputs: InputBuffers = InputBuffers {
+                    edit: move edit,
+                    search: move search,
+                    filter: move filter,
+                    formats: |buffer|::open(move allocated_pages)
+                };
+                blocks? with_projects(session, shell, decoder, move inputs, 1)
+            },
             |pages|::ZeroedAllocation::<u8>::Failed -> {
                 |buffer|::close(move edit);
                 |buffer|::close(move search);
                 |buffer|::close(move filter);
                 false
             }
-        }
+        };
+        completed
     }
 
     // If a refresh discovers more paths than fit, retry the read with
@@ -258,30 +283,47 @@ machine start(
         session: @mutable Session,
         shell: @mutable |app_shell|::AppShell,
         decoder: @mutable |input|::KeyDecoder,
-        edit: |buffer|::EditBuffer,
-        search: |buffer|::EditBuffer,
-        filter: |buffer|::EditBuffer,
-        formats: |buffer|::EditBuffer,
+        inputs: InputBuffers,
         minimum: u64
     ) -> bool8
         blocks?
         terminates?
         crashes? Abort
         crashes? Trap {
-        transition |storage_rows|::allocate(minimum) {
-            |storage_rows|::Allocation::Ready { rows } -> {
-                mutable storage: |storage_rows|::ProjectRows = move rows;
-                blocks? load_projects(session, |pages|::as_mut_slice(@mutable storage), @search);
-                blocks? with_inputs(session, shell, decoder, move edit, move search, move filter, move formats, move storage)
-            },
-            |storage_rows|::Allocation::Failed -> {
-                |buffer|::close(move edit);
-                |buffer|::close(move search);
-                |buffer|::close(move filter);
-                |buffer|::close(move formats);
-                false
-            }
+        let allocation: |storage_rows|::Allocation = |storage_rows|::allocate(minimum);
+        transition allocation {
+            |storage_rows|::Allocation::Ready { rows } -> blocks? initialize_rows(session, shell, decoder, move inputs, move rows),
+            |storage_rows|::Allocation::Failed -> close_inputs(move inputs, false)
         }
+    }
+
+    machine initialize_rows(
+        session: @mutable Session,
+        shell: @mutable |app_shell|::AppShell,
+        decoder: @mutable |input|::KeyDecoder,
+        inputs: InputBuffers,
+        storage: |storage_rows|::ProjectRows
+    ) -> bool8
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap {
+        mutable rows: |storage_rows|::ProjectRows = move storage;
+        blocks? load_projects(session, |pages|::as_mut_slice(@mutable rows), @inputs.search);
+        blocks? with_inputs(session, shell, decoder, move inputs, move rows)
+    }
+
+    machine close_inputs(
+        inputs: InputBuffers,
+        success: bool8
+    ) -> bool8
+        crashes? Abort
+        crashes? Trap {
+        |buffer|::close(move inputs.edit);
+        |buffer|::close(move inputs.search);
+        |buffer|::close(move inputs.filter);
+        |buffer|::close(move inputs.formats);
+        success
     }
 
     // Refreshing the list leaves input and display preferences intact.
@@ -302,118 +344,142 @@ machine start(
         session: @mutable Session,
         shell: @mutable |app_shell|::AppShell,
         decoder: @mutable |input|::KeyDecoder,
-        settings_buffer: |buffer|::EditBuffer,
-        search_buffer: |buffer|::EditBuffer,
-        filter_buffer: |buffer|::EditBuffer,
-        format_buffer: |buffer|::EditBuffer,
+        allocated: InputBuffers,
         project_storage: |storage_rows|::ProjectRows
     ) -> bool8
         blocks?
         terminates?
         crashes? Abort
         crashes? Trap {
-        mutable edit: |buffer|::EditBuffer = move settings_buffer;
-        mutable search: |buffer|::EditBuffer = move search_buffer;
-        mutable filter: |buffer|::EditBuffer = move filter_buffer;
-        mutable formats: |buffer|::EditBuffer = move format_buffer;
+        mutable inputs: InputBuffers = move allocated;
         mutable rows: |storage_rows|::ProjectRows = move project_storage;
         let full: bool8 = blocks? read(
             session,
             shell,
             decoder,
-            @mutable edit,
-            @mutable search,
-            @mutable filter,
-            @mutable formats,
+            @mutable inputs.edit,
+            @mutable inputs.search,
+            @mutable inputs.filter,
+            @mutable inputs.formats,
             |pages|::as_mut_slice(@mutable rows),
             |events|::Size { .. },
             true
         );
-        let settings_full: bool8 = session.settings.edit_length == |pages|::as_slice(@edit.bytes).length;
-        let process_full: bool8 = session.processes.pane.search_len == |pages|::as_slice(@filter.bytes).length;
-        let format_capacity: u64 = |pages|::as_slice(@formats.bytes).length;
+        let settings_full: bool8 = session.settings.edit_length == |pages|::as_slice(@inputs.edit.bytes).length;
+        let process_full: bool8 = session.processes.pane.search_len == |pages|::as_slice(@inputs.filter.bytes).length;
+        let format_capacity: u64 = |pages|::as_slice(@inputs.formats.bytes).length;
         let formats_full: bool8 = |field_formats|::needs_space(session.projects.viewer.format_bytes, format_capacity);
         let length: u64 = match {
             formats_full -> format_capacity,
             settings_full -> session.settings.edit_length,
             process_full -> session.processes.pane.search_len,
-            _ -> |pages|::as_slice(@search.bytes).length
+            _ -> |pages|::as_slice(@inputs.search.bytes).length
         };
         let required: u64 = session.projects.reader.project_info_count;
         transition {
-            required > rows.count -> {
-                |storage_rows|::release(move rows);
-                blocks? with_projects(session, shell, decoder, move edit, move search, move filter, move formats, required)
-            },
-            full && length > 0 && length <= 9223372036854775807u64 -> {
-                transition |pages|::allocate_bytes(length * 2) {
-                    |pages|::ZeroedAllocation::<u8>::Ready { storage as allocated_pages } -> {
-                        transition {
-                            formats_full ->
-                                blocks? with_inputs(
-                                    session,
-                                    shell,
-                                    decoder,
-                                    move edit,
-                                    move search,
-                                    move filter,
-                                    |buffer|::grow(move formats, move allocated_pages),
-                                    move rows
-                                ),
-                            settings_full ->
-                                blocks? with_inputs(
-                                    session,
-                                    shell,
-                                    decoder,
-                                    |buffer|::grow(move edit, move allocated_pages),
-                                    move search,
-                                    move filter,
-                                    move formats,
-                                    move rows
-                                ),
-                            process_full ->
-                                blocks? with_inputs(
-                                    session,
-                                    shell,
-                                    decoder,
-                                    move edit,
-                                    move search,
-                                    |buffer|::grow(move filter, move allocated_pages),
-                                    move formats,
-                                    move rows
-                                ),
-                            _ ->
-                                blocks? with_inputs(
-                                    session,
-                                    shell,
-                                    decoder,
-                                    move edit,
-                                    |buffer|::grow(move search, move allocated_pages),
-                                    move filter,
-                                    move formats,
-                                    move rows
-                                )
-                        }
-                    },
-                    |pages|::ZeroedAllocation::<u8>::Failed -> {
-                        |storage_rows|::release(move rows);
-                        |buffer|::close(move edit);
-                        |buffer|::close(move search);
-                        |buffer|::close(move filter);
-                        |buffer|::close(move formats);
-                        false
-                    }
-                }
-            },
-            _ -> {
-                |storage_rows|::release(move rows);
-                |buffer|::close(move edit);
-                |buffer|::close(move search);
-                |buffer|::close(move filter);
-                |buffer|::close(move formats);
-                (!full)
-            }
+            required > rows.count -> blocks? reload(session, shell, decoder, move inputs, move rows, required),
+            full && length > 0 && length <= 9223372036854775807u64 ->
+                blocks? grow(session, shell, decoder, move inputs, move rows, length * 2, formats_full, settings_full, process_full),
+            _ -> finish_inputs(move inputs, move rows, !full)
         }
+    }
+
+    machine reload(
+        session: @mutable Session,
+        shell: @mutable |app_shell|::AppShell,
+        decoder: @mutable |input|::KeyDecoder,
+        inputs: InputBuffers,
+        rows: |storage_rows|::ProjectRows,
+        required: u64
+    ) -> bool8
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap {
+        |storage_rows|::release(move rows);
+        blocks? with_projects(session, shell, decoder, move inputs, required)
+    }
+
+    machine grow(
+        session: @mutable Session,
+        shell: @mutable |app_shell|::AppShell,
+        decoder: @mutable |input|::KeyDecoder,
+        inputs: InputBuffers,
+        rows: |storage_rows|::ProjectRows,
+        capacity: u64,
+        formats_full: bool8,
+        settings_full: bool8,
+        process_full: bool8
+    ) -> bool8
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap {
+        let allocation: |pages|::ZeroedAllocation<u8> = |pages|::allocate_bytes(capacity);
+        transition allocation {
+            |pages|::ZeroedAllocation::<u8>::Ready { storage as memory } ->
+                blocks? replace_input(session, shell, decoder, move inputs, move rows, move memory, formats_full, settings_full, process_full),
+            |pages|::ZeroedAllocation::<u8>::Failed -> finish_inputs(move inputs, move rows, false)
+        }
+    }
+
+    machine replace_input(
+        session: @mutable Session,
+        shell: @mutable |app_shell|::AppShell,
+        decoder: @mutable |input|::KeyDecoder,
+        inputs: InputBuffers,
+        rows: |storage_rows|::ProjectRows,
+        memory: |pages|::PageBuffer<u8>,
+        formats_full: bool8,
+        settings_full: bool8,
+        process_full: bool8
+    ) -> bool8
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap {
+        let resized: InputBuffers = match {
+            formats_full ->
+                InputBuffers {
+                    edit: move inputs.edit,
+                    search: move inputs.search,
+                    filter: move inputs.filter,
+                    formats: |buffer|::grow(move inputs.formats, move memory)
+                },
+            settings_full ->
+                InputBuffers {
+                    edit: |buffer|::grow(move inputs.edit, move memory),
+                    search: move inputs.search,
+                    filter: move inputs.filter,
+                    formats: move inputs.formats
+                },
+            process_full ->
+                InputBuffers {
+                    edit: move inputs.edit,
+                    search: move inputs.search,
+                    filter: |buffer|::grow(move inputs.filter, move memory),
+                    formats: move inputs.formats
+                },
+            _ ->
+                InputBuffers {
+                    edit: move inputs.edit,
+                    search: |buffer|::grow(move inputs.search, move memory),
+                    filter: move inputs.filter,
+                    formats: move inputs.formats
+                }
+        };
+        blocks? with_inputs(session, shell, decoder, move resized, move rows)
+    }
+
+    machine finish_inputs(
+        inputs: InputBuffers,
+        rows: |storage_rows|::ProjectRows,
+        success: bool8
+    ) -> bool8
+        crashes? Abort
+        crashes? Trap {
+        |storage_rows|::release(move rows);
+        close_inputs(move inputs, success)
     }
 
     machine read(
@@ -433,7 +499,10 @@ machine start(
         crashes? Abort
         crashes? Trap {
         let count: u64 = session.projects.reader.project_info_count;
-        transition count <= rows.length && !|field_formats|::needs_space(session.projects.viewer.format_bytes, |pages|::as_slice(@formats.bytes).length) {
+        let result: ReadResult = match count <= rows.length && !|field_formats|::needs_space(
+                session.projects.viewer.format_bytes,
+                |pages|::as_slice(@formats.bytes).length
+            ) {
             true -> {
                 let current: |events|::Size = |events|::EventSource::size();
                 match changed || current.width != previous.width || current.height != previous.height {
@@ -454,31 +523,35 @@ machine start(
                     false -> {}
                 };
                 let event: |events|::Event = blocks? |events|::EventSource::poll(decoder);
-                transition event {
-                    |events|::Event::End -> false,
+                match event {
+                    |events|::Event::End -> ReadResult::Done { full: false },
                     |events|::Event::Wake -> {
                         let refreshed: bool8 = |output|::refresh(
                             @mutable shell.output,
                             @session.engine.engine_unprivileged_state.log_dispatcher.log_history,
                             false
                         );
-                        blocks? read(session, shell, decoder, edit, search, filter, formats, rows, current, refreshed)
+                        ReadResult::Continue { size: current, changed: refreshed }
                     },
                     |events|::Event::Press { key } -> {
                         let history: @mutable [u8] = |pages|::as_mut_slice(@mutable formats.bytes);
                         let handled: bool8 = blocks? handle(session, shell, edit, search, filter, history, rows, key);
                         |viewer|::sync(@session.engine, @mutable session.projects.viewer, @session.projects.tree, history);
-                        transition {
-                            shell.should_exit -> false,
-                            session.processes.pane.search_len == |pages|::as_slice(@filter.bytes).length -> true,
+                        match {
+                            shell.should_exit -> ReadResult::Done { full: false },
+                            session.processes.pane.search_len == |pages|::as_slice(@filter.bytes).length -> ReadResult::Done { full: true },
                             session.settings.edit_length == |pages|::as_slice(@edit.bytes).length || |explorer|::needs_space(@session.projects.pane, |pages|::as_slice(@search.bytes).length) ->
-                                true,
-                            _ -> blocks? read(session, shell, decoder, edit, search, filter, formats, rows, current, handled)
+                                ReadResult::Done { full: true },
+                            _ -> ReadResult::Continue { size: current, changed: handled }
                         }
                     }
                 }
             },
-            false -> true
+            false -> ReadResult::Done { full: true }
+        };
+        transition result {
+            ReadResult::Done { full } -> full,
+            ReadResult::Continue { size, changed as redraw } -> blocks? read(session, shell, decoder, edit, search, filter, formats, rows, size, redraw)
         }
     }
 
@@ -497,7 +570,7 @@ machine start(
         crashes? Abort
         crashes? Trap {
         let global: bool8 = |app_shell|::handle_global_key_event(shell, key);
-        transition {
+        let handled: bool8 = match {
             global && (shell.layout.active_workspace_page in |page|::TuiWorkspacePage::PluginsWorkspace) && (key in |input|::Key::Function) -> {
                 |dispatch|::refresh(@mutable session.engine, @mutable session.plugins);
                 true
@@ -522,6 +595,7 @@ machine start(
                 blocks? |settings|::handle_key(@mutable session.engine, @mutable session.settings, |pages|::as_mut_slice(@mutable edit.bytes), key),
             shell.layout.focused_pane in |pane|::TuiPane::Plugins -> blocks? |dispatch|::handle_key(@mutable session.engine, @mutable session.plugins, key),
             _ -> (false)
-        }
+        };
+        handled
     }
 }
