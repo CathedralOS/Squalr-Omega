@@ -1039,6 +1039,13 @@ enter the dotted name in **Relative Path**. Choose **Global Symbol**
 to enter a **Module** and **Path** separately. Tab moves from the
 module to the path. You can edit the same fields in **Details Viewer**.
 
+For a **Relative Pointer Chain**, enter links separated by commas in
+**Relative Path**. For example, `16, Weather, -4` appears in the tree
+as `0x10, Weather, -0x4`. You can also paste `[16,"Weather",-4]`.
+Choose **Global Pointer Chain** to specify a **Module** as well.
+An empty path starts with `0x0`. Check the tree before saving because
+the editor skips invalid entries in a comma-separated list.
+
 **Details Viewer** follows the resolver selection. Select a saved
 resolver and edit **Name** to rename it immediately. When a draft is
 open, select a node in the tree. Click the **Type** or **Operator**
@@ -1713,7 +1720,9 @@ It rejects a duplicate ID and confirms deletion. It also uses the
 compact resolver editor to create a resolver, reopen the initial zero
 and build a multiplication expression. It checks the selected operator
 and row pixels, reopens the project, renames the resolver, verifies the
-operator and right operand again and deletes the resolver. In a 180 × 112
+operator and right operand again, then replaces both operands with
+pointer chains. It reopens the project to check the links and global
+module before deleting the resolver. In a 180 × 112
 Symbol Tree it converts the module size from hex to decimal, saves
 and renames the module, and checks the offset warning for a four-byte
 field at byte 4093. It corrects the offset, selects an `i8` field
