@@ -31,8 +31,8 @@ and upstream.json.
   type identifier limit.
   Once the CLI fits the macOS loader stack, verify project selection and
   cancellation in the system dialog, export paths and folder opening.
-  Lift address item link and serialized property limits. Support indirect
-  item targets and the separate pointer item size and offset properties.
+  Lift the link count and serialized property limits on address and
+  pointer items. Support indirect item targets.
   Refresh display values for requested paths in project item list snapshots
   and apply saved display preferences in the viewer.
 - **UNBOUNDED-SNAPSHOT-MULTI-REGION-STORAGE.** Wire
