@@ -1,4 +1,10 @@
 use {omega}/language/core/math/nat.omg;
+use {squalr_engine_api}/src/structures/projects/project_symbol_locator.omg as locators;
+use {squalr_engine_api}/src/structures/projects/project_symbol_claim.omg as claims;
+use {squalr_engine_api}/src/structures/projects/project_string_list.omg as strings;
+use {squalr_engine_api}/src/utils/whitespace.omg;
+use src/services/projects/project_symbol_name_scope.omg as names;
+use src/services/projects/project_item_symbol_layout.omg as layouts;
 use {omega}/language/core/numeric/numeric_conversion.omg as numeric;
 use {squalr_engine_api}/src/structures/memory/symbolic_pointer_chain.omg as link;
 use {squalr_engine_api}/src/structures/structs/owned_symbolic_pointer_chain.omg as owned;
@@ -10,6 +16,244 @@ use {squalr_engine_projects}/src/project/serialization/project_item_address_targ
 use src/command_executors/project_items/project_item_path_utils.omg as paths;
 use {squalr_engine_api}/src/commands/command_line/args_utils.omg as bytes;
 use {squalr_engine_api}/src/commands/project_items/promote_symbol/project_items_promote_symbol_response.omg as promotion;
+
+public data Outcome [copy] {
+    case Skipped;
+    case Promoted;
+    case Reused;
+}
+
+public data Placement [copy] {
+    action: Outcome;
+    index: u64;
+}
+
+machine trimmed(
+    input: @[u8]
+) -> @[u8] {
+    let start: u64 = |whitespace|::trim_start(input);
+    let end: u64 = |whitespace|::trim_end(input, start);
+    @input[start..end]
+}
+
+machine display_name(
+    name: @[u8],
+    path: @[u8],
+    output: @mutable [u8; 256]
+) -> u64 {
+    let label: @[u8] = trimmed(name);
+    let start: u64 = |paths|::path_basename_start(path);
+    transition {
+        label.length > 256 -> 0,
+        label.length > 0 -> append(output, 0, label, 0),
+        start < path.length -> from_file(@path[start..path.length], output),
+        _ -> append(output, 0, "Symbol", 0)
+    }
+
+    machine from_file(
+        file: @[u8],
+        output: @mutable [u8; 256]
+    ) -> u64 {
+        let end: u64 = stem_end(file, file.length);
+        let length: u64 = match end <= file.length {
+            true -> {
+                let stem: @[u8] = trimmed(@file[0..end]);
+                match {
+                    stem.length > 256 -> 0,
+                    stem.length == 0 -> append(output, 0, "Symbol", 0),
+                    _ -> append(output, 0, stem, 0)
+                }
+            },
+            false -> 0
+        };
+        length
+    }
+
+    machine stem_end(
+        file: @[u8],
+        end: u64
+    ) -> u64
+        requires end <= file.length
+        terminates by end
+    {
+        transition {
+            end > 1 && file[end - 1] == 46 -> (end - 1),
+            end > 1 -> stem_end(file, end - 1),
+            _ -> (file.length)
+        }
+    }
+}
+
+// A module field reserves its name but is not a promoted claim. Only
+// claims participate in the exact match and conflict checks.
+public machine promote(
+    symbols: @mutable |catalog|::ProjectSymbolCatalog,
+    response: @mutable |promotion|::ProjectItemsPromoteSymbolResponse,
+    overwrite: bool8,
+    path: @[u8],
+    item_type: @[u8],
+    name: @[u8],
+    module_name: @[u8],
+    offset: u64,
+    layout: @[u8]
+) -> Placement {
+    mutable requested: [u8; 256];
+    let name_length: u64 = display_name(name, path, @mutable requested);
+    let layout_id: @[u8] = match layout.length == 0 {
+        true -> "u8",
+        false -> layout
+    };
+    let locator: |locators|::ProjectSymbolLocator = match module_name.length > 0 {
+        true -> |locators|::project_symbol_locator_new_module_offset(module_name, offset),
+        false -> |locators|::project_symbol_locator_new_absolute_address(offset)
+    };
+    mutable key: [u8; 280];
+    let length: u64 = |locators|::project_symbol_locator_to_locator_key(@locator, @mutable key);
+    transition length > 0 && length <= 280 && name_length > 0 && name_length <= 256 {
+        true -> apply(symbols, response, overwrite, path, item_type, @requested[0..name_length], layout_id, @locator, @key[0..length]),
+        false -> (Placement { .. })
+    }
+
+    machine apply(
+        symbols: @mutable |catalog|::ProjectSymbolCatalog,
+        response: @mutable |promotion|::ProjectItemsPromoteSymbolResponse,
+        overwrite: bool8,
+        path: @[u8],
+        item_type: @[u8],
+        requested: @[u8],
+        layout: @[u8],
+        locator: @|locators|::ProjectSymbolLocator,
+        key: @[u8]
+    ) -> Placement {
+        let position: u64 = |catalog|::project_symbol_catalog_find_symbol_claim_position(symbols, key);
+        let existing: bool8 = position < symbols.symbol_claim_count && position < 128;
+        let decision: ExistingSymbol = match position < symbols.symbol_claim_count && position < 128 {
+            true -> {
+                let claim: @|claims|::ProjectSymbolClaim = @symbols.symbol_claims[position];
+                let stored_name: @[u8] = |claims|::project_symbol_claim_get_display_name(claim);
+                let stored_type: @[u8] = |claims|::project_symbol_claim_get_struct_layout_id(claim);
+                existing_symbol(response, overwrite, stored_name, stored_type, requested, layout, key)
+            },
+            false -> ExistingSymbol::Insert
+        };
+        let ignored: @[u8] = match existing {
+            true -> key,
+            false -> ""
+        };
+        transition {
+            decision in ExistingSymbol::Conflict -> (Placement { .. }),
+            decision in ExistingSymbol::Reuse -> reuse(symbols, response, locator, requested, layout, position),
+            position >= 128 || position > symbols.symbol_claim_count -> refused(response, "The project symbol catalog is full."),
+            _ -> store(symbols, response, path, item_type, requested, layout, locator, key, ignored, position)
+        }
+    }
+
+    machine reuse(
+        symbols: @mutable |catalog|::ProjectSymbolCatalog,
+        response: @mutable |promotion|::ProjectItemsPromoteSymbolResponse,
+        locator: @|locators|::ProjectSymbolLocator,
+        requested: @[u8],
+        layout: @[u8],
+        position: u64
+    ) -> Placement {
+        mirror(symbols, response, locator, requested, layout);
+        Placement { action: Outcome::Reused, index: position }
+    }
+
+    machine store(
+        symbols: @mutable |catalog|::ProjectSymbolCatalog,
+        response: @mutable |promotion|::ProjectItemsPromoteSymbolResponse,
+        path: @[u8],
+        item_type: @[u8],
+        requested: @[u8],
+        layout: @[u8],
+        locator: @|locators|::ProjectSymbolLocator,
+        key: @[u8],
+        ignored: @[u8],
+        position: u64
+    ) -> Placement
+        requires position < 128 && position <= symbols.symbol_claim_count
+    {
+        mutable chosen: [u8; 256];
+        let length: u64 = |names|::deduplicate_display_name(symbols, locator, requested, ignored, @mutable chosen);
+        let result: Placement = match length > 0 && length <= 256 {
+            true -> {
+                mutable claim: |claims|::ProjectSymbolClaim = |claims|::project_symbol_claim_new(@chosen[0..length], locator, layout);
+                let recorded: bool8 = |claims|::project_symbol_claim_add_metadata(@mutable claim, "source.project_item_path", path) && |claims|::project_symbol_claim_add_metadata(
+                    @mutable claim,
+                    "source.project_item_type",
+                    item_type
+                ) && |strings|::project_string_list_add_string(@mutable response.promoted_symbol_locator_keys, key);
+                match recorded {
+                    true -> {
+                        symbols.symbol_claims[position] = claim;
+                        match position == symbols.symbol_claim_count {
+                            true -> {
+                                symbols.symbol_claim_count = position + 1;
+                            },
+                            false -> {}
+                        };
+                        mirror(symbols, response, locator, @chosen[0..length], layout);
+                        Placement { action: Outcome::Promoted, index: position }
+                    },
+                    false -> refused(response, "The source metadata or locator is too long to save.")
+                }
+            },
+            false -> refused(response, "The unique symbol name is too long to save.")
+        };
+        result
+    }
+
+    machine mirror(
+        symbols: @mutable |catalog|::ProjectSymbolCatalog,
+        response: @mutable |promotion|::ProjectItemsPromoteSymbolResponse,
+        locator: @|locators|::ProjectSymbolLocator,
+        name: @[u8],
+        layout: @[u8]
+    ) {
+        let module_name: @[u8] = |locators|::project_symbol_locator_get_focus_module_name(locator);
+        let offset: u64 = |locators|::project_symbol_locator_get_focus_address(locator);
+        match module_name.length > 0 {
+            true -> {
+                let placed: bool8 = |layouts|::place(symbols, module_name, offset, name, layout);
+                match !placed {
+                    true ->
+                        |promotion|::project_items_promote_symbol_response_set_status_message(
+                            response,
+                            "Saved the symbol claim, but could not place the field in the module layout."
+                        ),
+                    false -> {}
+                };
+            },
+            false -> {}
+        };
+    }
+
+    machine refused(
+        response: @mutable |promotion|::ProjectItemsPromoteSymbolResponse,
+        message: @[u8]
+    ) -> Placement {
+        |promotion|::project_items_promote_symbol_response_set_status_message(response, message);
+        Placement { .. }
+    }
+}
+
+public machine link_claim(
+    item: @mutable |project_item|::ProjectItem,
+    symbols: @|catalog|::ProjectSymbolCatalog,
+    position: u64
+) {
+    match position < symbols.symbol_claim_count && position < 128 {
+        true -> {
+            let claim: @|claims|::ProjectSymbolClaim = @symbols.symbol_claims[position];
+            let module_name: @[u8] = |locators|::project_symbol_locator_get_focus_module_name(@claim.locator);
+            let offset: u64 = |locators|::project_symbol_locator_get_focus_address(@claim.locator);
+            let chosen: @[u8] = |claims|::project_symbol_claim_get_display_name(claim);
+            link_promoted_address(item, symbols, module_name, offset, chosen);
+        },
+        false -> {}
+    };
+}
 
 // A typed request can revisit a symbol created by an earlier promotion.
 // Resolve on a private copy and never treat the first link of a longer
@@ -79,6 +323,7 @@ public machine link_promoted_address(
 }
 
 public data ExistingSymbol [copy] {
+    case Insert;
     case Reuse;
     case Overwrite;
     case Conflict;

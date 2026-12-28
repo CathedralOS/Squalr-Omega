@@ -430,17 +430,29 @@ with the Menu key or Shift+F10. Runtime actions are pending.
 
 Explorer and Output share the engine's symbol promotion executor.
 The [pinned promotion service](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine/src/services/projects/project_item_symbol_promotion.rs)
-compares the name, layout and locator before counting reuse. The Omega
-port applies that comparison to both module fields and absolute claims.
-On a module-relative address it replaces a numeric offset with the name
+compares the name, layout and locator before counting reuse. Omega stores
+both absolute and module-relative addresses as claims. A new claim records
+`source.project_item_path` and `source.project_item_type`. Exact reuse keeps
+the saved metadata. Other names in the same scope, including module fields,
+reserve their spelling. A collision takes the first free decimal suffix
+starting at `_0`.
+
+For a module-relative address the port replaces a numeric offset with the name
 only when that name resolves back to the original offset. It preserves
 the stored pointer size. A conflicting entry stays unchanged until an
 explicit overwrite. Explorer retries the captured paths after confirmation
 and rejects a stale tree revision. A mixed selection containing a symbolic
 address can offer stripping but cannot promote the other rows.
 
-The port currently handles direct addresses. Rust also supports resolving
-pointer targets and placing fields within nested layouts. The port retains
+The module root grows to cover the promoted field. Placement follows the
+smallest enclosing child layout, breaking ties by layout ID. Arrays use
+the offset within the element. A field at the same offset can be replaced.
+A partial overlap leaves the other field intact and reports a warning
+while the claim is saved. The port uses the existing module size and the
+field's end offset. Rust also considers the loaded module size.
+
+The port currently handles direct addresses. Rust also resolves pointer
+items. Claim metadata values can hold a 512-byte path. The port retains
 the 64-path request limit, 32-conflict response limit and 256-byte conflict
 key limit. If the full set cannot be displayed, Explorer reports the limit
 and suppresses the overwrite prompt.
