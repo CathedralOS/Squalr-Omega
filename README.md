@@ -1966,7 +1966,8 @@ UTF-8 labels through `DrawTextW`. Glyph coverage depends on the installed
 fonts.
 The desktop currently implements the process list, project selector and tree,
 Element Scanner, Details Viewer, Symbol Tree, Symbol Layout Editor, Symbol
-Resolvers, Output, Plugins and Settings. Linux also has a read-only Memory Viewer.
+Resolvers, Output, Plugins and Settings. Linux also has read-only Memory
+Viewer and Code Viewer panes.
 
 Open **Memory Viewer** after selecting a process. Enter a hexadecimal
 address with or without `0x` and press Enter or click the arrow. An
@@ -1981,6 +1982,15 @@ eight bytes. A failed read appears as `??`. Drag the divider to change the
 column widths. In a narrow pane, use the arrows beside **Bytes** to pan
 both columns. The address at the left follows the first visible byte.
 The current query returns up to 64 pages.
+
+**Code Viewer** uses the selected process architecture and the enabled
+instruction plugin. Use the address box to center a nearby instruction.
+The footer shows the full page and the 4 KiB window being decoded. Use
+the wheel or scrollbar to move within that window. Enter another address
+to move the window within a larger page. Click and drag to select a range,
+or use Shift with Up or Down. The **Jumps** column connects visible
+instructions to their destinations when the plugin supplies targets.
+Drag the divider between **Bytes** and **Assembly** to resize the columns.
 
 On Windows and Linux, **Process Selector** starts loading in the background
 when the desktop opens. Check **Windowed** to show only programs with windows.
@@ -2142,6 +2152,15 @@ short reads, refresh, failed reads and detach.
 ```sh
 omega build --profile desktop_memory_check --build-dir build/desktop-memory squalr/build.omg
 ./build/desktop-memory/omega-program
+```
+
+The Linux Code Viewer check uses supplied instruction bytes. It checks
+decoding across chunk boundaries, plugin changes, selection, navigation,
+unreadable data and the rendered jump gutter.
+
+```sh
+omega build --profile desktop_code_check --build-dir build/desktop-code squalr/build.omg
+./build/desktop-code/omega-program
 ```
 
 The Linux project check saves a filtered range from the second page,
