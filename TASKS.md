@@ -85,6 +85,8 @@ and upstream.json.
   Wayland compositors.
   Verify resizing down to the 512 × 256 minimum client size, drag
   cancellation and double clicks on macOS.
+  Verify dragging a restored and a maximized window by the title bar
+  on Windows, including double-clicking to toggle maximize after a drag.
   Preserve the X11 selection when a suspended `xclip` owner replies after
   the reader has timed out or Squalr has closed.
   Verify live editor copy and paste on Windows and macOS.

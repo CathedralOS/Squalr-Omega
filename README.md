@@ -812,7 +812,10 @@ row of a 64-bit page and clicks the track to return to the first row.
 It scrolls the interpretation panel independently, then checks that the
 panel clamps its position when a short read removes the numeric rows.
 It checks the grid menu and typed add buttons, including cancelled
-presses and releases after the selected process changes.
+presses and releases after the selected process changes. The frame check
+also exercises move requests, double-click maximize and button cancellation.
+It checks the requests Squalr sends. Verifying the window manager's
+response requires dragging a live window.
 Exit code 0 means all frames passed. Exit code 77 means the window could
 not open. The check leaves projects and settings alone.
 

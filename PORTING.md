@@ -1893,8 +1893,12 @@ uses the original 24-pixel logo, a 32-point bar and three 36-point
 controls. The desktop requests a client frame from Omega's bundled
 `window` package. It handles clicks, capture and cancellation locally
 and delegates native movement, sizing, minimize and maximize to the
-window manager. AppKit mirrors the controls and keeps its own edge
-resizing. Close follows the same shutdown path as File → Exit Squalr.
+window manager. On Windows the first left press in the title area
+starts native move tracking before Squalr takes pointer capture. The
+system tracks the drag threshold. A native double-click still requests
+maximize or restore. Linux waits for motion beyond three logical pixels.
+AppKit uses the original press, mirrors the controls and keeps its own
+edge resizing. Close follows the same shutdown path as File → Exit Squalr.
 The software surface is opaque. It cannot make the outside corners
 transparent. The client clip, hit testing and cursor use the same
 logical origin inside the frame at each zoom level.
