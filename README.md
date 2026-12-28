@@ -365,9 +365,14 @@ Settings and project preferences live beside the executable. With a fresh
 build directory and a dedicated `projects_root` in `project_settings.json`,
 try `project create -n Sample`, `project open -n Sample`, `project save`
 and `project export` in one session. Check for `Sample/project.json` and
-`Sample/export/Sample.json` under the configured root. Use a project name
-or path for opening. Folder dialogs and opening the export folder are
-unavailable in the Windows CLI.
+`Sample/export/Sample.json` under the configured root.
+
+Use `project open -b` or `project open --open-file-browser` to choose the
+folder containing `project.json`. The selection takes precedence over
+`-p` and `-n`. Cancel leaves the current project open. Use
+`project export -o` or `project export --open-export-folder` to show the
+export folder in Explorer after a successful write. If Explorer cannot
+open the folder, the export still succeeds.
 
 To check that project items and symbols survive a restart, enter these
 commands with the sample project open.
