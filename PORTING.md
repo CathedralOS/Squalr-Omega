@@ -1568,6 +1568,12 @@ The cache covers the viewport of the largest supported software surface.
 The page offset and selection endpoints stay 64-bit throughout navigation.
 Changing or detaching the process clears the cache even in a hidden tab.
 
+The [selection limit](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/memory_viewer/view_data/memory_viewer_view_data.rs#L1244-L1257)
+is 2 MiB inclusive in either direction from the anchor. Keyboard navigation
+tracks the cursor separately from the active selection endpoint. Select All
+leaves the scroll position unchanged and places the cursor at the page start.
+Escape clears the grid selection or cancels the active address or page input.
+
 The [vertical scrollbar](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/memory_viewer/memory_viewer_view.rs#L748-L757)
 tracks the first visible row. The software renderer snaps to whole
 20-pixel rows. Dragging or pressing the track moves both byte columns
