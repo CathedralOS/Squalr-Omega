@@ -66,8 +66,7 @@ and upstream.json.
   combined selections, remaining field types and live value updates. Add
   memory and code viewer commands for items and symbols.
   Connect live item previews to virtual snapshots. Port activation to
-  Windows and the project store to macOS. Lift the Windows process
-  display name limit and match Unicode case folding in provider name queries.
+  Windows and the project store to macOS.
   Connect plugin changes to process activation.
   Verify interactive terminal modes and resize events on macOS and
   ARM64 hosts.
