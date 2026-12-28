@@ -95,8 +95,11 @@ and upstream.json.
   Move scans, result refreshes and freeze updates off the desktop event thread.
   Enable scans on Windows and macOS when
   the native providers support opening and reading a process.
-  Implement the remaining Memory Viewer, Code Viewer,
-  Debugger Trace and Pointer Scanner panes.
+  Move Memory Viewer reads off the event thread, lift the 64-page and
+  module limits and enable Windows and macOS byte providers.
+  Finish Memory Viewer editing, clipboard and project actions, array and
+  pointer interpretations, long selections and the vertical scrollbar.
+  Implement Code Viewer, Debugger Trace and Pointer Scanner.
   Connect plugin changes to process activation and engine events.
   Support keyboard navigation in the remaining panes,
   IME composition and Linux, macOS and Windows ARM64 presentation.
