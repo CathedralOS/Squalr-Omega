@@ -1887,8 +1887,10 @@ To check the desktop Process Selector on Windows or Linux, run
 `build/desktop-process/squalr.exe` on Windows or `build/desktop-process/squalr`
 on Linux. The check starts with a single slot,
 grows the list and looks up its own executable. It samples row colors on
-hover, press, drag outside, refresh and release. It also checks the Windowed
-filter, icon batching and retries. It changes the requested list before
+hover, press, drag outside, refresh and release. It samples two frames of
+the loading indicator, checks mouse and keyboard input during refresh
+and verifies that cached shortcut rows stay usable. It also checks the
+Windowed filter, icon batching and retries. It changes the requested list before
 collecting the background reply, checks that icons appear only after the
 worker joins and rejects a late icon for a reopened selection. It also
 checks shutdown with a job in flight. On both platforms it opens its own
@@ -1908,8 +1910,9 @@ drawing failure, 4 a failed filtered query, 5 an invalid windowed row,
 6 an incorrect response to selection, 7 a batching or retry failure,
 8 a bad PID or icon failure, 9 stale cache entries after refresh,
 10 incorrect shortcut row feedback, 11 a missing-icon fallback failure,
-12 a shortcut refresh that failed or disturbed the full list and
-13 a background list, icon or shutdown failure.
+12 a shortcut refresh that failed or disturbed the full list,
+13 a background list, icon or shutdown failure, 14 incorrect loading
+behavior in the pane and 15 incorrect loading behavior in the shortcut.
 
 To check the Windows project reader, run
 `omega build --profile desktop_project_check --build-dir build/desktop-project squalr/build.omg` and then
@@ -2199,10 +2202,13 @@ the initial preview.
 
 On Windows and Linux, **Process Selector** starts loading in the background
 when the desktop opens. Check **Windowed** to show only programs with windows.
-The last list for each filter stays visible during refresh. Click Refresh
-or press F5 to pick up changes. A partial list is marked in the toolbar.
+Click Refresh or press F5 to pick up changes. A spinner replaces the rows
+while the pane refreshes. You can still switch filters or refresh again.
+A partial list is marked in the toolbar.
 The **Select a process** shortcut below the menus refreshes just the
-windowed programs. You can select a newly opened program there without
+windowed programs. Cached entries stay selectable during refresh. If the
+list is empty, a spinner appears below Detach when connected or at the top
+of the list otherwise. You can select a newly opened program there without
 changing the full list or losing your place in it. When **Windowed** is
 checked, the shortcut and pane refresh together.
 On Linux and Windows, double-click a row in the pane or choose a program from the

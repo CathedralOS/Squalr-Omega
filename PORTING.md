@@ -1731,8 +1731,16 @@ even if the shortcut needs a larger buffer or its query fails. When
 Windowed is checked, the pane and shortcut use the same filtered result.
 Like the [pinned selector](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/process_selector/process_selector_view.rs#L23-L28),
 the desktop starts the full list in the background at startup. Switching
-filters resets the scroll position and uses the most recent matching
-snapshot while the next query runs.
+filters resets the scroll position. A spinner replaces the rows and
+scrollbar from the time the pane requests a list until the reply arrives.
+The toolbar remains active. The shortcut keeps cached entries selectable
+and shows a spinner in a 32-point row only when waiting with an empty
+list. Detach stays above that row when connected.
+
+The software renderer draws the [egui 0.33.3 spinner](https://github.com/emilk/egui/blob/0.33.3/crates/egui/src/widgets/spinner.rs)
+as an antialiased arc with round caps. The desktop uses the process
+worker's existing wakeups to update the animation at most 25 times per
+second while visible.
 
 The desktop runs one process worker at a time. The worker has private
 provider state and its own page buffer. The UI checks for completion
