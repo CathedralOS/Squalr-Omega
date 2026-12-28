@@ -56,6 +56,12 @@ Use a matching Omega compiler and bundled library that include
 The GUI, TUI and CLI share this storage API. Older libraries return an
 `extent` from the virtual memory host and cannot build these packages.
 
+Use [Omega's named application builds](https://github.com/CathedralOS/Omega/pull/29550)
+for the commands below. A normal build produces `squalr`, `squalr_cli` or
+`squalr_tui` in the selected build directory. On Windows each name ends
+in `.exe`. Use a separate `--build-dir` for a test profile that shares
+the app's product name so it doesn't replace the interactive executable.
+
 The portable verification harness lives in `tools/verify/` and runs directly
 through `omega run`. Supply an Omega executable built from the checkout you are
 testing; it must retain access to that checkout's bundled library. Prefer
@@ -125,10 +131,10 @@ They also cover deleted results and rescanning across regions.
 
 ```bash
 omega build --profile region_scans --build-dir build/region-scans squalr-tests/build.omg
-./build/region-scans/omega-program
+./build/region-scans/squalr_region_scans
 ```
 
-On Windows run `build\region-scans\omega-program.exe`.
+On Windows run `build\region-scans\squalr_region_scans.exe`.
 
 The instruction checks assemble source with Squalr's plugins and decode the
 resulting bytes with [Silicon](https://github.com/CathedralOS/Silicon/tree/ab82d4012e681accce4da032c1bb8517fd29e555).
@@ -172,9 +178,9 @@ working directory. Use a fresh directory for each run.
 ```bash
 omega build --profile settings_storage --build-dir build/settings-storage squalr-cli/build.omg
 scratch=$(mktemp -d)
-cp build/settings-storage/omega-program "$scratch/"
+cp build/settings-storage/squalr_cli_settings_storage "$scratch/"
 printf '%s\n' '{"debug_engine_request_delay_ms":17}' > "$scratch/settings-storage-check.json"
-"$scratch/omega-program"
+"$scratch/squalr_cli_settings_storage"
 ```
 
 The CLI launch tests cover command arguments, long quoted plugin IDs,
@@ -196,7 +202,8 @@ omega build --build-dir build/json-diagnostics squalr-engine-api/tests.omg
 ./build/json-diagnostics/omega-program
 ```
 
-On Windows run `build/json-diagnostics/omega-program.exe`.
+This standalone test file has no application declaration, so it keeps
+Omega's default filename. On Windows run `build/json-diagnostics/omega-program.exe`.
 
 The `HttpRequests` tests use the CLI decoder and HTTP error writer. They
 check the command values and complete JSON error bodies, including requests
@@ -215,10 +222,10 @@ followed by invalid input.
 
 ```bash
 omega build --build-dir build/http-catalogs --build-input catalog_tests.omg --build-input tests/http_catalogs.omg --build-input src/http_ipc/config_requests.omg --build-input src/http_ipc/plugin_requests.omg --build-input src/http_ipc/settings_requests.omg --build-input src/http_ipc/request_error.omg squalr-cli/catalog_tests.omg
-./build/http-catalogs/omega-program
+./build/http-catalogs/squalr_cli_http_catalogs
 ```
 
-On Windows run `build/http-catalogs/omega-program.exe`. The `http_results`
+On Windows run `build/http-catalogs/squalr_cli_http_catalogs.exe`. The `http_results`
 profile also runs both suites alongside the response and session checks.
 
 The HTTP result tests cover task listing and cancellation, registry reads,
@@ -251,10 +258,10 @@ line at 16 KiB, with the first body bytes in the final read.
 
 ```bash
 omega build --profile http_results --compare-tests --build-dir build/http-results squalr-cli/build.omg
-./build/http-results/omega-program
+./build/http-results/squalr_cli_http_results
 ```
 
-On Windows run `build/http-results/omega-program.exe`.
+On Windows run `build/http-results/squalr_cli_http_results.exe`.
 
 The project property tests clone, rename, save and reload an item that
 contains a union and an empty struct. They also cover escaped Unicode
@@ -280,7 +287,7 @@ two unrelated typed readers return the response. The test requires a fresh
 
 ```bash
 omega build --profile project_storage --build-dir build/project-storage squalr-tests/build.omg
-./build/project-storage/omega-program
+./build/project-storage/squalr_project_storage
 ```
 
 The Linux command storage profile supplies eight zero bytes to a standalone
@@ -297,7 +304,7 @@ stopped and missing sessions.
 
 ```bash
 omega build --profile command_storage --target linux_x86_64 --build-dir build/command-storage squalr-tests/build.omg
-./build/command-storage/omega-program
+./build/command-storage/squalr_command_storage
 ```
 
 The Linux process icon profile sends requests through a standalone session.
@@ -307,7 +314,7 @@ separate check copies RGBA pixels into the same response storage.
 
 ```bash
 omega build --profile process_icons --build-dir build/process-icons squalr-tests/build.omg
-./build/process-icons/omega-program
+./build/process-icons/squalr_process_icons
 ```
 
 ### Compare saved projects
@@ -341,8 +348,8 @@ and a general settings object containing `debug_engine_request_delay_ms`.
 
 ```bash
 omega build --target linux_x86_64 --build-dir build/cli-check squalr-cli/build.omg
-build/cli-check/omega-program -V
-build/cli-check/omega-program settings general list
+build/cli-check/squalr_cli -V
+build/cli-check/squalr_cli settings general list
 ```
 
 Build Rust `squalr-cli` from the exact revision in [upstream.json](upstream.json)
@@ -385,14 +392,14 @@ root=$PWD
 (
   cd "$work" || exit 1
   export HOME="$work" XDG_CONFIG_HOME="$work/.config"
-  "$root/tools/verify-cli-e2e/build/omega-program" \
-    --rust-bin "$RUST_CLI" --omega-bin "$root/squalr-cli/build/omega-program" \
+  "$root/tools/verify-cli-e2e/build/squalr_verify_cli_e2e" \
+    --rust-bin "$RUST_CLI" --omega-bin "$root/squalr-cli/build/squalr_cli" \
     --subject-bin "$work/subject" --work-dir "$work" --port 48501
 )
 ```
 
 To test the verifier's file search on its own, run
-`tools/verify-cli-e2e/build/omega-program --self-test --work-dir "$work"`.
+`tools/verify-cli-e2e/build/squalr_verify_cli_e2e --self-test --work-dir "$work"`.
 It creates a temporary file, checks a marker split across the 128 KiB
 boundary and another at the end of the file, and rejects a near match.
 The batch fixture reads that file once into pages sized from the open file
@@ -568,7 +575,7 @@ Five seconds without data also cancels it and leaves the selection intact.
 
 ```sh
 omega build --target linux_x86_64 --build-dir build/desktop squalr/build.omg
-build/desktop/omega-program
+build/desktop/squalr
 ```
 
 #### macOS desktop
@@ -613,7 +620,7 @@ that the clipboard owner can still answer.
 
 ```sh
 omega build --target linux_x86_64 --profile desktop_clipboard --build-dir build/clipboard squalr/build.omg
-build/clipboard/omega-program
+build/clipboard/squalr
 ```
 
 For the Mac clipboard check, use an isolated login session. Build with
@@ -636,7 +643,7 @@ to run the checks another way.
 | Build a standalone Linux x86-64 check | `build --profile native_input --target linux_x86_64 --build-dir build/window-input` |
 
 The `native_input` profile supports x86-64 and ARM64 on Windows, Linux and
-macOS. Run `build/window-input/omega-program` (on Windows, `omega-program.exe`)
+macOS. Run `build/window-input/squalr_input` (on Windows, `squalr_input.exe`)
 on the selected host. Exit code 0 means all input checks passed.
 The executable needs neither a display nor an Omega installation.
 
@@ -649,7 +656,7 @@ window could not open.
 
 ```sh
 omega build --target linux_x86_64 --build-dir build/window-frame --build-input frame_tests.omg --build-input display_dependency.omg --build-input src/ui/viewport.omg --build-input src/ui/linux_display.omg --build-input src/ui/windows_display.omg --build-input src/ui/geometry.omg --build-input src/ui/dpi.omg --build-input window_dependency.omg --build-input src/ui/draw/frame_presentation.omg --build-input src/ui/window_startup.omg --build-input tests/window_frame.omg squalr/frame_tests.omg
-build/window-frame/omega-program
+build/window-frame/squalr_window_frame
 ```
 
 To verify the desktop renderer on Linux, run this in a Wayland or X11 session
@@ -659,7 +666,7 @@ Install fonts for the scripts you want to display.
 
 ```sh
 omega build --target linux_x86_64 --profile desktop_render --build-dir build/desktop-render squalr/build.omg
-build/desktop-render/omega-program
+build/desktop-render/squalr
 ```
 
 On a Mac, install the [Homebrew Pango package](https://formulae.brew.sh/formula/pango)
@@ -676,7 +683,7 @@ build/desktop-render/squalr.app/Contents/MacOS/squalr
 ```
 
 The same profile builds for `linux_arm64` and `windows_x86_64`. On Windows
-run `build/desktop-render/omega-program.exe`. It checks clipping, text and
+run `build/desktop-render/squalr.exe`. It checks clipping, text and
 fractional scale boundaries. It opens Help → About and checks the toolbar,
 footer, rounded card, logo and buttons. It closes the panel on button
 release and renders the docked desktop at 96 and 144 DPI. It samples
@@ -726,7 +733,7 @@ Exit code 0 means all frames passed. Exit code 77 means the window could
 not open. The check leaves projects and settings alone.
 
 On Windows x86-64, run `omega build squalr/build.omg` and open
-`squalr/build/omega-program.exe`. The default layout has four groups.
+`squalr/build/squalr.exe`. The default layout has four groups.
 Choose **File → Select Project** to bring Project Explorer into view.
 If a project is already open, it stays open. **File → Export Project
 as Table...** writes the open project to `export/<project name>.json`
@@ -1686,8 +1693,8 @@ Run `omega build --compare-tests squalr/build.omg` to check the layout,
 keyboard navigation, scrolling, label conversion, DPI scaling and hit areas.
 The Windows check also samples the Settings check mark, slider and menu
 when the dock is too short to fit all the options. Build it with
-`omega build --profile desktop_check squalr/build.omg` and run
-`squalr/build/omega-program.exe`. Exit code 0 confirms the split preview,
+`omega build --profile desktop_check --build-dir build/desktop-check squalr/build.omg` and run
+`build/desktop-check/squalr.exe`. Exit code 0 confirms the split preview,
 tab insertion marker, maximize and restore buttons, and checkbox rendering
 and engine readback after moving Settings. It checks that an invalid scanner
 value keeps its red underline inside the focus outline and that Backspace
@@ -1722,7 +1729,7 @@ To exercise the GUI folder picker separately on Linux or macOS, run
 
 ```sh
 omega build --target linux_x86_64 --profile desktop_folders --build-dir build/folders squalr/build.omg
-build/folders/omega-program
+build/folders/squalr
 ```
 
 Use a desktop session with Zenity or KDialog on Linux. On macOS, use
@@ -1734,8 +1741,8 @@ It leaves the project and settings untouched. The interactive desktop
 currently runs on Windows and Linux.
 
 To check the desktop Process Selector on Windows or Linux, run
-`omega build --profile desktop_process_check squalr/build.omg` and then
-`squalr/build/omega-program.exe` on Windows or `squalr/build/omega-program`
+`omega build --profile desktop_process_check --build-dir build/desktop-process squalr/build.omg` and then
+`build/desktop-process/squalr.exe` on Windows or `build/desktop-process/squalr`
 on Linux. The check starts with a single slot,
 grows the list and looks up its own executable. It samples row colors on
 hover, press, drag outside, refresh and release. It also checks the Windowed
@@ -1747,9 +1754,9 @@ entry, selects it again and detaches. It checks the pane and engine agree.
 It checks the pressed tint on both Detach and the process rows, including
 scrolling another row into the pressed position.
 To verify a real icon, pass the PID of a running application with an icon.
-Run `squalr/build/omega-program.exe $PID` in PowerShell. On Linux, run
+Run `build/desktop-process/squalr.exe $PID` in PowerShell. On Linux, run
 `htop` in another terminal with its desktop entry and icon installed, then
-run `squalr/build/omega-program "$(pgrep -n -x htop)"`.
+run `build/desktop-process/squalr "$(pgrep -n -x htop)"`.
 The check scrolls to that row and samples its icon in the pane, the
 popup and the closed field. It also checks that the selected icon
 survives list refresh and clears on detach. The icon drawing check
@@ -1763,8 +1770,8 @@ drawing failure, 4 a failed filtered query, 5 an invalid windowed row,
 13 a background list, icon or shutdown failure.
 
 To check the Windows project reader, run
-`omega build --profile desktop_project_check squalr/build.omg` and then
-`squalr/build/omega-program.exe` from the repository root. The check reads
+`omega build --profile desktop_project_check --build-dir build/desktop-project squalr/build.omg` and then
+`build/desktop-project/squalr.exe` from the repository root. The check reads
 `squalr/tests/fixtures/project_selector`. It verifies Unicode folder names,
 skipping missing and invalid metadata, selection across changes to the
 list and refreshing against a missing directory. It uses the fixture paths
@@ -1797,7 +1804,7 @@ Windows Shell, checks cancellation and malformed paths, then opens and
 closes the project with no saved rows. No dialog appears during the check.
 
 To exercise Windows project edits, build with
-`omega build --profile desktop_project_edit_check squalr/build.omg`.
+`omega build --profile desktop_project_edit_check --build-dir build/desktop-project-edit squalr/build.omg`.
 Run the executable in a fresh scratch directory with a short absolute
 path so Windows can create the long fixture's project directory.
 The scratch directory should contain only `project_settings.json` with
@@ -1922,8 +1929,8 @@ loads the original path with and without a final backslash and checks
 the full 512-byte item directory path.
 
 For a Windows DPI check, build with
-`omega build --profile desktop_dpi_check squalr/build.omg` and run
-`squalr/build/omega-program.exe`. The check creates a hidden window on
+`omega build --profile desktop_dpi_check --build-dir build/desktop-dpi squalr/build.omg` and run
+`build/desktop-dpi/squalr.exe`. The check creates a hidden window on
 the current monitor, verifies the title and visibility, then draws offscreen
 at 100%, 125%, 150%, 175% and 200%. It also checks 90% and 110% zoom in
 one fixed client size and renders full frames at 20% and 500%.
@@ -1938,7 +1945,7 @@ At each scale it checks caret placement, reverse selection, word and
 line selection, and horizontal scrolling.
 
 For a restart check on Windows, Linux or macOS, build with
-`omega build --profile desktop_layout_check squalr/build.omg`. Run the
+`omega build --profile desktop_layout_check --build-dir build/desktop-layout squalr/build.omg`. Run the
 program twice from a fresh, writable build directory. On macOS the
 executable is `squalr.app/Contents/MacOS/squalr` inside the build directory.
 Linux and macOS use the renderer's Cairo and PangoCairo libraries.
@@ -2142,7 +2149,7 @@ and freeze flags across a reversed selection and rejects a stale edit.
 
 ```sh
 omega build --profile desktop_scan_check --build-dir build/desktop-scan squalr/build.omg
-./build/desktop-scan/omega-program
+./build/desktop-scan/squalr
 ```
 
 The Linux Memory Viewer check uses supplied pages and an offscreen
@@ -2151,7 +2158,7 @@ short reads, refresh, failed reads and detach.
 
 ```sh
 omega build --profile desktop_memory_check --build-dir build/desktop-memory squalr/build.omg
-./build/desktop-memory/omega-program
+./build/desktop-memory/squalr
 ```
 
 The Linux Code Viewer check uses supplied instruction bytes. It checks
@@ -2160,7 +2167,7 @@ unreadable data and the rendered jump gutter.
 
 ```sh
 omega build --profile desktop_code_check --build-dir build/desktop-code squalr/build.omg
-./build/desktop-code/omega-program
+./build/desktop-code/squalr
 ```
 
 The Linux project check saves a filtered range from the second page,
@@ -2169,7 +2176,7 @@ Run it in a fresh directory. It refuses to reuse `scan_project_check`.
 
 ```sh
 omega build --profile desktop_scan_project_check --build-dir build/desktop-scan-project squalr/build.omg
-program="$PWD/build/desktop-scan-project/omega-program"
+program="$PWD/build/desktop-scan-project/squalr"
 work=$(mktemp -d) && (cd "$work" && "$program")
 ```
 
@@ -2182,8 +2189,8 @@ mouse release. Plugin activation remains open.
 Use an Omega compiler with the [provider result fix](https://github.com/CathedralOS/Omega/pull/25047)
 and [cycle termination fix](https://github.com/CathedralOS/Omega/pull/25077).
 Build the shell with `omega build --build-dir build/tui squalr-tui/build.omg`.
-From an interactive terminal, launch `build/tui/omega-program.exe` on
-Windows or `build/tui/omega-program` on Linux.
+From an interactive terminal, launch `build/tui/squalr_tui.exe` on
+Windows or `build/tui/squalr_tui` on Linux.
 
 The shell displays the active workspace, its focus order and the focused pane.
 It accepts VT sequences for F1–F7, Tab, Shift+Tab and Ctrl+Q or Ctrl+C.
@@ -2245,8 +2252,8 @@ omega run --profile project_rows_check --target linux_x86_64 --psi-work-budget 1
 ```
 
 To check the Windows process selector, build with
-`omega build --profile process_list_check --target windows_x86_64 squalr-tui/build.omg`
-and run `squalr-tui/build/omega-program.exe` under its original name. It
+`omega build --profile process_list_check --build-dir build/tui-process-list --target windows_x86_64 squalr-tui/build.omg`
+and run `build/tui-process-list/squalr_tui.exe` under its original name. It
 looks up its own row by PID, filters by name, checks selection after
 refresh and opens its own process. It checks the target architecture,
 keeps the process open after a failed selection and closes the handle.
@@ -2256,8 +2263,8 @@ bindings](https://github.com/CathedralOS/Omega/pull/23469) and the
 [borrow lifetime fix](https://github.com/CathedralOS/Omega/pull/23753).
 
 To check the Windows project selector and tree without a console, build with
-`omega build --profile project_list_check squalr-tui/build.omg`. Run
-`squalr-tui/build/omega-program.exe` with `squalr-tui/tests/fixtures/project_list`
+`omega build --profile project_list_check --build-dir build/tui-project-list squalr-tui/build.omg`. Run
+`build/tui-project-list/squalr_tui.exe` with `squalr-tui/tests/fixtures/project_list`
 as its working directory. Exit code 0 confirms that a short buffer yields
 the full count without displaying a partial list. It also checks filtering,
 selection after refresh, canceling name edits and handling an empty selection.
