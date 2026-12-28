@@ -279,19 +279,24 @@ omega build --profile project_details --compare-tests squalr-tests/build.omg
 ```
 
 To exercise on-disk loading, saving, directory traversal, project export
-and symbol registry updates on Linux or macOS without starting the scan workers,
-run the storage profile. It saves an item with four 4096-byte Unicode
+and symbol registry updates on Windows, Linux or macOS without starting
+the scan workers, run the storage profile. It saves an item with four 4096-byte Unicode
 fields and reloads it both directly and through the nested project tree.
 It also reloads a 256-path manifest larger than 128 KiB and rejects
 trailing data beyond that boundary. A nested property test publishes a
 structured value, reuses the source, and checks the original bytes after
-two unrelated typed readers return the response. The test requires a fresh
-`/tmp/squalr_portable_project_info_dir` and refuses to reuse an existing path.
+two unrelated typed readers return the response.
 
 ```bash
 omega build --profile project_storage --build-dir build/project-storage squalr-tests/build.omg
 ./build/project-storage/squalr_project_storage
 ```
+
+On Windows run `.\build\project-storage\squalr_project_storage.exe`.
+The test creates `squalr_portable_project_info_dir` in the current directory
+on Windows and under `/tmp` on Unix. The full `squalr-tests` executable
+also creates `squalr_portable_settings` in the same location. Both tests
+refuse to reuse existing directories. Run one copy at a time per location.
 
 The Linux command storage profile supplies eight zero bytes to a standalone
 engine. It checks that unused buffer slots contribute no results and that

@@ -2785,6 +2785,13 @@ must return an empty listing before Squalr writes its metadata. The
 initial save writes `project.json`. Opening the project creates the
 missing `project_items` directory, as in the pinned serializer.
 
+The shared [project loader](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-projects/src/project/serialization/project_serialization.rs)
+stages the tree before publishing it. Linux and macOS use directory
+descriptors to open each child relative to its parent. Windows uses the
+same queued directory walk as the desktop project selector. Each directory
+stream closes before the next opens. Both paths clear pending work on
+failure so a second open can reuse the same staging storage.
+
 If an item’s parent cannot be created, the port reports failure before
 inserting the item. The pinned CLI can leave the rejected item in the
 open project until it is reloaded. Both leave the saved project unchanged.
