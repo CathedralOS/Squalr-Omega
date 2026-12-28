@@ -1361,6 +1361,14 @@ commas or hyphens. Instruction types have a one-byte unit. The engine's
 existing comparison rule requires equality for longer values in either
 format. This validates editor input only. It does not execute a scan.
 
+The ARM32 assembler intentionally corrects a sign error in the
+[pinned Rust encoder](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/plugins/squalr-plugin-instructions-arm/src/instruction_set.rs#L695-L707).
+Rust sets bit 23 in both base opcodes before combining the direction
+and magnitude. That encodes `ldr r3, [r9, #-12]` as an addition. Omega
+leaves the bit clear for negative offsets and sets it for zero and
+positive offsets. The Silicon decoder checks both directions for
+word loads and stores in `tools/verify-instructions`.
+
 The [mode dropdown](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/scanner/element_scanner_toolbar_view.rs)
 uses 28-pixel rows. Each value editor has a 32-point format button
 beside the draft, as in the [pinned value box](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/data_value_box/data_value_box_view.rs).
