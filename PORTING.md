@@ -1719,8 +1719,7 @@ reserve space for an optional icon. The [full list keeps provider order](https:/
 The windowed list sorts by ASCII case-insensitive name and then PID.
 The port sorts an index and paints only the visible rows. The entry,
 order and icon buffers grow together when a full query reports too many rows.
-An incomplete window walk or a truncated name can produce a partial
-list even with spare capacity.
+An incomplete window walk can produce a partial list even with spare capacity.
 
 The [pinned shortcut](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/main_window/main_shortcut_bar_view.rs#L179)
 requests only windowed programs. A full refresh supplies both views
@@ -2506,11 +2505,22 @@ the snapshot fits, then marks the owners of visible top-level windows.
 It applies the request filters before the row limit. The TUI filters the
 returned rows locally as the search changes.
 
-The pane reports a partial list if storage cannot grow, the window walk
-is incomplete or a name exceeds the 256-byte display field. The displayed
-prefix ends on a UTF-8 character boundary. The TUI
-uses ASCII case folding like the pinned Rust pane. The provider also uses
-ASCII for case-insensitive requests, where Rust uses Unicode lowercase.
+The pane reports a partial list if storage cannot grow or the window walk
+is incomplete. The shared process name owns up to 777 UTF-8 bytes. This
+covers the complete name returned by [Omega's Tool Help reader](https://github.com/CathedralOS/Omega/blob/799ac123573216703fc4532da125b09b985d8a79/source/library/system/process_list/platforms/windows/tool_help.omg).
+The field holds 260 UTF-16 units including the terminator. Each remaining
+unit needs at most three UTF-8 bytes, and supplementary characters take
+four bytes for two units. Keeping the name in the row increases storage
+per entry and lets a selection outlive the source snapshot without a
+separate allocation for every string.
+
+The [Windows provider](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-targets-native/src/process_query/windows/windows_process_query.rs#L289-L298)
+lowercases the search term once and each complete candidate before the
+substring comparison. This preserves context for Greek final sigma and
+supports mappings that change the byte length. Case-sensitive searches
+compare the original bytes. The [Linux provider](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-targets-native/src/process_query/linux/linux_process_query.rs#L256-L266)
+and local TUI search retain ASCII-only matching. Process list and open
+requests still limit the search term to 256 bytes.
 The TUI leaves `fetch_icons` off, as in the pinned Rust request.
 
 On Linux and Windows, the first successful process open focuses Project Explorer.

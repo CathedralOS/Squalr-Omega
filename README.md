@@ -379,6 +379,11 @@ Run without arguments to keep a session open. Enter
 `process open -n squalr_cli` and `process close` and check that both
 lines name the same process ID. Enter `exit` to quit.
 
+Windows compares process names using Unicode lowercase unless you pass
+`-m` for a case-sensitive search. A short substring can match any part of
+the executable name, including text beyond byte 256. The search term
+itself still has a 256-byte limit.
+
 Use `process list -n explorer.exe -i` or `process list --fetch-icons`
 to request executable icons. A row with an icon reports `has_icon: true`
 and its width and height in pixels. A missing or inaccessible icon leaves
@@ -2494,7 +2499,8 @@ Build the process row check with
 Run `build/tui-process-rows/squalr_tui` on Linux or
 `build/tui-process-rows/squalr_tui.exe` on Windows. It grows the selector
 to hold 16,385 rows and checks PID selection, scrolling, wraparound,
-search and the fallback when the selected process disappears.
+search past byte 256 of a Unicode name and the fallback when the
+selected process disappears.
 
 To check the Windows process selector, build with
 `omega build --profile process_list_check --build-dir build/tui-process-list --target windows_x86_64 squalr-tui/build.omg`
@@ -2507,6 +2513,12 @@ It also switches to windowed rows and checks the query limits. A
 successful run exits with code 0. Use an Omega build with the [Windows system
 bindings](https://github.com/CathedralOS/Omega/pull/23469) and the
 [borrow lifetime fix](https://github.com/CathedralOS/Omega/pull/23753).
+
+For the Unicode check, run a copy of the same test executable named
+with 85 copies of `界` followed by `𐐀-Éİ-ΟΣ-squalr_tui.exe`. The test
+checks its full name before and after selection, including the four-byte
+letter across byte 256. It compares dotted I and final sigma with
+case sensitivity both on and off.
 
 To check the Windows project selector and tree without a console, build with
 `omega build --profile project_list_check --build-dir build/tui-project-list squalr-tui/build.omg`. Run

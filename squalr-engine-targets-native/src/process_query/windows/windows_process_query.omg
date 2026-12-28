@@ -8,6 +8,7 @@ use {system}/virtual_memory/pages.omg;
 use {system}/virtual_memory/virtual_memory.omg as vm;
 use {system}/process_list/process_list.omg as listing;
 use {squalr_engine_api}/src/commands/command_line/args_utils.omg as bytes;
+use {squalr_engine_api}/src/utils/unicode_properties.omg as unicode;
 use {squalr_engine_api}/src/structures/processes/process_info.omg as info;
 use {squalr_engine_targets}/src/process_query/process_query_options.omg as query;
 use {squalr_engine_targets}/src/process_query/process_query_error.omg;
@@ -64,14 +65,13 @@ public machine open_process(
                 _ -> |architecture|::TargetArchitecture::Unknown64Le
             };
             let width: |bitness|::Bitness = |architecture|::target_architecture_get_pointer_width(@target);
-            mutable selected: |opened|::OpenedProcessInfo = |opened|::opened_process_info_new(
-                process.process_id,
-                @process.name[..],
-                process.name_len,
-                handle,
-                width
-            );
-            selected.target_architecture = target;
+            let selected: |opened|::OpenedProcessInfo = |opened|::OpenedProcessInfo {
+                process_id: process.process_id,
+                name: process.name,
+                handle: handle,
+                bitness: width,
+                target_architecture: target
+            };
             |providers|::OpenedProcessResult {
                 outcome: |providers|::ProcessQueryOutcome::Succeeded,
                 info: selected
@@ -265,7 +265,26 @@ machine project(
         |query|::ProcessQueryLimit::Unlimited -> 18446744073709551615u64
     };
     let complete: bool8 = |listing|::ProcessWindowHost::mark_visible(rows, 65536);
-    collect(options, out, @rows[..], names, limit, 0, 0, !complete)
+    // Lowercase the term once for the whole snapshot. A non-ASCII
+    // input scalar takes at least two UTF-8 bytes and maps to at most four.
+    let result: Attempt = match options.search_name {
+        |query|::ProcessNameSearch::Any -> collect(options, out, @rows[..], names, "", limit, 0, 0, !complete),
+        |query|::ProcessNameSearch::Named { name as term, name_len } -> {
+            match {
+                name_len > term.length -> Attempt::Listed { count: 0, truncated: !complete },
+                options.match_case || name_len == 0 -> collect(options, out, @rows[..], names, @term[0..name_len], limit, 0, 0, !complete),
+                _ -> {
+                    mutable lowered: [u8; 512];
+                    let length: u64 = |unicode|::lowercase(@term[0..name_len], @mutable lowered[..]);
+                    match length > 0 && length <= lowered.length {
+                        true -> collect(options, out, @rows[..], names, @lowered[0..length], limit, 0, 0, !complete),
+                        false -> Attempt::Listed { count: 0, truncated: !complete }
+                    }
+                }
+            }
+        }
+    };
+    result
 }
 
 machine collect(
@@ -273,6 +292,7 @@ machine collect(
     out: @mutable [|info|::ProcessInfo],
     rows: @[|listing|::ProcessEntry],
     names: @[u8],
+    term: @[u8],
     limit: u64,
     index: u64,
     count: u64,
@@ -287,13 +307,13 @@ machine collect(
             let row: |listing|::ProcessEntry = rows[index];
             let name: @[u8] = |listing|::name(row, names);
             match {
-                !matches(options, row, name) -> false,
+                !matches(options, row, name, term) -> false,
                 count >= out.length -> true,
                 _ -> {
-                    let length: u64 = prefix(name, 256);
-                    out[count] = |info|::process_info_new_named(row.process_id, name, length, row.has_visible_window);
+                    let entry: |info|::ProcessInfo = |info|::process_info_new_named(row.process_id, name, name.length, row.has_visible_window);
+                    shortened = truncated || entry.name.length < name.length;
+                    out[count] = entry;
                     next_count = count + 1;
-                    shortened = truncated || length < name.length;
                     false
                 }
             }
@@ -302,72 +322,58 @@ machine collect(
     };
     transition {
         full -> Attempt::Listed { count: count, truncated: true },
-        index < rows.length && count < limit -> collect(options, out, rows, names, limit, index + 1, next_count, shortened),
+        index < rows.length && count < limit -> collect(options, out, rows, names, term, limit, index + 1, next_count, shortened),
         _ -> Attempt::Listed { count: count, truncated: truncated }
-    }
-}
-
-// Keep the existing ProcessInfo width without splitting a UTF-8 scalar.
-machine prefix(
-    name: @[u8],
-    end: u64
-) -> u64
-    terminates by end
-{
-    transition {
-        end >= name.length -> name.length,
-        end == 0 || (name[end] & 192u8) != 128u8 -> end,
-        _ -> prefix(name, end - 1)
     }
 }
 
 machine matches(
     options: @|query|::ProcessQueryOptions,
     row: |listing|::ProcessEntry,
-    name: @[u8]
+    name: @[u8],
+    term: @[u8]
 ) -> bool8 {
     let id_matches: bool8 = match options.required_process_id {
         |query|::RequiredProcessId::Any -> true,
         |query|::RequiredProcessId::Required { process_id } -> row.process_id == process_id
     };
-    let matched: bool8 = match id_matches && (!options.require_windowed || row.has_visible_window) {
-        true -> {
-            match options.search_name {
-                |query|::ProcessNameSearch::Any -> true,
-                |query|::ProcessNameSearch::Named { name as term, name_len } -> {
-                    match name_len <= 256 {
-                        true -> contains (name, @term[0..name_len], options.match_case, 0),
-                        false -> false
-                    }
-                }
-            }
-        },
-        false -> false
-    };
-    matched
+    transition {
+        !id_matches || (options.require_windowed && !row.has_visible_window) -> false,
+        term.length == 0 -> true,
+        options.match_case -> contains (name, term, 0),
+        _ -> lowercase_contains(name, term)
+    }
+
+    machine lowercase_contains(
+        name: @[u8],
+        term: @[u8]
+    ) -> bool8 {
+        // Lowercase the whole string before comparing. Context affects
+        // final sigma, and a mapping can change the UTF-8 byte length.
+        // Tool Help has room for 259 non-NUL units, each mapping to at
+        // most four bytes after lowercasing.
+        mutable lowered: [u8; 1036];
+        let length: u64 = |unicode|::lowercase(name, @mutable lowered[..]);
+        transition length > 0 && length <= lowered.length {
+            true -> contains (@lowered[0..length], term, 0),
+            false -> false
+        }
+    }
 
     machine contains(
         name: @[u8],
         term: @[u8],
-        match_case: bool8,
         start: u64
     ) -> bool8
         terminates by (start, name.length) -> |nat|::Nat::BoundedDistance
     {
-        let equal: bool8 = match {
-            term.length == 0 -> true,
-            start >= name.length || term.length > name.length - start -> false,
-            _ -> {
-                let candidate: @[u8] = @name[start..start + term.length];
-                match match_case {
-                    true -> |bytes|::arg_bytes_equal(candidate, term),
-                    false -> |bytes|::arg_bytes_equal_ignore_ascii_case(candidate, term)
-                }
-            }
+        let equal: bool8 = match start < name.length && term.length <= name.length - start {
+            true -> |bytes|::arg_bytes_equal(@name[start..start + term.length], term),
+            false -> false
         };
         transition {
             equal -> true,
-            start < name.length && term.length <= name.length - start -> contains (name, term, match_case, start + 1),
+            start < name.length && term.length < name.length - start -> contains (name, term, start + 1),
             _ -> false
         }
     }
