@@ -62,7 +62,10 @@ and upstream.json.
   `windows_*`) and run native host verification across hosted targets.
 - **TUI.** Add IPC launch and engine event refresh. Complete pane commands,
   summaries and entry lists beyond Plugins, Settings, Process Selector,
-  Output and Project Explorer. Connect Struct Viewer to scan results and support
+  Output and Project Explorer. Connect the scanner editor to scan and
+  collect requests. Query and refresh result pages, display rows and
+  telemetry, and wire up selection, range and result actions.
+  Connect Struct Viewer to scan results and support
   combined selections, remaining field types and live value updates. Add
   memory and code viewer commands for items and symbols.
   Connect live item previews to virtual snapshots. Port activation to

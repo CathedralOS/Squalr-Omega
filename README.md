@@ -2465,6 +2465,29 @@ or `-` to lower it. The limit starts at 200 and ranges from 25 to 2,000.
 With Output focused, `x` and Delete clear the preview. The next refresh
 restores messages from the session history.
 
+Press F2 to edit an **Element Scanner** query. The arrow keys move
+through the ten numeric types. Space and Enter toggle the highlighted
+type. In a narrow terminal, brackets mark selected types. The
+**Scan Results** pane shows the active filters in alphabetical order.
+
+Press Down from the bottom row to edit constraints. Use `a` to add
+one, `x` to remove one, and `[` or `]` to switch rows. Use `m` and
+`M` to cycle comparisons. A second constraint starts at `<=`. Type
+digits, a minus sign or a decimal point. Backspace erases a character
+and Ctrl+U restores zero. Up from the first constraint returns to
+the type grid. Tab focuses the separate results value draft.
+
+With a type selected, `n` resets the engine's scan and clears the
+results draft and filters. It keeps the query you edited. Starting a
+scan, collecting live values and committing result edits are still
+unavailable in the TUI.
+
+For a noninteractive check, run
+`omega build --profile scanner_check --build-dir build/tui-scanner squalr-tui/build.omg`
+and launch `build/tui-scanner/squalr_tui` (add `.exe` on Windows).
+Expect five constraints with the last row selected, active filters
+`f64,i32`, an edit value of `7` and exit code 0.
+
 To check navigation without changing saved settings, start on Project
 Workspace, press Tab to focus Output and press `+`. Check that
 `max_lines=225` stays visible after F3 switches to Settings. Shift+Tab

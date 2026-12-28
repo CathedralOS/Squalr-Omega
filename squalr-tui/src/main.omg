@@ -16,6 +16,10 @@ use src/views/process_selector/pane_state.omg as selector;
 use src/views/project_explorer/pane_state.omg as explorer;
 use {squalr_engine_api}/src/utils/edit_buffer.omg as buffer;
 use src/app/command_dispatch_settings.omg as settings;
+use src/app/command_dispatch_scan.omg as scan;
+use src/views/element_scanner/pane_state.omg as scanner;
+use src/views/scan_results/pane_state.omg as results;
+use src/views/scan_input.omg as values;
 use src/views/settings/pane_state.omg as editor;
 use {omega}/language/core/authority/filesystem_authority.omg as fs;
 use {squalr_engine}/src/squalr_engine.omg as engine;
@@ -112,6 +116,15 @@ data InputBuffers {
     search: |buffer|::EditBuffer;
     filter: |buffer|::EditBuffer;
     formats: |buffer|::EditBuffer;
+    numbers: |buffer|::EditBuffer;
+}
+
+data InputKind [copy] {
+    case Settings;
+    case Processes;
+    case Projects;
+    case Formats;
+    case Numbers;
 }
 
 data ReadResult [copy] {
@@ -298,13 +311,25 @@ machine start(
     {
         let completed: bool8 = match |pages|::allocate_bytes(4096) {
             |pages|::ZeroedAllocation::<u8>::Ready { storage as allocated_pages } -> {
-                let inputs: InputBuffers = InputBuffers {
-                    edit: move edit,
-                    search: move search,
-                    filter: move filter,
-                    formats: |buffer|::open(move allocated_pages)
-                };
-                blocks? with_projects(session, processes, shell, decoder, move inputs, 1)
+                match |pages|::allocate_bytes(4096) {
+                    |pages|::ZeroedAllocation::<u8>::Ready { storage as numeric_pages } -> {
+                        let inputs: InputBuffers = InputBuffers {
+                            edit: move edit,
+                            search: move search,
+                            filter: move filter,
+                            formats: |buffer|::open(move allocated_pages),
+                            numbers: |buffer|::open(move numeric_pages)
+                        };
+                        blocks? with_projects(session, processes, shell, decoder, move inputs, 1)
+                    },
+                    |pages|::ZeroedAllocation::<u8>::Failed -> {
+                        |buffer|::close(move edit);
+                        |buffer|::close(move search);
+                        |buffer|::close(move filter);
+                        |pages|::release_plain(move allocated_pages);
+                        false
+                    }
+                }
             },
             |pages|::ZeroedAllocation::<u8>::Failed -> {
                 |buffer|::close(move edit);
@@ -367,6 +392,7 @@ machine start(
         |buffer|::close(move inputs.search);
         |buffer|::close(move inputs.filter);
         |buffer|::close(move inputs.formats);
+        |buffer|::close(move inputs.numbers);
         success
     }
 
@@ -409,6 +435,7 @@ machine start(
             @mutable inputs.search,
             @mutable inputs.filter,
             @mutable inputs.formats,
+            @mutable inputs.numbers,
             |pages|::as_mut_slice(@mutable rows),
             |events|::Size { .. },
             true
@@ -417,17 +444,25 @@ machine start(
         let process_full: bool8 = processes.pane.search_len == |pages|::as_slice(@inputs.filter.bytes).length;
         let format_capacity: u64 = |pages|::as_slice(@inputs.formats.bytes).length;
         let formats_full: bool8 = |field_formats|::needs_space(session.projects.viewer.format_bytes, format_capacity);
-        let length: u64 = match {
-            formats_full -> format_capacity,
-            settings_full -> session.settings.edit_length,
-            process_full -> processes.pane.search_len,
-            _ -> |pages|::as_slice(@inputs.search.bytes).length
+        let numeric_capacity: u64 = |pages|::as_slice(@inputs.numbers.bytes).length;
+        let kind: InputKind = match {
+            formats_full -> InputKind::Formats,
+            settings_full -> InputKind::Settings,
+            process_full -> InputKind::Processes,
+            numbers_full(shell, numeric_capacity) -> InputKind::Numbers,
+            _ -> InputKind::Projects
+        };
+        let length: u64 = match kind {
+            InputKind::Formats -> format_capacity,
+            InputKind::Settings -> session.settings.edit_length,
+            InputKind::Processes -> processes.pane.search_len,
+            InputKind::Numbers -> numeric_capacity,
+            InputKind::Projects -> |pages|::as_slice(@inputs.search.bytes).length
         };
         let required: u64 = session.projects.reader.project_info_count;
         transition {
             required > rows.count -> blocks? reload(session, processes, shell, decoder, move inputs, move rows, required),
-            full && length > 0 && length <= 9223372036854775807u64 ->
-                blocks? grow(session, processes, shell, decoder, move inputs, move rows, length * 2, formats_full, settings_full, process_full),
+            full && length > 0 && length <= 9223372036854775807u64 -> blocks? grow(session, processes, shell, decoder, move inputs, move rows, length * 2, kind),
             _ -> finish_inputs(move inputs, move rows, !full)
         }
     }
@@ -458,9 +493,7 @@ machine start(
         inputs: InputBuffers,
         rows: |storage_rows|::ProjectRows,
         capacity: u64,
-        formats_full: bool8,
-        settings_full: bool8,
-        process_full: bool8
+        kind: InputKind
     ) -> bool8
         blocks?
         terminates?
@@ -470,7 +503,7 @@ machine start(
         let allocation: |pages|::ZeroedAllocation<u8> = |pages|::allocate_bytes(capacity);
         transition allocation {
             |pages|::ZeroedAllocation::<u8>::Ready { storage as memory } ->
-                blocks? replace_input(session, processes, shell, decoder, move inputs, move rows, move memory, formats_full, settings_full, process_full),
+                blocks? replace_input(session, processes, shell, decoder, move inputs, move rows, move memory, kind),
             |pages|::ZeroedAllocation::<u8>::Failed -> finish_inputs(move inputs, move rows, false)
         }
     }
@@ -483,43 +516,53 @@ machine start(
         inputs: InputBuffers,
         rows: |storage_rows|::ProjectRows,
         memory: |pages|::PageBuffer<u8>,
-        formats_full: bool8,
-        settings_full: bool8,
-        process_full: bool8
+        kind: InputKind
     ) -> bool8
         blocks?
         terminates?
         crashes? Abort
         crashes? Trap
     {
-        let resized: InputBuffers = match {
-            formats_full ->
+        let resized: InputBuffers = match kind {
+            InputKind::Numbers ->
                 InputBuffers {
                     edit: move inputs.edit,
                     search: move inputs.search,
                     filter: move inputs.filter,
-                    formats: |buffer|::grow(move inputs.formats, move memory)
+                    formats: move inputs.formats,
+                    numbers: |values|::grow(move inputs.numbers, move memory)
                 },
-            settings_full ->
+            InputKind::Formats ->
+                InputBuffers {
+                    edit: move inputs.edit,
+                    search: move inputs.search,
+                    filter: move inputs.filter,
+                    formats: |buffer|::grow(move inputs.formats, move memory),
+                    numbers: move inputs.numbers
+                },
+            InputKind::Settings ->
                 InputBuffers {
                     edit: |buffer|::grow(move inputs.edit, move memory),
                     search: move inputs.search,
                     filter: move inputs.filter,
-                    formats: move inputs.formats
+                    formats: move inputs.formats,
+                    numbers: move inputs.numbers
                 },
-            process_full ->
+            InputKind::Processes ->
                 InputBuffers {
                     edit: move inputs.edit,
                     search: move inputs.search,
                     filter: |buffer|::grow(move inputs.filter, move memory),
-                    formats: move inputs.formats
+                    formats: move inputs.formats,
+                    numbers: move inputs.numbers
                 },
-            _ ->
+            InputKind::Projects ->
                 InputBuffers {
                     edit: move inputs.edit,
                     search: |buffer|::grow(move inputs.search, move memory),
                     filter: move inputs.filter,
-                    formats: move inputs.formats
+                    formats: move inputs.formats,
+                    numbers: move inputs.numbers
                 }
         };
         blocks? with_inputs(session, processes, shell, decoder, move resized, move rows)
@@ -537,6 +580,13 @@ machine start(
         close_inputs(move inputs, success)
     }
 
+    machine numbers_full(
+        shell: @|app_shell|::AppShell,
+        capacity: u64
+    ) -> bool8 {
+        shell.results.pending.length >= capacity / 6 || |scanner|::needs_space(@shell.scanner, capacity)
+    }
+
     machine read(
         session: @mutable Session,
         processes: @mutable |selector|::ProcessSelector,
@@ -546,6 +596,7 @@ machine start(
         search: @mutable |buffer|::EditBuffer,
         filter: @mutable |buffer|::EditBuffer,
         formats: @mutable |buffer|::EditBuffer,
+        numbers: @mutable |buffer|::EditBuffer,
         rows: @mutable [|listing|::ProjectListEntry],
         previous: |events|::Size,
         changed: bool8
@@ -556,7 +607,8 @@ machine start(
         crashes? Trap
     {
         let count: u64 = session.projects.reader.project_info_count;
-        let result: ReadResult = match count <= rows.length && !|field_formats|::needs_space(
+        let numeric_capacity: u64 = |pages|::as_slice(@numbers.bytes).length;
+        let result: ReadResult = match count <= rows.length && !numbers_full(shell, numeric_capacity) && !|field_formats|::needs_space(
                 session.projects.viewer.format_bytes,
                 |pages|::as_slice(@formats.bytes).length
             ) {
@@ -571,6 +623,7 @@ machine start(
                             @session.plugins,
                             @session.settings,
                             |pages|::as_slice(@edit.bytes),
+                            |pages|::as_slice(@numbers.bytes),
                             processes,
                             |pages|::as_slice(@filter.bytes),
                             @session.projects,
@@ -592,7 +645,8 @@ machine start(
                     },
                     |events|::Event::Press { key } -> {
                         let history: @mutable [u8] = |pages|::as_mut_slice(@mutable formats.bytes);
-                        let handled: bool8 = blocks? handle(session, processes, shell, edit, search, filter, history, rows, key);
+                        let drafts: @mutable [u8] = |pages|::as_mut_slice(@mutable numbers.bytes);
+                        let handled: bool8 = blocks? handle(session, processes, shell, edit, search, filter, history, drafts, rows, key);
                         |viewer|::sync(@session.engine, @mutable session.projects.viewer, @session.projects.tree, history);
                         match {
                             shell.should_exit -> ReadResult::Done { full: false },
@@ -609,7 +663,7 @@ machine start(
         transition result {
             ReadResult::Done { full } -> full,
             ReadResult::Continue { size, changed as redraw } ->
-                blocks? read(session, processes, shell, decoder, edit, search, filter, formats, rows, size, redraw)
+                blocks? read(session, processes, shell, decoder, edit, search, filter, formats, numbers, rows, size, redraw)
         }
     }
 
@@ -621,6 +675,7 @@ machine start(
         search: @mutable |buffer|::EditBuffer,
         filter: @mutable |buffer|::EditBuffer,
         history: @mutable [u8],
+        drafts: @mutable [u8],
         rows: @mutable [|listing|::ProjectListEntry],
         key: |input|::Key
     ) -> bool8
@@ -636,6 +691,9 @@ machine start(
                 true
             },
             global -> (true),
+            shell.layout.focused_pane in |pane|::TuiPane::ElementScanner ->
+                |scan|::handle_key(@mutable session.engine, @mutable shell.scanner, @mutable shell.results, drafts, key),
+            shell.layout.focused_pane in |pane|::TuiPane::ScanResults -> |results|::handle_key(@mutable shell.results, drafts, key),
             shell.layout.focused_pane in |pane|::TuiPane::Output ->
                 |output|::handle_key(@mutable shell.output, @session.engine.engine_unprivileged_state.log_dispatcher.log_history, key),
             shell.layout.focused_pane in |pane|::TuiPane::ProcessSelector ->
