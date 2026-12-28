@@ -965,9 +965,12 @@ reparse root and removes nested links without traversing their targets.
 Only successful deletion sends the project-deleted notification.
 
 The desktop Output view reads the session ring directly. It caches each
-message's height in its first retained slot. Appends update new messages
-and any partial messages at the ends of the ring. Width and DPI changes
-recalculate all heights. Measurement, painting and pointer hits use the same
+message's height in its first retained slot. For a message that fits on one
+line the same slot records the widest prefix measured by the text wrapper.
+When the dock changes width, the view reuses that height if the text still
+fits. It remeasures wrapped messages, appends and partial messages at the
+ends of the ring. A change of DPI invalidates every measurement.
+Measurement, painting and pointer hits use the same
 UTF-8 line breaks. The log and multiline fields share a word wrapper that
 uses host glyph widths. Breaks can differ from egui, particularly for text
 without spaces. As in the pinned
@@ -1387,7 +1390,11 @@ bitmap in 128-pixel steps and gives space back when an axis has at least
 When the bitmap is wider than the client, BitBlt copies just the visible
 rectangle. The packed pixel path still requires an exact row stride.
 Cairo keeps the surface at the requested size. Each frame redraws the
-whole layout, even when it can reuse the previous allocation.
+whole layout, even when it can reuse the previous allocation. The dock
+paints the split guides and the visible panes. Output and Element Scanner
+fill their own bodies, so the dock only paints the header and tab strip
+behind their controls. Hiding every pane clears the workspace. About
+also clears the shortcut bar before painting its card.
 
 The Element Scanner uses the pinned
 [view defaults](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/scanner/view_data/element_scanner_view_data.rs)

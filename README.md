@@ -766,8 +766,11 @@ build/desktop-render/squalr.app/Contents/MacOS/squalr
 
 The same profile builds for `linux_arm64`, `windows_x86_64` and
 `windows_arm64`. On Windows run `build/desktop-render/squalr.exe`.
-It checks clipping, text and
-fractional scale boundaries. It opens Help → About and checks the toolbar,
+It checks clipping, text and fractional scale boundaries. At 100% and
+150% scale it checks every pixel for gaps after painting the default dock,
+a maximized pane, an empty dock and About. It narrows and widens Output
+and checks line wrapping when another fragment arrives during a resize.
+It opens Help → About and checks the toolbar,
 footer, rounded card, logo and buttons. It closes the panel on button
 release and renders the docked desktop at 96 and 144 DPI. It samples
 all three frames and presents them in a temporary window. It also checks
@@ -2078,6 +2081,17 @@ client, a two-button drag, releasing only the left button, a half-step
 wheel movement and the Win32 button sequence for a triple click.
 At each scale it checks caret placement, reverse selection, word and
 line selection, and horizontal scrolling.
+
+To check drawing during a resize, build with
+`omega build --profile desktop_resize_check --build-dir build/desktop-resize squalr/build.omg`.
+Run `squalr.exe` on Windows, `squalr` on Linux or
+`squalr.app/Contents/MacOS/squalr` on macOS inside that directory.
+The check paints 384 frames of the default workspace with 512 short
+messages in Output. It grows and shrinks the window by a point per frame
+at 100%, 150% and 200% scale. It checks
+the fixed logo and moving close button each time. Timing this offscreen
+check includes layout and drawing. It excludes window events, presentation
+and the time a compositor takes to display a frame.
 
 For a restart check on Windows, Linux or macOS, build with
 `omega build --profile desktop_layout_check --build-dir build/desktop-layout squalr/build.omg`. Run the
