@@ -130,6 +130,17 @@ omega build --profile region_scans --build-dir build/region-scans squalr-tests/b
 
 On Windows run `build\region-scans\omega-program.exe`.
 
+The instruction checks assemble source with Squalr's plugins and decode the
+resulting bytes with [Silicon](https://github.com/CathedralOS/Silicon/tree/1173b31089eb1e894cf818839ccc05b467bf37a8).
+They check PowerPC big-endian loads, register copies and relative branches,
+ARM32 branch exchange and a Thumb16 immediate. Only this verification package
+fetches Silicon. Its first run needs Git access to the pinned revision.
+
+```bash
+omega run --tests tools/verify-instructions/build.omg
+omega build --compare-tests tools/verify-instructions/build.omg
+```
+
 The vector comparison tests check lane order, nonzero byte offsets,
 signed zero, NaN and short input. The focused entry runs the same
 `VectorComparisons` group as the full package. It imports the three

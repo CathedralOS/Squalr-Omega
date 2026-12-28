@@ -112,5 +112,8 @@ and upstream.json.
   - Recheck the workspace with the Omega-written compiler when it can build
     all packages under the [terminal dispatch rules](https://github.com/CathedralOS/Omega/issues/29279).
   - Recheck Linux filesystem calling policy during package review.
+  - Restore `omega packages update --target windows_x86_64 --offline` in
+    `squalr-engine-api`. Review stops at `SnapshotRegionFilterEquality` when
+    retaining its conformance. Recheck `tools/verify-instructions` afterward.
   - Provide the missing Psi host binding for
     `LinuxStripThreadIo::pthread_create_strip` and verify headless execution.
