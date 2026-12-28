@@ -1814,6 +1814,16 @@ handle. It opens and checks a replacement before releasing the old one,
 keeps the existing selection on failure and closes the current handle on
 detach or shutdown. Live scans still require a memory provider.
 
+The [title bar](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/main_window/main_title_bar_view.rs),
+[project list](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/project_explorer/project_selector/project_selector_toolbar_view.rs),
+[open project](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/project_explorer/project_hierarchy/project_hierarchy_toolbar_view.rs)
+and [process list](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/process_selector/process_selector_toolbar_view.rs)
+use transparent toolbar buttons. As in the [pinned button](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/button.rs),
+the software renderer draws the hover or press tint with four-point
+corners before the icon. The button keeps the pressed tint while the
+pointer is held outside. Releasing outside cancels the click. The port
+retains the extra Rename and Delete shortcuts for a selected project.
+
 The desktop also offers the project folder picker in the center of an
 empty or failed list. On failure it points to the diagnostic in Output.
 Both shortcuts use the same Browse action.
