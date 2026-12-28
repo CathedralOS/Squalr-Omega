@@ -1108,8 +1108,12 @@ the diagnostic.
 The desktop drains queued events and paints before calling Omega's
 `WindowHost::wait`. A wakeup can also be a native message that produces no
 portable event. The loop always polls again, including after an interrupted
-wait. If a visible text field has focus, the desktop uses its existing
-short animation sleep to check the frame clock between input events.
+wait. While an animation, caret or process icon needs another update,
+the desktop checks again after 12 ms. A stalled clipboard transfer
+uses 8 ms. On Windows these waits end early when messages arrive,
+including unread input that an earlier peek already observed. The
+regular event pump still dispatches each message. Linux and macOS
+keep their timed sleeps.
 Only a change in the caret's visible phase requests a caret repaint.
 Losing window focus hides the stroke and stops its timer.
 

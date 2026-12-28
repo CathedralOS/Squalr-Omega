@@ -2080,8 +2080,10 @@ one fixed client size and renders full frames at 20% and 500%.
 Exit code 0 confirms window sizing,
 scaled text, pixel coverage and clicks on the rendered checkbox. The check
 exercises capture loss, cancellation and shutdown. It posts Unicode characters
-and two F2 presses to the hidden window and checks that only the first
-press requests a rename. It checks a modified double-click outside the
+and two F2 presses to the hidden window. It peeks at the first key
+without removing it. The frame timer must wake early and leave both
+presses for dispatch. Only the first requests a rename.
+It checks a modified double-click outside the
 client, a two-button drag, releasing only the left button, a half-step
 wheel movement and the Win32 button sequence for a triple click.
 At each scale it checks caret placement, reverse selection, word and
