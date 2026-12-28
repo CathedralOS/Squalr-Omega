@@ -131,10 +131,11 @@ omega build --profile region_scans --build-dir build/region-scans squalr-tests/b
 On Windows run `build\region-scans\omega-program.exe`.
 
 The instruction checks assemble source with Squalr's plugins and decode the
-resulting bytes with [Silicon](https://github.com/CathedralOS/Silicon/tree/1173b31089eb1e894cf818839ccc05b467bf37a8).
-They check PowerPC big-endian loads, register copies and relative branches,
-ARM32 branch exchange and a Thumb16 immediate. Only this verification package
-fetches Silicon. Its first run needs Git access to the pinned revision.
+resulting bytes with [Silicon](https://github.com/CathedralOS/Silicon/tree/ab82d4012e681accce4da032c1bb8517fd29e555).
+They cover every PowerPC mnemonic the plugin assembles, its NOP fill and
+software breakpoint, ARM32 branch exchange and a Thumb16 immediate.
+Only this verification package fetches Silicon. Its first run needs Git
+access to the pinned revision.
 
 ```bash
 omega run --tests tools/verify-instructions/build.omg
