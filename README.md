@@ -137,12 +137,16 @@ omega build --profile region_scans --build-dir build/region-scans squalr-tests/b
 On Windows run `build\region-scans\squalr_region_scans.exe`.
 
 The instruction checks assemble source with Squalr's plugins and decode the
-resulting bytes with [Silicon](https://github.com/CathedralOS/Silicon/tree/ab82d4012e681accce4da032c1bb8517fd29e555).
+resulting bytes with [Silicon](https://github.com/CathedralOS/Silicon/tree/b6e276608d7f4f8f9f98f29dc4a02f7f7cab5ed3).
 They cover every PowerPC mnemonic the plugin assembles, its NOP fill and
 software breakpoint. ARM32 and Thumb16 checks cover branch offsets,
 registers and immediate values. ARM32 checks also use Silicon's barrel
 shifter to recover rotated constants and verify signed load and store
-offsets through its decoder.
+offsets through its decoder. The x64 checks compare instruction lengths
+with Silicon's incremental decoder. They cover extended registers,
+16-bit and 64-bit immediate values, scaled addressing, signed
+displacements and the target of a backward jump.
+
 Only this verification package fetches Silicon. Its first run needs Git
 access to the pinned revision.
 
