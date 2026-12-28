@@ -57,9 +57,11 @@ and upstream.json.
   Run the CLI on Windows ARM64.
   Verify settings storage, TUI persistence and the default project root
   with and without `HOME` on native macOS.
-  Port remaining filesystem operations to `WindowsFilesystemHost`. Complete non-Linux
-  live OS process/memory target providers (`macos_*`, `windows_*`) and run
-  native host verification across hosted targets.
+  Port remaining filesystem operations to `WindowsFilesystemHost`,
+  including project directory traversal so the default `squalr-tests`
+  build can run on Windows without the POSIX directory layout provider.
+  Complete non-Linux live OS process/memory target providers (`macos_*`,
+  `windows_*`) and run native host verification across hosted targets.
 - **TUI.** Add IPC launch and engine event refresh. Complete pane commands,
   summaries and entry lists beyond Plugins, Settings, Process Selector,
   Output and Project Explorer. Connect Struct Viewer to scan results and support

@@ -2519,8 +2519,14 @@ lowercases the search term once and each complete candidate before the
 substring comparison. This preserves context for Greek final sigma and
 supports mappings that change the byte length. Case-sensitive searches
 compare the original bytes. The [Linux provider](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-targets-native/src/process_query/linux/linux_process_query.rs#L256-L266)
-and local TUI search retain ASCII-only matching. Process list and open
-requests still limit the search term to 256 bytes.
+and local TUI search retain ASCII-only matching.
+
+The [list and open options](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/commands/command_line/process.rs)
+distinguish a missing search term from an explicit empty string. Both
+requests borrow the complete decoded term through synchronous dispatch.
+The parser keeps its bytes in the command workspace and reads later
+flags into the remaining space. Each provider rejects a term that cannot
+fit in any candidate after case conversion, without matching a prefix.
 The TUI leaves `fetch_icons` off, as in the pinned Rust request.
 
 On Linux and Windows, the first successful process open focuses Project Explorer.

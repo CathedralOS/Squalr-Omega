@@ -379,10 +379,10 @@ Run without arguments to keep a session open. Enter
 `process open -n squalr_cli` and `process close` and check that both
 lines name the same process ID. Enter `exit` to quit.
 
-Windows compares process names using Unicode lowercase unless you pass
-`-m` for a case-sensitive search. A short substring can match any part of
-the executable name, including text beyond byte 256. The search term
-itself still has a 256-byte limit.
+`process list` and `process open` use the full search term, including
+text beyond byte 256. Use `-n 'My App.exe'` or `--search-name='My App.exe'`
+at the interactive prompt. By default, Windows lowercases Unicode text
+and Linux folds ASCII letters. Pass `-m` for a case-sensitive search.
 
 Use `process list -n explorer.exe -i` or `process list --fetch-icons`
 to request executable icons. A row with an icon reports `has_icon: true`
