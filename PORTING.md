@@ -28,13 +28,21 @@ an executor and publishes each delivered response to the session listeners.
 Settings changes are flushed before the CLI or HTTP client gets the reply.
 
 The Windows CLI supports Settings, Plugins, Registry, Trackable Tasks,
-process listing, opening and closing, and project lifecycle commands.
-Process handles support queries only. A recognized command without a
+process listing, opening and closing, project lifecycle and item edits,
+and symbol catalog commands. Process handles support queries only.
+A recognized command without a
 Windows executor, such as a live scan, fails a one-shot invocation, reports
 the error in the interactive loop, or returns HTTP 501 for a valid IPC
 request. A middleware rejection or suppressed reply retains the original
-mailbox behavior. Windows project item and symbol commands still need
-their CLI bindings.
+mailbox behavior.
+
+Windows CLI item changes use the desktop's command path rules. The CLI
+can also promote items to symbols, strip resolved names from pointer
+chains, and edit modules, claims, layouts and resolvers. Explicit
+`--property target_data` updates can store unresolved names. The viewer
+still presents the address editor in place of the serialized field.
+Adding scan results, activating items, writing live values and invoking
+target-dependent symbol plugin actions require additional Windows support.
 
 The desktop and TUI each own a page-backed standalone engine. Its log
 dispatcher keeps the latest 4096 events, matching the pinned

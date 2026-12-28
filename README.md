@@ -369,6 +369,22 @@ and `project export` in one session. Check for `Sample/project.json` and
 or path for opening. Folder dialogs and opening the export folder are
 unavailable in the Windows CLI.
 
+To check that project items and symbols survive a restart, enter these
+commands with the sample project open.
+
+```text
+project-items create -p project_items -n Score
+project-items rename -p project_items/Score.json -n Points
+ps create-module --module example --size 4096
+ps create --name Speed --type u32 --module example --offset 20
+ps upsert-layout --id Stats --field hit:u32 --field speed:f64
+exit
+```
+
+Restart the CLI, run `project open -n Sample`, then `pi list` and
+`ps list`. Look for `Points.json`, the `example` module and the
+two-field `Stats` layout.
+
 ### Linux CLI comparison
 
 Use a compiler with [Omega's borrowed run fix](https://github.com/CathedralOS/Omega/pull/25100).
