@@ -1322,6 +1322,14 @@ sizing border. The desktop fits the outer window within the monitor's
 work area when applying the initial 1280 × 840 client size,
 the 512 × 256 minimum or a change of scale.
 
+Growing the Windows client exposes pixels and queues a paint request.
+During a drag the desktop can finish drawing the new layout before
+the request reaches the event loop. After a successful copy it reads
+the current client bounds. If the frame exactly covers the client,
+it [validates the update region](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-validaterect)
+so the loop can skip a second render. A failed copy, a partial frame
+or a further resize leaves the pending paint intact.
+
 The frame check and desktop use the same viewport selection. On Linux
 and macOS the viewport follows the client size reported by Omega's
 window package. One Wayland surface unit or AppKit point maps to one
