@@ -706,7 +706,7 @@ Run the input checks without opening a window or building the renderer.
 Change the target to test another desktop configuration in Psi.
 
 ```sh
-omega run --tests --target linux_x86_64 --build-input input_tests.omg --build-input window_dependency.omg --build-input src/ui/keyboard.omg --build-input src/ui/geometry.omg --build-input src/ui/input_time.omg --build-input src/ui/pointer.omg --build-input src/ui/wheel_motion.omg --build-input src/ui/text_cursor.omg --build-input src/views/output/output_command_state.omg --build-input tests/window_input.omg squalr/input_tests.omg
+omega run --tests --target linux_x86_64 --build-input input_tests.omg --build-input window_dependency.omg --build-input src/ui/keyboard.omg --build-input src/ui/geometry.omg --build-input src/ui/input_time.omg --build-input src/ui/pointer.omg --build-input src/ui/wheel_motion.omg --build-input src/ui/widgets/scroll_bar.omg --build-input src/ui/text_cursor.omg --build-input src/views/output/output_command_state.omg --build-input tests/window_input.omg squalr/input_tests.omg
 ```
 
 Keep the same input files and replace `run --tests --target linux_x86_64`
@@ -805,6 +805,8 @@ At both display scales, the Settings check samples the scrollbar before
 and during a drag, follows it outside the window and checks the color
 again after release. It then checks the first frame of wheel scrolling
 and the final offset.
+The Memory Viewer check at both scales drags the scrollbar to the last
+row of a 64-bit page and clicks the track to return to the first row.
 Exit code 0 means all frames passed. Exit code 77 means the window could
 not open. The check leaves projects and settings alone.
 
@@ -2069,6 +2071,10 @@ address in a gap selects the closest byte in the returned pages. The
 footer takes a decimal page number starting at zero. Press F5 or click
 Refresh to query the page list again.
 
+Use the wheel, drag the scrollbar beside the byte grid or click its track
+to move through a page. Scrolling leaves the selected range in place.
+The scrollbar disappears when all rows fit.
+
 Drag across bytes in the hex or text column, or hold Shift while clicking
 or pressing an arrow key. The interpretation panel shows the byte count,
 hex and UTF-8 previews, and little-endian numbers for one, two, four or
@@ -2241,7 +2247,8 @@ omega build --profile desktop_scan_check --build-dir build/desktop-scan squalr/b
 
 The Linux Memory Viewer check uses supplied pages and an offscreen
 surface. It exercises address and page input, selection in both columns,
-short reads, refresh, failed reads and detach.
+scrolling to the first and last chunks, short reads, refresh, failed
+reads and detach.
 
 ```sh
 omega build --profile desktop_memory_check --build-dir build/desktop-memory squalr/build.omg

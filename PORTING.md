@@ -1568,6 +1568,13 @@ The cache covers the viewport of the largest supported software surface.
 The page offset and selection endpoints stay 64-bit throughout navigation.
 Changing or detaching the process clears the cache even in a hidden tab.
 
+The [vertical scrollbar](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/memory_viewer/memory_viewer_view.rs#L748-L757)
+tracks the first visible row. The software renderer snaps to whole
+20-pixel rows. Dragging or pressing the track moves both byte columns
+without changing the selected range. Several rows can share a thumb
+position on large pages. Grabbing the thumb preserves the exact row
+until the pointer moves.
+
 The [Rust layout](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/memory_viewer/memory_viewer_view.rs#L57-L80)
 can clip bytes in the default dock. Omega adds synchronized horizontal
 panning for the two byte columns. The row label follows the first
