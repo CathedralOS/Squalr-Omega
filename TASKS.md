@@ -90,8 +90,7 @@ and upstream.json.
   Test export folder opening in the Linux and macOS desktop sessions.
   Add Struct Viewer runtime properties and scan result selection.
   Supply runtime scalar values to Symbol Tree resolvers.
-  Add value editing to the Element Scanner action bar. Lift the
-  64-address freeze limit.
+  Lift the 64-address freeze limit.
   Lift the snapshot's 64-index pending deletion limit.
   Lift the 64-row engine page limit and support variable-width values.
   Move scans, result refreshes and freeze updates off the desktop event thread.

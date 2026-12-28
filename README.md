@@ -2057,6 +2057,17 @@ the items go in the project root. Double-click a result to add just that
 row. The scanner keeps the results and reports any save failure in the
 footer.
 
+To change live values on Linux, select the rows to edit and enter a value
+in the field under the **Value** column. Press Enter or click the check
+mark to apply it. The format button in the field changes how to read
+the draft and leaves the table format alone. In a narrow column, use
+Shift+F10 to open the same menu.
+
+A red underline flags input that doesn't fit the visible type. The engine
+interprets the text for each selected type separately, so a mixed selection
+can change only in part. Check the refreshed rows. Unfreeze the addresses
+first if you want the changes to stick.
+
 Press Delete with the table focused or click the red trash button below
 the table to remove the selected rows from the scan. Delete only changes
 the snapshot. If deleting every row on the last page makes it
@@ -2086,8 +2097,8 @@ The desktop reads the visible page again at the interval in Scan settings.
 Page sizes above 64 use 64 rows per page so all matches stay reachable.
 
 The Linux desktop scanner check exercises the actions, type filters, value
-formats, paging, refresh and range deletion with supplied memory and an
-offscreen surface.
+formats, paging, refresh, range edits and deletion with supplied memory
+and an offscreen surface.
 
 ```sh
 omega build --profile desktop_scan_check --build-dir build/desktop-scan squalr/build.omg
