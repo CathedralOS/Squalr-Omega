@@ -1353,6 +1353,14 @@ Hit testing inverts the rounded edges of half-open rectangles. This
 keeps a click on the first painted pixel inside a control at fractional
 scales, even when the last logical column is only partly visible.
 
+The desktop keeps one software drawing surface per window. GDI grows the
+bitmap in 128-pixel steps and gives space back when an axis has at least
+256 spare pixels. A small reversal during a drag can reuse the same bitmap.
+When the bitmap is wider than the client, BitBlt copies just the visible
+rectangle. The packed pixel path still requires an exact row stride.
+Cairo keeps the surface at the requested size. Each frame redraws the
+whole layout, even when it can reuse the previous allocation.
+
 The Element Scanner uses the pinned
 [view defaults](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/scanner/view_data/element_scanner_view_data.rs)
 of i32, Element and Decimal. The desktop follows the pinned
