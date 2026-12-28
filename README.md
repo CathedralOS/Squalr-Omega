@@ -691,7 +691,9 @@ The `desktop_clipboard` profile replaces the current text selection.
 Run it only on an isolated display. It checks Unicode, line endings
 in both single-line and multiline fields, and text larger than two memory pages.
 On Linux it cancels a paste, then reads the same selection again to check
-that the clipboard owner can still answer.
+that the clipboard owner can still answer. It also copies a reversed
+Memory Viewer selection across a short read and checks for `FF ?? ?? 0A`.
+An empty selection must leave that text intact.
 
 ```sh
 omega build --target linux_x86_64 --profile desktop_clipboard --build-dir build/clipboard squalr/build.omg
@@ -2084,6 +2086,10 @@ or pressing an arrow key. In the grid, press Ctrl+A or Command+A to select
 the page from its first byte. Selections are limited to 2 MiB. Press
 Escape to clear the selection.
 
+With the grid focused, press Ctrl+C or Command+C to copy the selected
+bytes in address order. The text uses uppercase hex pairs separated by
+spaces, such as `00 0A ?? FF`. Missing or uncached bytes appear as `??`.
+
 **Interpretation** shows the selection address,
 byte count, hex and UTF-8 previews. Select one, two, four or eight bytes
 for numeric values. Eight bytes also show a little-endian pointer.
@@ -2272,7 +2278,9 @@ surface. It exercises address and page input, selection in both columns,
 scrolling to the first and last chunks, short reads, refresh, failed
 reads and detach. It checks array and pointer text, UTF-8 truncation
 and a missing byte beyond the visible preview. It also checks the grid
-menu labels for individual bytes and a full 2 MiB selection.
+menu labels for individual bytes and a full 2 MiB selection. It verifies
+the length and ends of the clipboard text for a reversed 2 MiB selection
+at the top of a 64-bit page without accessing the system clipboard.
 
 ```sh
 omega build --profile desktop_memory_check --build-dir build/desktop-memory squalr/build.omg
