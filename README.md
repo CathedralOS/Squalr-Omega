@@ -2039,6 +2039,12 @@ range. The selection stays on the current page. Changing pages or filters
 clears it. Scroll inside the table to see more rows on the same page.
 The footer shows the page number above the collected size and result count.
 
+**Details Viewer** shows the first result in the selected range, even
+when you select from bottom to top. Press F2 to edit **Value** or
+**Is Frozen**, then Enter to apply the change to the whole range.
+Address, Module and Module Offset are read-only. A missing value
+appears as `?` and cannot be edited.
+
 On Linux, click a row's checkbox to freeze its current value. The checkbox
 below the table applies to the selected rows. A dash means some of those
 rows are frozen. Clicking a checked or mixed box unfreezes the selection.
@@ -2098,7 +2104,8 @@ Page sizes above 64 use 64 rows per page so all matches stay reachable.
 
 The Linux desktop scanner check exercises the actions, type filters, value
 formats, paging, refresh, range edits and deletion with supplied memory
-and an offscreen surface.
+and an offscreen surface. It also renders Details Viewer, edits values
+and freeze flags across a reversed selection and rejects a stale edit.
 
 ```sh
 omega build --profile desktop_scan_check --build-dir build/desktop-scan squalr/build.omg

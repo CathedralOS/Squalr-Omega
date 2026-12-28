@@ -1458,6 +1458,17 @@ field accepts decimal digits and commits on Enter. The header and
 footer stay visible before a scan. Their result controls activate
 when the engine returns types.
 
+The [result selection callback](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/results/view_data/element_scanner_results_view_data.rs#L994-L1148)
+opens the [five scan result properties](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/structures/scan_results/scan_result.rs#L52-L81)
+in Details Viewer. All valued rows share these names. Omega projects
+the first selected row in page order and keeps the global handles of
+the whole range for edits. The current page supplies the latest value.
+Polling preserves the editor draft and display format while the field
+remains available. Changes to the process, page, range or handles
+invalidate the selection. Value edits use the first row's type and
+default format to send text to the existing set-property command.
+The Boolean field uses the same freeze command as the table.
+
 The [pinned Add actions](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/results/view_data/element_scanner_results_view_data.rs#L1150-L1184)
 send the page's scan result references to the project item executor.
 The action bar adds the selected range. A double-click adds one row.
@@ -1493,8 +1504,7 @@ uses the global handles in the visible range. The desktop runs the
 snapshot command synchronously and queries the page again, so it skips
 Rust's optimistic removal while waiting for a reply. A partial deletion
 shows a warning in the footer. The 32-pixel action bar aligns the trash
-button with the type column. The remaining actions and the link
-to Struct Viewer are still open.
+button with the type column.
 
 The engine can delete from a retained snapshot after the process closes.
 The desktop discards its queued actions when the process changes. Duplicate

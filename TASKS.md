@@ -88,7 +88,7 @@ and upstream.json.
   Add live previews in Project Explorer.
   Verify native folder selection on macOS and KDialog fallback on Linux.
   Test export folder opening in the Linux and macOS desktop sessions.
-  Add Struct Viewer runtime properties and scan result selection.
+  Add Struct Viewer runtime properties.
   Supply runtime scalar values to Symbol Tree resolvers.
   Lift the 64-address freeze limit.
   Lift the snapshot's 64-index pending deletion limit.
