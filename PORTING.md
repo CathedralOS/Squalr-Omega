@@ -1556,6 +1556,24 @@ platforms without a native byte provider. The [interpretation panel](https://git
 previews at most 16 hex bytes and 80 input bytes of UTF-8. It uses the
 same scalar codecs as scan results. Editing and project actions are pending.
 
+The [Code Viewer](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/code_viewer/view_data/code_viewer_view_data.rs#L532-L595)
+uses the same page reader with its own cache, cursor and page index.
+It starts decoding up to 128 bytes before a 4096-byte window and stops
+at the first unreadable byte. It keeps an index of instruction offsets
+within the window. Even a window consisting entirely of one-byte
+instructions fits without dropping a row. Only visible rows need
+assembly text. Address input puts the requested byte a quarter of
+the way into the window when the page boundaries allow it.
+
+The desktop imports the ARM, PowerPC and x86 plugins directly and checks
+the process architecture and the registry's enabled flag. The x86
+decoder supplies branch targets for the [jump lanes](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/code_viewer/code_viewer_view.rs#L341-L424).
+Its opcode coverage is narrower than Rust's iced-x86. The ARM, Thumb
+and PowerPC plugins format one instruction at a time and do not supply
+branch targets yet. Unsupported encodings in those plugins appear as
+`??`. The two viewers share the same Linux, page count and synchronous
+read limitations. Code editing and debugger actions are pending.
+
 On Windows and Linux the desktop Process Selector uses the same process
 list executors as the TUI. The [pinned toolbar](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/process_selector/process_selector_toolbar_view.rs)
 offers Refresh and Windowed. The [28-point process rows](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/process_selector/process_entry_view.rs)

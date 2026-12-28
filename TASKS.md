@@ -99,7 +99,10 @@ and upstream.json.
   module limits and enable Windows and macOS byte providers.
   Finish Memory Viewer editing, clipboard and project actions, array and
   pointer interpretations, long selections and the vertical scrollbar.
-  Implement Code Viewer, Debugger Trace and Pointer Scanner.
+  Finish Code Viewer editing, clipboard, breakpoint and project actions.
+  Extend x86 instruction coverage and supply address-aware ARM, Thumb
+  and PowerPC block disassembly with branch targets.
+  Implement Debugger Trace and Pointer Scanner.
   Connect plugin changes to process activation and engine events.
   Support keyboard navigation in the remaining panes,
   IME composition and Linux, macOS and Windows ARM64 presentation.
