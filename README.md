@@ -693,7 +693,10 @@ in both single-line and multiline fields, and text larger than two memory pages.
 On Linux it cancels a paste, then reads the same selection again to check
 that the clipboard owner can still answer. It also copies a reversed
 Memory Viewer selection across a short read and checks for `FF ?? ?? 0A`.
-An empty selection must leave that text intact.
+An empty selection must leave that text intact. The same check reads back
+Code Viewer bytes, a clicked address and assembly text. A reversed selection
+of 4,096 single-byte instructions checks the full text and every separator.
+The test then checks that losing the last row invalidates the selection.
 
 ```sh
 omega build --target linux_x86_64 --profile desktop_clipboard --build-dir build/clipboard squalr/build.omg
@@ -816,6 +819,9 @@ presses and releases after the selected process changes. The frame check
 also exercises move requests, double-click maximize and button cancellation.
 It checks the requests Squalr sends. Verifying the window manager's
 response requires dragging a live window.
+The Code Viewer
+check opens the copy menu, verifies hover and selection at both scales,
+and rejects a release on a different row or after a process change.
 Exit code 0 means all frames passed. Exit code 77 means the window could
 not open. The check leaves projects and settings alone.
 
@@ -2122,6 +2128,12 @@ to move the window within a larger page. Click and drag to select a range,
 or use Shift with Up or Down. The **Jumps** column connects visible
 instructions to their destinations when the plugin supplies targets.
 Drag the divider between **Bytes** and **Assembly** to resize the columns.
+
+Right-click an instruction for **Copy bytes**, **Copy instruction** or
+**Copy address**. Right-clicking inside a selection keeps all its rows.
+Clicking outside selects the clicked instruction. Byte and assembly
+copies include the entire range in address order. The address always
+comes from the row you right-clicked.
 
 On Windows and Linux, **Process Selector** starts loading in the background
 when the desktop opens. Check **Windowed** to show only programs with windows.
