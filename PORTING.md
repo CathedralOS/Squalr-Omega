@@ -2398,6 +2398,10 @@ go to stderr. The port omits Rust's timestamped startup logs and log prefixes.
 The CLI still reports generic reasons for name resolution and listener
 failures.
 
+The engine API's prompt formatter recognizes Omega's `squalr_cli` product
+name alongside Rust's `squalr-cli`. Both can carry the Windows `.exe`
+suffix. The one-shot help text retains the pinned spelling.
+
 The interactive CLI processes the final unterminated line once and exits
 on EOF. The pinned Rust loop keeps trying to parse empty commands on a
 closed input stream. Exiting avoids a busy loop and unbounded error output
