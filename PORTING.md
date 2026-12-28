@@ -1599,8 +1599,15 @@ value without following it. The list scrolls independently of the grid.
 The panel displays NUL as `\0` to keep embedded zeros visible to the desktop
 text backends. Typed rows require the entire selection to be present in
 the current page cache. Selecting outside that window produces the same
-unreadable notice as a short read. Long selections, editing, clipboard
-and project actions are pending.
+unreadable notice as a short read.
+
+The [numeric row buttons](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/memory_viewer/memory_viewer_interpretation_panel_view.rs#L48-L72)
+send a project item create request with the first selected address and
+the type identifier, including any array extent. The folder follows the
+Project Explorer selection. The Memory Viewer checks the process, range
+and type again before saving. Failed saves appear in the panel until
+the next selection or retry. Long selections, editing, clipboard and the
+grid context menu are pending.
 
 The [Code Viewer](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/code_viewer/view_data/code_viewer_view_data.rs#L532-L595)
 uses the same page reader with its own cache, cursor and page index.
