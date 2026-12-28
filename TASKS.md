@@ -48,8 +48,9 @@ and upstream.json.
   application on native Linux and Psi after the host and synchronization
   checks below pass.
 - **CROSS-HOST-NATIVE-TARGETS.** Connect the remaining Windows CLI command
-  groups, including process icons, project items and symbols, live scans,
-  results, memory, patches and debugger commands. Share the desktop's
+  groups, including process icons, live scans, results, memory, patches
+  and debugger commands. Support adding scan results to projects, item
+  activation, live writes and symbol plugin actions. Share the desktop's
   Windows project folder picker and export folder launcher with the CLI.
   Run the CLI on Windows ARM64.
   Verify settings storage, TUI persistence and the default project root
