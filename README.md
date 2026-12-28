@@ -757,8 +757,9 @@ omega build --target macos_arm64 --profile desktop_render --build-dir build/desk
 build/desktop-render/squalr.app/Contents/MacOS/squalr
 ```
 
-The same profile builds for `linux_arm64` and `windows_x86_64`. On Windows
-run `build/desktop-render/squalr.exe`. It checks clipping, text and
+The same profile builds for `linux_arm64`, `windows_x86_64` and
+`windows_arm64`. On Windows run `build/desktop-render/squalr.exe`.
+It checks clipping, text and
 fractional scale boundaries. It opens Help → About and checks the toolbar,
 footer, rounded card, logo and buttons. It closes the panel on button
 release and renders the docked desktop at 96 and 144 DPI. It samples
@@ -806,6 +807,17 @@ again after release. It then checks the first frame of wheel scrolling
 and the final offset.
 Exit code 0 means all frames passed. Exit code 77 means the window could
 not open. The check leaves projects and settings alone.
+
+For Windows ARM64 use an Omega compiler with the
+[large frame unwind fix](https://github.com/CathedralOS/Omega/pull/29622)
+and [ARM64 verification fixes](https://github.com/CathedralOS/Omega/pull/29631).
+These cross-builds produce separate GUI executables. Both still need a
+run on Windows ARM64 hardware.
+
+```powershell
+omega build --target windows_arm64 --build-dir build/desktop-arm64 squalr/build.omg
+omega build --target windows_arm64 --profile desktop_render --build-dir build/desktop-render-arm64 squalr/build.omg
+```
 
 On Windows x86-64, run `omega build squalr/build.omg` and open
 `squalr/build/squalr.exe`. The default layout has four groups.
