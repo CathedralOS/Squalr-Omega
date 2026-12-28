@@ -1,3 +1,6 @@
+use src/process_query/linux/process_ids.omg;
+use {system}/virtual_memory/dynamic_buffer.omg as buffer;
+use {system}/virtual_memory/virtual_memory.omg as vm;
 use {omega}/language/core/math/nat.omg;
 use {omega}/language/core/numeric/numeric_policy.omg;
 use {omega}/language/core/authority/filesystem_authority.omg;
@@ -32,10 +35,8 @@ use src/process_query/elf_target_architecture.omg;
 //   in this exact order: required_process_id -> name contains-filter (ASCII
 //   case fold unless match_case) -> is_process_windowed(always computed,
 //   then require_windowed drops) -> fetch_icons -> take(limit).
-//   The port is two-phase for the same reason: phase 1 collects numeric
-//   dirents into a bounded pid table (16384 entries; overflow sets
-//   `truncated` — a bounded-table marker, like the caller's `out` capacity),
-//   phase 2 materializes each pid exactly as upstream's filter_map.
+//   The port collects numeric directory entries in a growable PID
+//   snapshot, then reads and filters each process from that snapshot.
 //   Iteration order is readdir order; upstream's HashMap order is
 //   unspecified, so no ordering guarantee is dropped. A pid that dies
 //   between phases is skipped (upstream would carry it stale — the snapshot
@@ -80,16 +81,7 @@ public data LinuxProcessQuery {
     dir_off: u64;
     dir_pos: i64;
     reclen: u64;
-    pid_tab: [u32; 16384];
-    pid_count: u64;
-    pid_at: u64;
-    emitted: u64;
-    truncated: bool8;
-    limit: u64;
-    require_windowed: bool8;
     match_case: bool8;
-    req_pid: u32;
-    req_pid_set: bool8;
     needle: [u8; 256];
     needle_len: u64;
     have_search: bool8;
@@ -420,774 +412,163 @@ public machine linux_process_query_get_processes(
     options: |process_query_options|::ProcessQueryOptions,
     out: @mutable [|process_info|::ProcessInfo]
 ) -> |target_providers|::ProcessListOutcome
-    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    reaches |vm|::OsPageMemory + |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
     terminates?
     crashes? Trap
 {
-    this.emitted = 0;
-    this.truncated = false;
-    this.pid_count = 0;
-    this.pid_at = 0;
-    this.dir_total = 0;
-    this.dir_off = 0;
-    this.dir_pos = 0;
     this.disp_count = 0;
     this.conn_count = 0;
     this.snap_overflow = false;
-    this.req_pid = 0;
-    this.req_pid_set = false;
+    this.match_case = options.match_case;
     this.needle_len = 0;
     this.have_search = false;
-    this.require_windowed = options.require_windowed;
-    this.match_case = options.match_case;
-    this.limit = 18446744073709551615;
-    transition options.required_process_id {
-        |process_query_options|::RequiredProcessId::Any -> opt_pid_none(this, options, out),
-        |process_query_options|::RequiredProcessId::Required { process_id as req_pid } -> opt_pid_set(this, options, req_pid, out)
+    match options.search_name {
+        |process_query_options|::ProcessNameSearch::Any -> {},
+        |process_query_options|::ProcessNameSearch::Named { name, name_len } -> {
+            this.have_search = true;
+            prepare_name(this, @name, name_len, 0);
+        }
+    };
+    let limit: u64 = match options.limit {
+        |process_query_options|::ProcessQueryLimit::Unlimited -> 18446744073709551615u64,
+        |process_query_options|::ProcessQueryLimit::Limited { limit as value } -> value
+    };
+    let sockets: |linux_memory_queryer|::BoolResult = linux_process_query_collect_socket_snapshot(this);
+    transition sockets.v {
+        true -> snapshot(this, @options, out, limit),
+        false -> |target_providers|::ProcessListOutcome::Failed { error: |process_query_error|::ProcessQueryError::Internal }
     }
 
-    machine opt_pid_none(
+    // Fold the filter once. Candidates still use the same byte comparison
+    // and the process name between the outer parentheses of /proc/PID/stat.
+    machine prepare_name(
         this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
+        name: @[u8; 256],
+        length: u64,
+        index: u64
+    )
+        terminates by (index, 256u64) -> |nat|::Nat::BoundedDistance
     {
-        transition {
-            _ -> opt_pid_done(this, options, out)
+        match index < length && index < 256 {
+            true -> {
+                let value: u8 = name[index];
+                let byte: u8 = match this.match_case {
+                    true -> value,
+                    false -> {
+                        let folded: |linux_memory_queryer|::U8Result = linux_process_query_lowered(this, value);
+                        folded.v
+                    }
+                };
+                this.needle[index] = byte;
+                this.needle_len = index + 1;
+            },
+            false -> {}
+        };
+        transition index < length && index < 256 {
+            true -> prepare_name(this, name, length, index + 1),
+            false -> {}
         }
     }
 
-    machine opt_pid_set(
+    machine snapshot(
         this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        pid: u32,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        this.req_pid = pid;
-        this.req_pid_set = true;
-        transition {
-            _ -> opt_pid_done(this, options, out)
-        }
-    }
-
-    machine opt_pid_done(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        transition options.limit {
-            |process_query_options|::ProcessQueryLimit::Unlimited -> opt_limit_done(this, options, out),
-            |process_query_options|::ProcessQueryLimit::Limited { limit } -> opt_limit_set(this, options, limit, out)
-        }
-    }
-
-    machine opt_limit_set(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        limit: u64,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        this.limit = limit;
-        transition {
-            _ -> opt_limit_done(this, options, out)
-        }
-    }
-
-    machine opt_limit_done(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        transition options.search_name {
-            |process_query_options|::ProcessNameSearch::Any -> needle_done(this, options, out),
-            |process_query_options|::ProcessNameSearch::Named { name, name_len } -> needle_copy(this, options, name, name_len, 0, out)
-        }
-    }
-
-    // Pre-fold the search term once (upstream folds it per comparison).
-    machine needle_copy(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        name: [u8; 256],
-        name_len: u64,
-        pos: u64,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        transition pos < name_len && pos < name.length {
-            true -> needle_store(this, options, name, name_len, pos, out),
-            false -> needle_finish(this, options, name_len, out)
-        }
-    }
-
-    // Upstream folds the filter only on the case-insensitive path.
-    machine needle_store(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        name: [u8; 256],
-        name_len: u64,
-        pos: u64,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        requires pos < name_len && pos < name.length
-        terminates?
-        crashes? Trap
-    {
-        transition this.match_case {
-            true -> needle_store_raw(this, options, name, name_len, pos, out),
-            false -> needle_store_folded(this, options, name, name_len, pos, out)
-        }
-    }
-
-    machine needle_store_raw(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        name: [u8; 256],
-        name_len: u64,
-        pos: u64,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        requires this.match_case && pos < name_len && pos < name.length
-        terminates?
-        crashes? Trap
-    {
-        linux_process_query_needle_put(this, pos, name[pos]);
-        transition {
-            _ -> needle_copy(this, options, name, name_len, pos + 1, out)
-        }
-    }
-
-    machine needle_store_folded(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        name: [u8; 256],
-        name_len: u64,
-        pos: u64,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        requires pos < name_len && pos < name.length
-        terminates?
-        crashes? Trap
-    {
-        let folded_byte: |linux_memory_queryer|::U8Result = linux_process_query_lowered(this, name[pos]);
-        let folded_byte_v: u8 = folded_byte.v;
-        linux_process_query_needle_put(this, pos, folded_byte_v);
-        transition {
-            _ -> needle_copy(this, options, name, name_len, pos + 1, out)
-        }
-    }
-
-    machine needle_finish(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        name_len: u64,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        transition name_len <= 256 {
-            true -> needle_have(this, options, name_len, out),
-            false -> needle_have(this, options, 256, out)
-        }
-    }
-
-    machine needle_have(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        name_len: u64,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        this.needle_len = name_len;
-        this.have_search = true;
-        transition {
-            _ -> needle_done(this, options, out)
-        }
-    }
-
-    // The unix-socket snapshot is collected BEFORE the sweep, as upstream.
-    machine needle_done(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        let _u7: |linux_memory_queryer|::BoolResult = linux_process_query_collect_socket_snapshot(this);
-        transition _u7.v {
-            true -> open_proc(this, options, out),
-            false -> failed(this, options, out)
-        }
-    }
-
-    machine open_proc(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        let _proc_fd_r: i32 = |posix_filesystem_host|::PosixFilesystemHost::open("/proc" as + |filesystem_host|::Path, 65536);
-        this.proc_fd = _proc_fd_r;
-        transition _proc_fd_r >= 0 {
-            true -> dir_fill(this, options, out),
-            false -> listed_empty(this, options, out)
-        }
-    }
-
-    // Unreadable /proc: upstream's sysinfo refresh yields an empty map —
-    // an empty list is the faithful observable result, not an error.
-    machine listed_empty(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        |target_providers|::ProcessListOutcome::Listed { count: 0, truncated: false }
-    }
-
-    // Phase 1: getdents64 walk collecting numeric directory names.
-    machine dir_fill(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        let procfd: i32 = this.proc_fd;
-        let _count_r: i64 = |posix_filesystem_host|::PosixFilesystemHost::read_dir(procfd, @mutable this.dir_buf[..], 4096, @mutable this.dir_pos);
-        this.count = _count_r;
-        transition _count_r > 0 {
-            true -> dir_take(this, options, out),
-            false -> dir_nonpositive(this, options, out)
-        }
-    }
-
-    machine dir_take(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        this.dir_total = |numeric_conversion|::narrow_i64_to_u64_wrapping(this.count);
-        this.dir_off = 0;
-        transition {
-            _ -> dir_walk(this, options, out)
-        }
-    }
-
-    // A mid-walk read error ends collection with what was seen — upstream's
-    // iterator swallows per-entry errors the same way.
-    machine dir_nonpositive(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        transition this.count == 0 {
-            true -> phase_b(this, options, out),
-            false -> phase_b(this, options, out)
-        }
-    }
-
-    machine dir_walk(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        transition this.dir_off < this.dir_total {
-            true -> dir_header(this, options, out),
-            false -> dir_fill(this, options, out)
-        }
-    }
-
-    machine dir_header(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        transition ((this.dir_off as u64 + |numeric_policy|::Wrapping) + (19 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping <= this.dir_total {
-            true -> dir_reclen(this, options, out),
-            false -> phase_b(this, options, out)
-        }
-    }
-
-    machine dir_reclen(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        let hoist_position_1: u64 = ((this.dir_off as u64 + |numeric_policy|::Wrapping) + (17 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        let _u8: |linux_memory_queryer|::U8Result = linux_process_query_dir_at(this, hoist_position_1);
-        let hoist_position_2: u64 = ((this.dir_off as u64 + |numeric_policy|::Wrapping) + (16 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        let _u9: |linux_memory_queryer|::U8Result = linux_process_query_dir_at(this, hoist_position_2);
-        this.reclen = ((((_u8.v as u64 + |numeric_policy|::Wrapping) * (256 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping) | (_u9.v as u64));
-        transition this.reclen > 0 && ((this.dir_off as u64 + |numeric_policy|::Wrapping) + (this.reclen as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping <= this.dir_total {
-            true -> dir_dtype(this, options, out),
-            false -> phase_b(this, options, out)
-        }
-    }
-
-    // file_type().is_dir(): DT_DIR (4) only; procfs always supplies d_type
-    // (DT_UNKNOWN = 0 does not occur there), matching upstream's stat check
-    // for every record that matters.
-    machine dir_dtype(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        let hoist_position_3: u64 = ((this.dir_off as u64 + |numeric_policy|::Wrapping) + (18 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        let _u10: |linux_memory_queryer|::U8Result = linux_process_query_dir_at(this, hoist_position_3);
-        transition _u10.v == 4 {
-            true -> dir_pid_scan(this, options, out, 19),
-            false -> dir_next(this, options, out)
-        }
-    }
-
-    // Scan the NUL-terminated name: all decimal digits => a pid dirent.
-    machine dir_pid_scan(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
+        options: @|process_query_options|::ProcessQueryOptions,
         out: @mutable [|process_info|::ProcessInfo],
-        pos: u64
+        limit: u64
     ) -> |target_providers|::ProcessListOutcome
         terminates?
         crashes? Trap
     {
-        this.j = pos;
-        this.num = 0;
-        this.found = true;
+        let directory: i32 = |posix_filesystem_host|::PosixFilesystemHost::open("/proc" as + |filesystem_host|::Path, 65536);
+        let outcome: |target_providers|::ProcessListOutcome = match directory >= 0 {
+            true -> {
+                this.proc_fd = directory;
+                let allocation: |buffer|::CreateOutcome<u32> = |buffer|::allocate::<u32>(0);
+                let result: |target_providers|::ProcessListOutcome = match allocation {
+                    |buffer|::CreateOutcome::<u32>::Ok { buffer as storage } -> {
+                        mutable ids: |buffer|::DynamicBuffer<u32> = move storage;
+                        let collected: bool8 = |process_ids|::collect(directory, @mutable ids);
+                        let listed: |target_providers|::ProcessListOutcome = match collected {
+                            true -> {
+                                let snapshot_ids: @[u32] = |buffer|::as_slice::<u32>(@ids);
+                                filter(this, options, snapshot_ids, out, limit, 0, 0)
+                            },
+                            false -> |target_providers|::ProcessListOutcome::Failed { error: |process_query_error|::ProcessQueryError::Internal }
+                        };
+                        |buffer|::release::<u32>(move ids);
+                        listed
+                    },
+                    |buffer|::CreateOutcome::<u32>::Failed ->
+                        |target_providers|::ProcessListOutcome::Failed { error: |process_query_error|::ProcessQueryError::Internal }
+                };
+                _ = |posix_filesystem_host|::PosixFilesystemHost::close(directory);
+                result
+            },
+            // An unreadable /proc gives sysinfo an empty process map.
+            false -> |target_providers|::ProcessListOutcome::Listed { count: 0, truncated: false }
+        };
+        outcome
+    }
+
+    machine filter(
+        this: @mutable LinuxProcessQuery,
+        options: @|process_query_options|::ProcessQueryOptions,
+        ids: @[u32],
+        out: @mutable [|process_info|::ProcessInfo],
+        limit: u64,
+        index: u64,
+        emitted: u64
+    ) -> |target_providers|::ProcessListOutcome
+        terminates?
+        crashes? Trap
+    {
+        // Only a further matching candidate proves truncation. Finishing
+        // at the requested limit is a complete response.
+        let active: bool8 = index < ids.length && emitted < limit;
+        let matched: bool8 = active && candidate(this, options, ids[index]);
+        mutable written: u64 = emitted;
+        match matched && emitted < out.length && this.c_name_len <= this.c_name.length {
+            true -> {
+                out[emitted] = |process_info|::process_info_new_named(this.c_pid, @this.c_name[..], this.c_name_len, this.c_windowed);
+                written = emitted + 1;
+            },
+            false -> {}
+        };
         transition {
-            _ -> dir_pid_step(this, options, out)
+            !active -> |target_providers|::ProcessListOutcome::Listed { count: emitted, truncated: false },
+            matched && emitted >= out.length -> |target_providers|::ProcessListOutcome::Listed { count: emitted, truncated: true },
+            _ -> filter(this, options, ids, out, limit, index + 1, written)
         }
     }
 
-    machine dir_pid_step(
+    machine candidate(
         this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
+        options: @|process_query_options|::ProcessQueryOptions,
+        pid: u32
+    ) -> bool8
         terminates?
         crashes? Trap
     {
-        this.i = ((this.dir_off as u64 + |numeric_policy|::Wrapping) + (this.j as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        transition this.j < this.reclen && this.i < this.dir_total {
-            true -> dir_pid_byte(this, options, out),
-            false -> dir_pid_done(this, options, out)
-        }
-    }
-
-    machine dir_pid_byte(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        let hoist_position_4: u64 = this.i;
-        let _ch_r: |linux_memory_queryer|::U8Result = linux_process_query_dir_at(this, hoist_position_4);
-        this.ch = _ch_r.v;
-        transition _ch_r.v == 0 {
-            true -> dir_pid_done(this, options, out),
-            false -> dir_pid_digit(this, options, out)
-        }
-    }
-
-    machine dir_pid_digit(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        transition this.ch >= 48 && this.ch <= 57 {
-            true -> dir_pid_take(this, options, out),
-            false -> dir_pid_not(this, options, out)
-        }
-    }
-
-    machine dir_pid_take(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        this.num = ((((this.num as u64 + |numeric_policy|::Wrapping) * (10 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping as u64 + |numeric_policy|::Wrapping) + (((this.ch as u64 + |numeric_policy|::Wrapping) - (48 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        this.j = ((this.j as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        transition {
-            _ -> dir_pid_step(this, options, out)
-        }
-    }
-
-    machine dir_pid_not(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        this.found = false;
-        transition {
-            _ -> dir_pid_done(this, options, out)
-        }
-    }
-
-    // sysinfo parses the name as usize; `as u32` keeps the same truncation.
-    // A zero-length name is impossible (reclen covers the NUL at minimum) but
-    // an all-empty scan is treated as non-numeric anyway.
-    machine dir_pid_done(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        transition this.found && this.j > 19 {
-            true -> dir_pid_store(this, options, out),
-            false -> dir_next(this, options, out)
-        }
-    }
-
-    machine dir_pid_store(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        transition this.pid_count < 16384 {
-            true -> dir_pid_put(this, options, out),
-            false -> dir_pid_overflow(this, options, out)
-        }
-    }
-
-    machine dir_pid_put(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        let hoist_index_5: u64 = this.pid_count;
-        let hoist_value_6: u32 = |numeric_conversion|::narrow_u64_to_u32_wrapping(this.num);
-        linux_process_query_pid_set(this, hoist_index_5, hoist_value_6);
-        this.pid_count = ((this.pid_count as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        transition {
-            _ -> dir_next(this, options, out)
-        }
-    }
-
-    machine dir_pid_overflow(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        this.truncated = true;
-        transition {
-            _ -> phase_b(this, options, out)
-        }
-    }
-
-    machine dir_next(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        this.dir_off = ((this.dir_off as u64 + |numeric_policy|::Wrapping) + (this.reclen as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        transition {
-            _ -> dir_walk(this, options, out)
-        }
-    }
-
-    // Phase 2: materialize each snapshot pid through upstream's filter order.
-    machine phase_b(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        transition this.pid_at < this.pid_count {
-            true -> b_load(this, options, out),
-            false -> sweep_done(this, options, out)
-        }
-    }
-
-    machine b_load(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        let hoist_index_7: u64 = this.pid_at;
-        let _u11: |linux_memory_queryer|::U32Result = linux_process_query_pid_at(this, hoist_index_7);
-        this.c_pid = _u11.v;
-        this.pid_at = ((this.pid_at as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        transition {
-            _ -> b_req(this, options, out)
-        }
-    }
-
-    machine b_req(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        transition this.req_pid_set && this.c_pid != this.req_pid {
-            true -> phase_b(this, options, out),
-            false -> b_name(this, options, out)
-        }
-    }
-
-    machine b_name(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        let _u12: |linux_memory_queryer|::BoolResult = linux_process_query_read_process_name(this);
-        transition _u12.v {
-            true -> b_match(this, options, out),
-            false -> phase_b(this, options, out)
-        }
-    }
-
-    machine b_match(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        let _u13: |linux_memory_queryer|::BoolResult = linux_process_query_name_matches(this);
-        transition _u13.v {
-            true -> b_windowed(this, options, out),
-            false -> phase_b(this, options, out)
-        }
-    }
-
-    // is_process_windowed is computed for every surviving candidate even when
-    // require_windowed is false — the field rides out on ProcessInfo either
-    // way, exactly as upstream.
-    machine b_windowed(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        let _u14: |linux_memory_queryer|::BoolResult = linux_process_query_is_windowed(this);
-        this.c_windowed = _u14.v;
-        transition {
-            _ -> b_req_windowed(this, options, out)
-        }
-    }
-
-    machine b_req_windowed(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        transition this.require_windowed && this.c_windowed == false {
-            true -> phase_b(this, options, out),
-            false -> b_limit(this, options, out)
-        }
-    }
-
-    // take(limit): hitting the cap is the enumeration's normal end.
-    machine b_limit(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        transition this.emitted >= this.limit {
-            true -> sweep_done(this, options, out),
-            false -> b_capacity(this, options, out)
-        }
-    }
-
-    machine b_capacity(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        transition this.emitted < out.length {
-            true -> b_emit_fields(this, options, out),
-            false -> b_full(this, options, out)
-        }
-    }
-
-    // Upstream collects into a growable Vec; a full `out` ends the sweep and
-    // marks the outcome truncated — the port's bounded translation.
-    machine b_full(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        this.truncated = true;
-        transition {
-            _ -> sweep_done(this, options, out)
-        }
-    }
-
-    // ProcessInfo::new_named owns the bounded name copy + name_len.
-    machine b_emit_fields(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        requires this.emitted < out.length
-        terminates?
-        crashes? Trap
-    {
-        transition this.c_name_len <= this.c_name.length {
-            true -> b_emit_write(this, options, out),
-            false -> b_emitted(this, options, out)
-        }
-    }
-
-    machine b_emit_write(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        requires this.emitted < out.length && this.c_name_len <= this.c_name.length
-        terminates?
-        crashes? Trap
-    {
-        let hoist_index_8: u64 = this.emitted;
-        let hoist_info_9: |process_info|::ProcessInfo = |process_info|::process_info_new_named(this.c_pid, @this.c_name[..], this.c_name_len, this.c_windowed);
-        linux_process_query_emit_into(this, out, hoist_index_8, hoist_info_9);
-        transition {
-            _ -> b_emitted(this, options, out)
-        }
-    }
-
-    machine b_emitted(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        this.emitted = ((this.emitted as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        transition {
-            _ -> phase_b(this, options, out)
-        }
-    }
-
-    machine sweep_done(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        let _u15: i32 = |posix_filesystem_host|::PosixFilesystemHost::close(this.proc_fd);
-        this.scratch = _u15;
-        transition {
-            _ -> listed(this, options, out)
-        }
-    }
-
-    machine listed(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        |target_providers|::ProcessListOutcome::Listed { count: this.emitted, truncated: this.truncated }
-    }
-
-    machine failed(
-        this: @mutable LinuxProcessQuery,
-        options: |process_query_options|::ProcessQueryOptions,
-        out: @mutable [|process_info|::ProcessInfo]
-    ) -> |target_providers|::ProcessListOutcome
-        terminates?
-        crashes? Trap
-    {
-        |target_providers|::ProcessListOutcome::Failed { error: |process_query_error|::process_query_error_internal() }
+        let wanted: bool8 = match options.required_process_id {
+            |process_query_options|::RequiredProcessId::Any -> true,
+            |process_query_options|::RequiredProcessId::Required { process_id } -> pid == process_id
+        };
+        this.c_pid = pid;
+        let accepted: bool8 = match wanted {
+            true -> {
+                let name: |linux_memory_queryer|::BoolResult = linux_process_query_read_process_name(this);
+                match name.v && linux_process_query_name_matches(this).v {
+                    true -> {
+                        let window: |linux_memory_queryer|::BoolResult = linux_process_query_is_windowed(this);
+                        this.c_windowed = window.v;
+                        window.v || !options.require_windowed
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        };
+        accepted
     }
 }
 
@@ -3775,32 +3156,6 @@ machine linux_process_query_needle_at(
     }
 }
 
-machine linux_process_query_needle_put(
-    this: @mutable LinuxProcessQuery,
-    position: u64,
-    byte: u8
-) {
-    transition position < 256 {
-        true -> put(this, position, byte),
-        false -> skip(this)
-    }
-
-    machine put(
-        this: @mutable LinuxProcessQuery,
-        position: u64,
-        byte: u8
-    )
-        requires position < 256
-    {
-        this.needle[position] = byte;
-    }
-
-    machine skip(
-        this: @mutable LinuxProcessQuery
-    ) {
-    }
-}
-
 machine linux_process_query_path_at(
     this: @mutable LinuxProcessQuery,
     position: u64
@@ -3844,57 +3199,6 @@ machine linux_process_query_path_set(
         requires position < 64
     {
         this.path_buf[position] = byte;
-    }
-
-    machine skip(
-        this: @mutable LinuxProcessQuery
-    ) {
-    }
-}
-
-machine linux_process_query_pid_at(
-    this: @mutable LinuxProcessQuery,
-    index: u64
-) -> |linux_memory_queryer|::U32Result {
-    transition index < 16384 {
-        true -> hit(this, index),
-        false -> miss(this)
-    }
-
-    machine hit(
-        this: @mutable LinuxProcessQuery,
-        index: u64
-    ) -> |linux_memory_queryer|::U32Result
-        requires index < 16384
-    {
-        |linux_memory_queryer|::U32Result { v: this.pid_tab[index] }
-    }
-
-    machine miss(
-        this: @mutable LinuxProcessQuery
-    ) -> |linux_memory_queryer|::U32Result {
-        |linux_memory_queryer|::U32Result { v: 0 }
-    }
-}
-
-machine linux_process_query_pid_set(
-    this: @mutable LinuxProcessQuery,
-    index: u64,
-    value: u32
-) {
-    transition index < 16384 {
-        true -> put(this, index, value),
-        false -> skip(this)
-    }
-
-    machine put(
-        this: @mutable LinuxProcessQuery,
-        index: u64,
-        value: u32
-    )
-        requires index < 16384
-    {
-        this.pid_tab[index] = value;
     }
 
     machine skip(
@@ -4015,19 +3319,6 @@ machine linux_process_query_byte_at(
     requires position < s.length
 {
     |linux_memory_queryer|::U8Result { v: s[position] }
-}
-
-// Element write on a caller-bounded output slice — the requires clause
-// discharges the slice index.
-machine linux_process_query_emit_into(
-    this: @mutable LinuxProcessQuery,
-    out: @mutable [|process_info|::ProcessInfo],
-    index: u64,
-    info: |process_info|::ProcessInfo
-)
-    requires index < out.length
-{
-    out[index] = info;
 }
 
 // Boundary `i32` results (fd returns carry -1 on failure) cannot ride a
