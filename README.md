@@ -571,7 +571,9 @@ Squalr uses [`WindowHost::open_hidden`](https://github.com/CathedralOS/Omega/pul
 restores its layout at the monitor's DPI, then calls `WindowHost::show`.
 The same host handles polling, frame submission and shutdown. The
 desktop requires [Omega's client frame support](https://github.com/CathedralOS/Omega/pull/29602)
-for title bar gestures and native window controls.
+for title bar gestures and native window controls. On Windows, use a
+bundle with the [client title drag fix](https://github.com/CathedralOS/Omega/pull/29683).
+Older bundles can maximize the window but leave it stationary during a drag.
 Project buttons use [Omega's text repeat flag](https://github.com/CathedralOS/Omega/pull/24900)
 to distinguish a fresh Space press from a held key.
 The [scroll position](https://github.com/CathedralOS/Omega/pull/25122) from Omega
@@ -817,8 +819,10 @@ panel clamps its position when a short read removes the numeric rows.
 It checks the grid menu and typed add buttons, including cancelled
 presses and releases after the selected process changes. The frame check
 also exercises move requests, double-click maximize and button cancellation.
-It checks the requests Squalr sends. Verifying the window manager's
-response requires dragging a live window.
+It checks the requests Squalr sends. To verify the Windows host, drag a
+restored window by the blank part of its title bar. The window should
+follow the pointer without changing size. Double-click to maximize,
+drag down to restore, then drag again to confirm the next press works.
 The Code Viewer
 check opens the copy menu, verifies hover and selection at both scales,
 and rejects a release on a different row or after a process change.
