@@ -343,6 +343,32 @@ incomplete read or a size change fails the check. On failure the profile
 prints the reason before raising `Trap`. For very large projects, raise
 `--psi-work-budget` if the interpreter exhausts its budget.
 
+### Windows CLI
+
+Build from the repository root with a compiler that supports named
+applications. For ARM64, also use [Omega's large frame unwind fix](https://github.com/CathedralOS/Omega/pull/29622).
+
+```powershell
+omega build --target windows_x86_64 squalr-cli/build.omg
+.\squalr-cli\build\squalr_cli.exe -V
+.\squalr-cli\build\squalr_cli.exe settings general list
+.\squalr-cli\build\squalr_cli.exe process list -n squalr_cli
+```
+
+Expect version `0.4.0`, a JSON object containing
+`debug_engine_request_delay_ms` and a row for `squalr_cli.exe`.
+Run without arguments to keep a session open. Enter
+`process open -n squalr_cli` and `process close` and check that both
+lines name the same process ID. Enter `exit` to quit.
+
+Settings and project preferences live beside the executable. With a fresh
+build directory and a dedicated `projects_root` in `project_settings.json`,
+try `project create -n Sample`, `project open -n Sample`, `project save`
+and `project export` in one session. Check for `Sample/project.json` and
+`Sample/export/Sample.json` under the configured root. Use a project name
+or path for opening. Folder dialogs and opening the export folder are
+unavailable in the Windows CLI.
+
 ### Linux CLI comparison
 
 Use a compiler with [Omega's borrowed run fix](https://github.com/CathedralOS/Omega/pull/25100).
