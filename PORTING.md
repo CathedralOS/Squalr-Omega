@@ -1721,6 +1721,19 @@ The port sorts an index and paints only the visible rows. The entry,
 order and icon buffers grow together when a full query reports too many rows.
 An incomplete window walk can produce a partial list even with spare capacity.
 
+On Windows and Linux, Output sends `process open` and `process close`
+through the selector's session executors. The prompt keeps the submitted
+line in history until dispatch so the parser can lend the full decoded
+search name to the executor. A successful open updates the shortcut and
+requests its icon. A rejected replacement keeps the prior attachment.
+
+The [pinned Output dispatcher](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/output/output_command_dispatcher.rs)
+leaves list results to engine logging. The port prints the count after
+filters and limits. This synchronous query owns a separate result and
+leaves both selector snapshots intact. Output accepts `--fetch-icons`
+but skips the pixel lookup because the log only displays text. Windows
+engine callers requesting icons still receive them with the rows.
+
 The [pinned shortcut](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/main_window/main_shortcut_bar_view.rs#L179)
 requests only windowed programs. A full refresh supplies both views
 through a sorted index of its windowed entries. A later shortcut refresh

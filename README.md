@@ -1577,6 +1577,13 @@ The Windows prompt runs Settings, Plugins, `registry get-metadata`,
 `trackable-tasks list` and `trackable-tasks cancel --task-id <id>`.
 Like the pinned Rust command, `trackable-tasks list` returns an empty acknowledgment.
 
+On Windows and Linux, use `process list -n 'example' -l 5` to count up
+to five matching processes without changing the Process Selector. Use
+`process open -p <pid>` for a specific process or `process open -n 'example'`
+for the first matching name. Add `-m` to match case. The shortcut above
+the panes shows the process that actually opened. A failed open leaves
+your current selection in place. Use `process close` to detach.
+
 Enter `project list` to print the saved names in Project Explorer order.
 For example, `project create -n 'Inbox Ω'` creates a project without
 opening it. Use `project open -n 'Inbox Ω'` to open it and `project close`
