@@ -1466,6 +1466,13 @@ or the selected file's parent. It refreshes Project Explorer after a save
 and preserves the folder selection. The port also warns in the scanner
 footer if no project is open or the engine added fewer items than requested.
 
+The [value editor](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/results/element_scanner_results_action_bar_view.rs#L209-L279)
+has a separate draft and numeric format. It validates against the visible
+filter. Enter and the check mark both [submit the selected references](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/results/view_data/element_scanner_results_view_data.rs#L402-L441)
+to the same set-property command. As in Rust, the response carries no
+per-row status. The port immediately requests a fresh page to show the
+observed values. It shortens the empty field's hint as the column narrows.
+
 The [row and selection freeze commands](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/results/view_data/element_scanner_results_view_data.rs#L1220-L1335)
 send the page's global handles and refresh the displayed state from the
 engine. A row checkbox leaves the selection alone. The action bar shows
