@@ -103,7 +103,7 @@ and upstream.json.
   module limits and enable Windows and macOS byte providers.
   Finish Memory Viewer editing and paste support.
   Support long selections across cache windows.
-  Finish Code Viewer editing, paste, breakpoint and project actions.
+  Finish Code Viewer editing, paste and breakpoint actions.
   Extend x86 instruction coverage and supply address-aware ARM, Thumb
   and PowerPC block disassembly with branch targets.
   Implement Debugger Trace and Pointer Scanner.

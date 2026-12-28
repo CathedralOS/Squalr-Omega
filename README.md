@@ -2133,11 +2133,18 @@ or use Shift with Up or Down. The **Jumps** column connects visible
 instructions to their destinations when the plugin supplies targets.
 Drag the divider between **Bytes** and **Assembly** to resize the columns.
 
-Right-click an instruction for **Copy bytes**, **Copy instruction** or
-**Copy address**. Right-clicking inside a selection keeps all its rows.
+Right-click an instruction for **Copy bytes**, **Copy instruction**,
+**Copy address** or **Add Instruction to Project**.
+Right-clicking inside a selection keeps all its rows.
 Clicking outside selects the clicked instruction. Byte and assembly
 copies include the entire range in address order. The address always
 comes from the row you right-clicked.
+
+**Add Instructions to Project** saves the selection as one address item
+in the selected project folder. The type records the architecture and
+byte count. For example, a one-byte x64 instruction followed by a
+two-byte instruction becomes `i_x64[3]`. The first instruction supplies
+the initial preview.
 
 On Windows and Linux, **Process Selector** starts loading in the background
 when the desktop opens. Check **Windowed** to show only programs with windows.
@@ -2306,12 +2313,12 @@ omega build --profile desktop_memory_check --build-dir build/desktop-memory squa
 ./build/desktop-memory/squalr
 ```
 
-The Windows and Linux Memory Viewer project check uses cached bytes and
+The Windows and Linux viewer project check uses cached bytes and
 an offscreen surface. It creates `memory_project_check` under the working
 directory and saves a module-relative array, an absolute scalar and an
-unreadable byte range in a subfolder. It then reopens the project and
-verifies all three items. Run it in a fresh directory. It refuses to
-reuse a previous run.
+unreadable byte range in a subfolder. Code Viewer adds a reversed pair of
+instructions and a single return instruction to that folder. Run the
+check in a fresh directory. It refuses to reuse a previous run.
 
 ```sh
 omega build --profile desktop_memory_project_check --build-dir build/desktop-memory-project squalr/build.omg
@@ -2320,7 +2327,7 @@ work=$(mktemp -d) && (cd "$work" && "$program")
 ```
 
 On Windows, run `build/desktop-memory-project/squalr.exe` from a fresh
-working directory after building the profile. Exit code 0 means all three
+working directory after building the profile. Exit code 0 means all five
 items survived reopening with the expected names, types and targets.
 
 The Linux Code Viewer check uses supplied instruction bytes. It checks
