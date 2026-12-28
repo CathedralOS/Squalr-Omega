@@ -2350,9 +2350,12 @@ printable character.
 
 On Linux and Windows the TUI Process Selector loads synchronously at startup
 and on request. The engine fills a caller-provided slice through the process
-list executor. The pane stores up to 16,384 rows and their visible indices
-in page-backed storage. It flags partial lists and retains selection by PID
-across refreshes. The Linux provider reads the name between the
+list executor. The pane starts with 256 rows. If the provider fills the
+slice and reports truncation, the pane doubles storage for the processes
+and their visible indices, then requests a fresh snapshot. Search rebuilds
+only the indices. Refresh and search keep the selected PID if it remains
+visible, then fall back to the first match or no selection.
+The Linux provider reads the name between the
 opening and final closing parentheses in `/proc/<pid>/stat`, preserving
 spaces and parentheses within the name.
 
@@ -2362,12 +2365,12 @@ the snapshot fits, then marks the owners of visible top-level windows.
 It applies the request filters before the row limit. The TUI filters the
 returned rows locally as the search changes.
 
-The pane reports a partial list if the window walk is incomplete, more
-than 16,384 matching rows arrive or a name exceeds the 256-byte display
-field. The displayed prefix ends on a UTF-8 character boundary. The TUI
+The pane reports a partial list if storage cannot grow, the window walk
+is incomplete or a name exceeds the 256-byte display field. The displayed
+prefix ends on a UTF-8 character boundary. The TUI
 uses ASCII case folding like the pinned Rust pane. The provider also uses
 ASCII for case-insensitive requests, where Rust uses Unicode lowercase.
-The provider supplies no icons.
+The TUI leaves `fetch_icons` off, as in the pinned Rust request.
 
 On Linux and Windows, the first successful process open focuses Project Explorer.
 Subsequent opens refresh the active tree without moving focus. Symbol
