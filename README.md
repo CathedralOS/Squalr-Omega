@@ -2049,6 +2049,13 @@ address share a freeze setting. Unfreeze before deleting a result if you
 want to stop those writes. **New scan** clears the freeze list. The engine
 can hold up to 64 frozen addresses.
 
+With a project open, select a folder in Project Explorer and click **+**
+below the results to save the selected range as address items. Selecting
+a file uses its parent folder. With no selection in Project Explorer,
+the items go in the project root. Double-click a result to add just that
+row. The scanner keeps the results and reports any save failure in the
+footer.
+
 Press Delete with the table focused or click the red trash button below
 the table to remove the selected rows from the scan. Delete only changes
 the snapshot. If deleting every row on the last page makes it
@@ -2084,6 +2091,16 @@ offscreen surface.
 ```sh
 omega build --profile desktop_scan_check --build-dir build/desktop-scan squalr/build.omg
 ./build/desktop-scan/omega-program
+```
+
+The Linux project check saves a filtered range from the second page,
+reopens the project and checks the address and type of each saved item.
+Run it in a fresh directory. It refuses to reuse `scan_project_check`.
+
+```sh
+omega build --profile desktop_scan_project_check --build-dir build/desktop-scan-project squalr/build.omg
+program="$PWD/build/desktop-scan-project/omega-program"
+work=$(mktemp -d) && (cd "$work" && "$program")
 ```
 
 General, Memory and Scan settings are saved beside the executable.
