@@ -47,7 +47,11 @@ and upstream.json.
 - **SQUALR-TESTS-NATIVE-PSI-AGREEMENT.** Compare the full headless
   application on native Linux and Psi after the host and synchronization
   checks below pass.
-- **CROSS-HOST-NATIVE-TARGETS.** Add the Windows CLI entry leg.
+- **CROSS-HOST-NATIVE-TARGETS.** Connect the remaining Windows CLI command
+  groups, including process icons, project items and symbols, live scans,
+  results, memory, patches and debugger commands. Share the desktop's
+  Windows project folder picker and export folder launcher with the CLI.
+  Run the CLI on Windows ARM64.
   Verify settings storage, TUI persistence and the default project root
   with and without `HOME` on native macOS.
   Port remaining filesystem operations to `WindowsFilesystemHost`. Complete non-Linux

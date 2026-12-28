@@ -20,6 +20,22 @@ the shared engine. Route third-party functionality through ordinary Omega
 packages and implement each replacement alongside a real consumer. Use
 software rendering for graphical views.
 
+The CLI shares argument parsing, the command loop, HTTP IPC and response
+formatting across Windows, Linux and macOS. Windows uses the engine's
+executable-relative settings store and the same project directory rules
+as the desktop. The command wire runs invocation middleware before choosing
+an executor and publishes each delivered response to the session listeners.
+Settings changes are flushed before the CLI or HTTP client gets the reply.
+
+The Windows CLI supports Settings, Plugins, Registry, Trackable Tasks,
+process listing, opening and closing, and project lifecycle commands.
+Process handles support queries only. A recognized command without a
+Windows executor, such as a live scan, fails a one-shot invocation, reports
+the error in the interactive loop, or returns HTTP 501 for a valid IPC
+request. A middleware rejection or suppressed reply retains the original
+mailbox behavior. Windows project item and symbol commands still need
+their CLI bindings.
+
 The desktop and TUI each own a page-backed standalone engine. Its log
 dispatcher keeps the latest 4096 events, matching the pinned
 `LogHistoryAppender` retention limit. Local and forwarded records use
