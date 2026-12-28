@@ -1,0 +1,200 @@
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/numeric/numeric_conversion.omg as numeric;
+use {squalr_engine_api}/src/structures/memory/symbolic_pointer_chain.omg as link;
+use {squalr_engine_api}/src/structures/structs/owned_symbolic_pointer_chain.omg as owned;
+use {squalr_engine_api}/src/structures/projects/project_symbol_catalog.omg as catalog;
+use {squalr_engine_api}/src/structures/projects/project_items/project_item.omg;
+use {squalr_engine_api}/src/structures/projects/project_items/built_in_types/project_item_type_address.omg as address_item;
+use {squalr_engine_api}/src/structures/projects/project_items/built_in_types/project_item_type_address_target.omg as address_target;
+use {squalr_engine_projects}/src/project/serialization/project_item_address_target.omg as target_codec;
+use src/command_executors/project_items/project_item_path_utils.omg as paths;
+use {squalr_engine_api}/src/commands/command_line/args_utils.omg as bytes;
+use {squalr_engine_api}/src/commands/project_items/promote_symbol/project_items_promote_symbol_response.omg as promotion;
+
+// A typed request can revisit a symbol created by an earlier promotion.
+// Resolve on a private copy and never treat the first link of a longer
+// pointer chain as the final address.
+public machine direct_address(
+    item: @|project_item|::ProjectItem,
+    symbols: @|catalog|::ProjectSymbolCatalog,
+    module_name: @mutable [u8; 256]
+) -> |paths|::DirectAddress {
+    let direct: |paths|::DirectAddress = |paths|::read_direct_address(item, module_name);
+    transition direct.valid {
+        true -> (direct),
+        false -> resolve_symbol(item, symbols, module_name)
+    }
+
+    machine resolve_symbol(
+        item: @|project_item|::ProjectItem,
+        symbols: @|catalog|::ProjectSymbolCatalog,
+        module_name: @mutable [u8; 256]
+    ) -> |paths|::DirectAddress {
+        mutable chain: |owned|::OwnedSymbolicPointerChain = |owned|::owned_symbolic_pointer_chain_default();
+        let loaded: |target_codec|::Read = |target_codec|::read(item, @mutable chain);
+        let resolved: bool8 = loaded in |target_codec|::Read::Loaded && chain.link_count == 1 && |address_target|::strip_symbolic_offsets(
+            @mutable chain,
+            symbols
+        );
+        let offset: |link|::SymbolicLinkOffset = |link|::symbolic_pointer_chain_link_as_offset(@chain.links[0]);
+        let valid: bool8 = resolved && offset.found && offset.offset >= 0 && chain.module_name_len <= 256;
+        let value: u64 = |numeric|::narrow_i64_to_u64_wrapping(offset.offset);
+        let length: u64 = chain.module_name_len;
+        $module_name = chain.module_name;
+        |paths|::DirectAddress { valid: valid, address: value, module_len: length }
+    }
+}
+
+// Keep the pointer size and the module stored in target_data. Replacing
+// an offset is safe only when the resulting name resolves back to it.
+public machine link_promoted_address(
+    item: @mutable |project_item|::ProjectItem,
+    symbols: @|catalog|::ProjectSymbolCatalog,
+    module_name: @[u8],
+    offset: u64,
+    name: @[u8]
+) {
+    let matched: |catalog|::SymbolOffsetMatch = |catalog|::project_symbol_catalog_find_module_symbol_offset_by_display_name(symbols, module_name, name);
+    let valid: bool8 = matched.found && matched.offset == offset && |link|::symbolic_pointer_chain_is_valid_symbol_name(name);
+    let symbol: |link|::SymbolicLinkBuild = |link|::symbolic_pointer_chain_link_new_symbol(name);
+    mutable chain: |owned|::OwnedSymbolicPointerChain = |owned|::owned_symbolic_pointer_chain_default();
+    let loaded: |target_codec|::Read = |target_codec|::read(item, @mutable chain);
+    let first: |link|::SymbolicLinkOffset = |link|::symbolic_pointer_chain_link_as_offset(@chain.links[0]);
+    let original: u64 = |numeric|::narrow_i64_to_u64_wrapping(first.offset);
+    match valid && symbol.found && loaded in |target_codec|::Read::Loaded && chain.link_count == 1 && first.found && first.offset >= 0 && original == offset {
+        true -> {
+            chain.links[0] = symbol.link;
+            mutable target: [u8; 4096];
+            let length: u64 = |target_codec|::encode(@mutable target [..], @chain);
+            match length > 0 && length <= 4096 {
+                true -> {
+                    |address_item|::set_address_target(item, module_name, @target [0..length]);
+                    |project_item|::project_item_set_has_unsaved_changes(item, true);
+                },
+                false -> {}
+            };
+        },
+        false -> {}
+    };
+}
+
+public data ExistingSymbol [copy] {
+    case Reuse;
+    case Overwrite;
+    case Conflict;
+}
+
+// The caller already matched the locator. Only an identical name and
+// layout count as reuse, including when retrying an overwrite request.
+public machine existing_symbol(
+    response: @mutable |promotion|::ProjectItemsPromoteSymbolResponse,
+    overwrite: bool8,
+    existing_name: @[u8],
+    existing_type: @[u8],
+    name: @[u8],
+    layout: @[u8],
+    key: @[u8]
+) -> ExistingSymbol {
+    let requested_name: @[u8] = match name.length == 0 {
+        true -> "Symbol",
+        false -> name
+    };
+    let requested_type: @[u8] = match layout.length == 0 {
+        true -> "u8",
+        false -> layout
+    };
+    let exact: bool8 = |bytes|::arg_bytes_equal(existing_name, requested_name) && |bytes|::arg_bytes_equal(existing_type, requested_type);
+    let decision: ExistingSymbol = match {
+        exact -> ExistingSymbol::Reuse,
+        overwrite -> ExistingSymbol::Overwrite,
+        _ -> {
+            let index: u64 = response.conflict_count;
+            match index < 32 && key.length <= 256 && requested_name.length <= 256 && existing_name.length <= 256 {
+                true -> {
+                    fill_conflict(@mutable response.conflicts[index], requested_name, existing_name, key);
+                    response.conflict_count = index + 1;
+                },
+                false ->
+                    |promotion|::project_items_promote_symbol_response_set_status_message(
+                        response,
+                        "Too many conflicts or a symbol name is too long to review. Promote fewer items at a time."
+                    )
+            };
+            ExistingSymbol::Conflict
+        }
+    };
+    decision
+}
+
+machine fill_conflict(
+    entry: @mutable |promotion|::ProjectItemsPromoteSymbolConflict,
+    requested_name: @[u8],
+    existing_name: @[u8],
+    key: @[u8]
+) {
+    let requested_length: u64 = append(@mutable entry.requested_display_name, 0, requested_name, 0);
+    let existing_length: u64 = append(@mutable entry.existing_display_name, 0, existing_name, 0);
+    let key_length: u64 = append(@mutable entry.symbol_locator_key, 0, key, 0);
+    let display_length: u64 = display_locator(@mutable entry.existing_locator_display, key);
+    entry.requested_display_name_len = requested_length;
+    entry.existing_display_name_len = existing_length;
+    entry.symbol_locator_key_len = key_length;
+    entry.existing_locator_display_len = display_length;
+}
+
+// Locator keys use uppercase hex with a final colon separator. Module
+// names can contain colons, so split from the end.
+machine display_locator(
+    output: @mutable [u8; 256],
+    key: @[u8]
+) -> u64 {
+    let separator: u64 = last_separator(key, key.length);
+    let length: u64 = match separator < key.length {
+        true -> {
+            let start: u64 = match separator >= 7 && separator < key.length && key.length >= 7 && |bytes|::arg_bytes_equal(@key[0..7], "module:") {
+                true -> {
+                    let end: u64 = append(output, 0, @key[7..separator], 0);
+                    append(output, end, " + 0x", 0)
+                },
+                false -> append(output, 0, "0x", 0)
+            };
+            append(output, start, key, separator + 1)
+        },
+        false -> 0
+    };
+    length
+
+    machine last_separator(
+        key: @[u8],
+        end: u64
+    ) -> u64
+        requires end <= key.length
+        terminates by end
+    {
+        transition {
+            end > 0 && key[end - 1] == 58 -> (end - 1),
+            end > 0 -> last_separator(key, end - 1),
+            _ -> (key.length)
+        }
+    }
+}
+
+machine append(
+    output: @mutable [u8; 256],
+    position: u64,
+    source: @[u8],
+    index: u64
+) -> u64
+    terminates by (index, source.length) -> |nat|::Nat::BoundedDistance
+{
+    match position < 256 && index < source.length {
+        true -> {
+            output[position] = source[index];
+        },
+        false -> {}
+    };
+    transition position < 256 && index < source.length {
+        true -> append(output, position + 1, source, index + 1),
+        false -> (position)
+    }
+}

@@ -1010,6 +1010,15 @@ a file to insert them immediately after that file. To reorder siblings,
 cut them and use this menu on the file they should follow. **New Address**
 and **New Folder** use the clicked folder or the clicked file's parent.
 
+With a process open, right-click a direct address and choose **Promote to
+Symbol** to save it in the project's symbol catalog. Right-click a selected
+row to promote the selection. A symbolic address anywhere in the selection
+hides this action, even when its name is unresolved. If a name or type
+conflicts with an existing symbol at that location, Explorer lists the
+conflicts. **Cancel** starts focused and leaves those entries alone.
+Choose **Overwrite** to replace them. Nonconflicting changes are saved
+before that prompt.
+
 **Strip Symbol Information** replaces symbolic offsets with numbers and
 saves the project immediately. It appears when the project catalog can
 resolve every symbol in at least one address item. Right-click a selected
@@ -1638,6 +1647,11 @@ a folder or `project-items rename -p project_items/Score.json -n Points`
 to rename a file. Use the path from the project folder or the full path
 as stored in the open project. Explorer expands the parents and selects
 the renamed item even if the old row was hidden.
+
+Use `pi promote-symbol -p project_items/Points.json` to promote a direct
+address from Output. Repeat `-p` for additional paths. Exact matches reuse
+the saved name and type. Output leaves conflicts unchanged unless you pass
+`--overwrite-conflicting-symbols`.
 
 Use `pi strip-symbol -p project_items/Points.json` to replace the item's
 symbol references with numeric offsets. Repeat `-p` for up to 64 paths.

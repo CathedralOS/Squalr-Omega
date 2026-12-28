@@ -426,8 +426,24 @@ immediately after it. A cut skips the target itself, moves only items
 from other parents and orders the resulting siblings in one request.
 Copy uses the paths returned by the duplicate executor so the saved order
 includes any collision suffixes. The Windows port also opens the menu
-with the Menu key or Shift+F10. Runtime actions and symbol promotion
-are pending.
+with the Menu key or Shift+F10. Runtime actions are pending.
+
+Explorer and Output share the engine's symbol promotion executor.
+The [pinned promotion service](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine/src/services/projects/project_item_symbol_promotion.rs)
+compares the name, layout and locator before counting reuse. The Omega
+port applies that comparison to both module fields and absolute claims.
+On a module-relative address it replaces a numeric offset with the name
+only when that name resolves back to the original offset. It preserves
+the stored pointer size. A conflicting entry stays unchanged until an
+explicit overwrite. Explorer retries the captured paths after confirmation
+and rejects a stale tree revision. A mixed selection containing a symbolic
+address can offer stripping but cannot promote the other rows.
+
+The port currently handles direct addresses. Rust also supports resolving
+pointer targets and placing fields within nested layouts. The port retains
+the 64-path request limit, 32-conflict response limit and 256-byte conflict
+key limit. If the full set cannot be displayed, Explorer reports the limit
+and suppresses the overwrite prompt.
 
 Like the [pinned row menu](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/project_explorer/project_hierarchy/project_hierarchy_project_item_context_menu_view.rs),
 Explorer offers **Strip Symbol Information** before the creation commands
