@@ -1614,10 +1614,20 @@ the popup leaves eight points on either side of the icon. A pressed row
 keeps its tint while the pointer moves outside. The tint follows the
 captured choice only while its bounds and list revision still match.
 Choosing a shortcut entry or double-clicking in the pane resolves a PID
-against the displayed list. On Linux both controls use the
-engine's existing process commands. The caption changes after a successful
-open or close. Windows reports unavailable opening in Output.
-The macOS provider remains outstanding.
+against the displayed list. On Linux and Windows both controls use
+the engine's process commands. The caption changes after a successful
+open or close. The macOS provider remains outstanding.
+
+The Windows GUI and TUI resolve the request against a fresh snapshot
+with the same PID and name filters as Linux. Unlike the [pinned Rust
+provider](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-targets-native/src/process_query/windows/windows_process_query.rs#L242-L273),
+selection requests only `PROCESS_QUERY_LIMITED_INFORMATION`. The native
+provider imports [IsWow64Process2](https://learn.microsoft.com/en-us/windows/win32/api/wow64apiset/nf-wow64apiset-iswow64process2)
+to identify the target architecture and pointer width. This requires Windows
+10 version 1709 or newer on desktop systems. The engine owns the
+handle. It opens and checks a replacement before releasing the old one,
+keeps the existing selection on failure and closes the current handle on
+detach or shutdown. Live scans still require a memory provider.
 
 The desktop also offers the project folder picker in the center of an
 empty or failed list. On failure it points to the diagnostic in Output.
@@ -2187,8 +2197,7 @@ commands share the symbol delete and item promotion executors. Before
 deleting a symbol the TUI checks that the selected row still has the same
 locator. With five or fewer content rows the TUI shortens the header to
 keep the selection visible. Promotion leaves overwrite disabled and
-requires an open process, as in the pinned executor. Windows displays
-the executor's refusal because it cannot yet open a process.
+requires an open process, as in the pinned executor.
 
 Struct Viewer borrows one selected item's property list on Linux and Windows. It
 checks the tree path and project slot before reading or changing a field.
@@ -2268,10 +2277,10 @@ uses ASCII case folding like the pinned Rust pane. The provider also uses
 ASCII for case-insensitive requests, where Rust uses Unicode lowercase.
 The provider supplies no icons.
 
-On Linux, the first successful process open focuses Project Explorer.
+On Linux and Windows, the first successful process open focuses Project Explorer.
 Subsequent opens refresh the active tree without moving focus. Symbol
-promotion uses the same opened process in the standalone engine. Windows
-cannot yet open a process. macOS still lacks a process provider.
+promotion uses the same opened process in the standalone engine.
+macOS still lacks a process provider.
 
 The TUI reads all three settings categories at standalone startup. F3 uses
 the CLI's typed list and set executors synchronously. Edits send the full
