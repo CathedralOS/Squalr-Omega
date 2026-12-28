@@ -766,6 +766,9 @@ build/desktop-render/squalr.app/Contents/MacOS/squalr
 
 The same profile builds for `linux_arm64`, `windows_x86_64` and
 `windows_arm64`. On Windows run `build/desktop-render/squalr.exe`.
+The Windows check first grows a small window by one pixel. A copy at
+the previous size must leave a paint request pending. A full copy must
+clear it for both padded and packed bitmap rows.
 It checks clipping, text and fractional scale boundaries. At 100% and
 150% scale it checks every pixel for gaps after painting the default dock,
 a maximized pane, an empty dock and About. It narrows and widens Output
