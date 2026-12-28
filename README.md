@@ -133,7 +133,10 @@ On Windows run `build\region-scans\omega-program.exe`.
 The instruction checks assemble source with Squalr's plugins and decode the
 resulting bytes with [Silicon](https://github.com/CathedralOS/Silicon/tree/ab82d4012e681accce4da032c1bb8517fd29e555).
 They cover every PowerPC mnemonic the plugin assembles, its NOP fill and
-software breakpoint, ARM32 branch exchange and a Thumb16 immediate.
+software breakpoint. ARM32 and Thumb16 checks cover branch offsets,
+registers and immediate values. ARM32 checks also use Silicon's barrel
+shifter to recover rotated constants and verify signed load and store
+offsets through its decoder.
 Only this verification package fetches Silicon. Its first run needs Git
 access to the pinned revision.
 

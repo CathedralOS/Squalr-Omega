@@ -3,6 +3,7 @@ use {squalr_plugin_instructions_arm}/src/instruction_set.omg as arm;
 use {silicon_ppc}/decode.omg as powerpc_decode;
 use {silicon_arm}/decode.omg as arm_decode;
 use {silicon_arm}/registers.omg;
+use {silicon_arm}/shifter.omg;
 
 public trait InstructionChecks {
     machine check()
@@ -125,15 +126,23 @@ machine powerpc_forward_branch_skips_link_and_blr_returns_through_lr()
     expect(back.kind in |powerpc_decode|::PpcOpKind::BranchToLr && back.bo == 20 && back.bi == 0 && !back.link);
 }
 
+machine decode_arm(
+    source: @[u8]
+) -> |arm_decode|::ArmDecodedOp
+    crashes? Trap
+{
+    mutable bytes: [u8; 4];
+    let encoded: |arm|::ArmAssembleResult = |arm|::arm32_assemble_into(source, @mutable bytes[..]);
+    expect(encoded.ok && encoded.written == 4);
+    let word: u32 = (bytes[0] as u32) | ((bytes[1] as u32) << 8) | ((bytes[2] as u32) << 16) | ((bytes[3] as u32) << 24);
+    |arm_decode|::decode_arm32(word, |registers|::ArmArchitecture::Arm926Ejs)
+}
+
 machine arm32_branch_exchange_uses_link_register()
     satisfies InstructionChecks::check
     crashes? Trap
 {
-    mutable bytes: [u8; 4];
-    let encoded: |arm|::ArmAssembleResult = |arm|::arm32_assemble_into("bx lr", @mutable bytes[..]);
-    expect(encoded.ok && encoded.written == 4);
-    let word: u32 = (bytes[0] as u32) | ((bytes[1] as u32) << 8) | ((bytes[2] as u32) << 16) | ((bytes[3] as u32) << 24);
-    let decoded: |arm_decode|::ArmDecodedOp = |arm_decode|::decode_arm32(word, |registers|::ArmArchitecture::Arm926Ejs);
+    let decoded: |arm_decode|::ArmDecodedOp = decode_arm("bx lr");
     let correct: bool8 = match decoded {
         |arm_decode|::ArmDecodedOp::BranchExchange { cond, rm, link } -> cond == 14 && rm == 14 && !link,
         _ -> false
@@ -141,15 +150,124 @@ machine arm32_branch_exchange_uses_link_register()
     expect(correct);
 }
 
+machine arm32_branch_offsets_include_the_eight_byte_pc_bias()
+    satisfies InstructionChecks::check
+    crashes? Trap
+{
+    let branch: |arm_decode|::ArmDecodedOp = decode_arm("here: b here");
+    let call: |arm_decode|::ArmDecodedOp = decode_arm("bl 24");
+    let backward: bool8 = match branch {
+        |arm_decode|::ArmDecodedOp::Branch { cond, link, signed_offset } -> cond == 14 && !link && signed_offset == 0xFFFF_FFF8u32,
+        _ -> false
+    };
+    let forward: bool8 = match call {
+        |arm_decode|::ArmDecodedOp::Branch { cond, link, signed_offset } -> cond == 14 && link && signed_offset == 16,
+        _ -> false
+    };
+    expect(backward && forward);
+}
+
+machine arm32_data_processing_recovers_rotated_constants()
+    satisfies InstructionChecks::check
+    crashes? Trap
+{
+    let load: |arm_decode|::ArmDecodedOp = decode_arm("mov r7, #0x80000000");
+    let add: |arm_decode|::ArmDecodedOp = decode_arm("add r1, r7, #0x3fc");
+    let loaded: bool8 = match load {
+        |arm_decode|::ArmDecodedOp::DataProcessing { cond, opcode, set_flags, is_immediate, rd, rm_or_imm8, shift_amount_or_rs_or_rot4,.. } -> {
+            cond == 14 && opcode in |arm_decode|::ArmAluOp::Mov && !set_flags && is_immediate && rd == 7 && rotated(
+                rm_or_imm8,
+                shift_amount_or_rs_or_rot4,
+                0x8000_0000u32
+            )
+        },
+        _ -> false
+    };
+    let added: bool8 = match add {
+        |arm_decode|::ArmDecodedOp::DataProcessing { cond, opcode, set_flags, is_immediate, rn, rd, rm_or_imm8, shift_amount_or_rs_or_rot4,.. } -> {
+            cond == 14 && opcode in |arm_decode|::ArmAluOp::Add && !set_flags && is_immediate && rn == 7 && rd == 1 && rotated(
+                rm_or_imm8,
+                shift_amount_or_rs_or_rot4,
+                0x3FC
+            )
+        },
+        _ -> false
+    };
+    expect(loaded && added);
+
+    machine rotated(
+        immediate: u32,
+        rotation: u32,
+        expected: u32
+    ) -> bool8 {
+        immediate <= 255 && rotation <= 15 && |shifter|::rotate_right_32(immediate, rotation * 2) == expected
+    }
+}
+
+machine arm32_word_transfers_preserve_offset_direction_and_base()
+    satisfies InstructionChecks::check
+    crashes? Trap
+{
+    let load: |arm_decode|::ArmDecodedOp = decode_arm("ldr r3, [r9, #-12]");
+    let store: |arm_decode|::ArmDecodedOp = decode_arm("str r3, [r9, #4095]");
+    let positive_load: |arm_decode|::ArmDecodedOp = decode_arm("ldr r3, [r9, #12]");
+    let negative_store: |arm_decode|::ArmDecodedOp = decode_arm("str r3, [r9, #-4095]");
+    expect(transfer(load, true, false, 12));
+    expect(transfer(store, false, true, 4095));
+    expect(transfer(positive_load, true, true, 12));
+    expect(transfer(negative_store, false, false, 4095));
+
+    machine transfer(
+        operation: |arm_decode|::ArmDecodedOp,
+        loading: bool8,
+        positive: bool8,
+        offset: u32
+    ) -> bool8 {
+        let correct: bool8 = match operation {
+            |arm_decode|::ArmDecodedOp::SingleDataTransfer { cond, is_reg_offset, pre_indexed, add_offset, is_byte, writeback, is_load, rn, rd, offset_or_rm,.. } ->
+                cond == 14 && !is_reg_offset && pre_indexed && add_offset == positive && !is_byte && !writeback && is_load == loading && rn == 9
+                    && rd == 3 && offset_or_rm == offset,
+            _ -> false
+        };
+        correct
+    }
+}
+
+machine decode_thumb(
+    source: @[u8]
+) -> |arm_decode|::ThumbDecodedOp
+    crashes? Trap
+{
+    mutable bytes: [u8; 2];
+    let encoded: |arm|::ArmAssembleResult = |arm|::thumb_assemble_into(source, @mutable bytes[..]);
+    expect(encoded.ok && encoded.written == 2);
+    let word: u16 = (bytes[0] as u16) | ((bytes[1] as u16) << 8);
+    |arm_decode|::decode_thumb16(word, |registers|::ArmArchitecture::Arm7Tdmi)
+}
+
+machine thumb_branch_and_return_use_the_thumb_pc_and_high_register()
+    satisfies InstructionChecks::check
+    crashes? Trap
+{
+    let branch: |arm_decode|::ThumbDecodedOp = decode_thumb("here: b here");
+    let back: |arm_decode|::ThumbDecodedOp = decode_thumb("bx lr");
+    let offset: bool8 = match branch {
+        |arm_decode|::ThumbDecodedOp::UnconditionalBranch { signed_offset } -> signed_offset == 0xFFFF_FFFCu32,
+        _ -> false
+    };
+    let exchange: bool8 = match back {
+        |arm_decode|::ThumbDecodedOp::HiRegBranchExchange { opcode, high_rd, high_rs, rs, rd } -> opcode == 3 && !high_rd && high_rs && rs == 6
+                && rd == 0,
+        _ -> false
+    };
+    expect(offset && exchange);
+}
+
 machine thumb_immediate_preserves_destination_and_value()
     satisfies InstructionChecks::check
     crashes? Trap
 {
-    mutable bytes: [u8; 2];
-    let encoded: |arm|::ArmAssembleResult = |arm|::thumb_assemble_into("movs r3, #42", @mutable bytes[..]);
-    expect(encoded.ok && encoded.written == 2);
-    let word: u16 = (bytes[0] as u16) | ((bytes[1] as u16) << 8);
-    let decoded: |arm_decode|::ThumbDecodedOp = |arm_decode|::decode_thumb16(word, |registers|::ArmArchitecture::Arm7Tdmi);
+    let decoded: |arm_decode|::ThumbDecodedOp = decode_thumb("movs r3, #42");
     let correct: bool8 = match decoded {
         |arm_decode|::ThumbDecodedOp::ImmAlu { opcode, rd, imm8 } -> opcode in |arm_decode|::ThumbImmOp::Mov && rd == 3 && imm8 == 42,
         _ -> false
