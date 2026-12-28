@@ -779,6 +779,11 @@ release and renders the docked desktop at 96 and 144 DPI. It samples
 all three frames and presents them in a temporary window. It also checks
 the dock drag preview over dark and light backgrounds at both scales,
 including its border, rounded corner, highlight and tab insertion marker.
+The title bar check presses and releases Close without moving the pointer.
+It checks repaint requests and button colors without sending a window command.
+The Project Explorer check presses Browse, drags outside and releases.
+It checks the rounded tint, tooltip, unchanged folder icon and canceled
+click at both scales.
 At both scales, it checks the type icons, fixed divider, hover tint and
 selection border in a scrolled Details Viewer. It also checks the search
 icon, hint and caret, then verifies that typing removes the hint.
@@ -1912,7 +1917,8 @@ drawing failure, 4 a failed filtered query, 5 an invalid windowed row,
 10 incorrect shortcut row feedback, 11 a missing-icon fallback failure,
 12 a shortcut refresh that failed or disturbed the full list,
 13 a background list, icon or shutdown failure, 14 incorrect loading
-behavior in the pane and 15 incorrect loading behavior in the shortcut.
+behavior in the pane, 15 incorrect loading behavior in the shortcut and
+16 incorrect hover or press feedback on Refresh or Windowed.
 
 To check the Windows project reader, run
 `omega build --profile desktop_project_check --build-dir build/desktop-project squalr/build.omg` and then
