@@ -1642,6 +1642,12 @@ endpoint cancels the pending command. The desktop publishes text to
 the system clipboard. Rust also retains private copies for its instruction
 paste actions, which are still pending here.
 
+The [Code Viewer project action](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/code_viewer/view_data/code_viewer_view_data.rs#L1119-L1164)
+uses the same selected folder and module lookup as Memory Viewer. It
+creates one item at the lowest selected address and includes every byte
+of the last instruction. A single multi-byte instruction also gets an
+array type. The first decoded line supplies the trimmed preview.
+
 The desktop imports the ARM, PowerPC and x86 plugins directly and checks
 the process architecture and the registry's enabled flag. The x86
 decoder supplies branch targets for the [jump lanes](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/code_viewer/code_viewer_view.rs#L341-L424).
