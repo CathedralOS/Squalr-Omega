@@ -105,6 +105,10 @@ and upstream.json.
   Verify moving a live window between monitors with different DPIs.
 - **UPSTREAM-OMEGA-COMPILER-BLOCKERS.** Track and clear remaining upstream
   `CathedralOS/Omega` issues affecting standalone package checks and execution:
+  - Recheck `omega build --target windows_arm64 squalr/build.omg` and the
+    `desktop_render` profile after Omega fixes `ObligationUnknownInPsi`.
+    Both stop in native verification on Omega 486afbb945f4d, before PE emission.
+    Run both executables on Windows ARM64.
   - Recheck the workspace with the Omega-written compiler when it can build
     all packages under the [terminal dispatch rules](https://github.com/CathedralOS/Omega/issues/29279).
   - Recheck Linux filesystem calling policy during package review.
