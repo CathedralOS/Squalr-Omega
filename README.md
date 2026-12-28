@@ -1019,6 +1019,14 @@ conflicts. **Cancel** starts focused and leaves those entries alone.
 Choose **Overwrite** to replace them. Nonconflicting changes are saved
 before that prompt.
 
+Each new symbol records the source item's path and type. If the name is
+already in use at a different location in the same module, the new name
+gets the first available suffix, starting with `_0`. For a module address,
+Squalr also places the field in the smallest enclosing structure. In an
+array, it uses the offset within one element. If the new field would
+partially overlap another field, the symbol stays in the catalog and
+Output reports the layout conflict.
+
 **Strip Symbol Information** replaces symbolic offsets with numbers and
 saves the project immediately. It appears when the project catalog can
 resolve every symbol in at least one address item. Right-click a selected
@@ -1649,8 +1657,9 @@ as stored in the open project. Explorer expands the parents and selects
 the renamed item even if the old row was hidden.
 
 Use `pi promote-symbol -p project_items/Points.json` to promote a direct
-address from Output. Repeat `-p` for additional paths. Exact matches reuse
-the saved name and type. Output leaves conflicts unchanged unless you pass
+address from Output. Repeat `-p` for additional paths. A matching location,
+name and type reuse the saved symbol and preserve its metadata. Output
+leaves conflicts unchanged unless you pass
 `--overwrite-conflicting-symbols`.
 
 Use `pi strip-symbol -p project_items/Points.json` to replace the item's
@@ -1973,6 +1982,10 @@ longer than 32 KiB, then forces a module rename to fail on disk. It checks
 the original name, layout order and registry generation before retrying
 and reopening the project to verify the saved catalog. It removes those
 entries and checks the empty catalog after another reopen. It uses the
+Explorer menu and Output to promote direct addresses, cancel and confirm
+a conflict, and strip a name back to its numeric offset. It checks the
+source path and type on disk, a 512-byte UTF-8 metadata value on reuse,
+and a name collision inside the second element of an array. It uses the
 Details Viewer type and container pickers on two items, checks invalid
 and zero sizes, then enters a hexadecimal length. It reopens both items
 and checks their array length and union condition. It sets and clears
