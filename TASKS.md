@@ -101,8 +101,8 @@ and upstream.json.
   the native providers support opening and reading a process.
   Move Memory Viewer reads off the event thread, lift the 64-page and
   module limits and enable Windows and macOS byte providers.
-  Finish Memory Viewer editing, clipboard and project actions, array and
-  pointer interpretations and long selections.
+  Finish Memory Viewer editing, clipboard and project actions and support
+  long selections across cache windows.
   Finish Code Viewer editing, clipboard, breakpoint and project actions.
   Extend x86 instruction coverage and supply address-aware ARM, Thumb
   and PowerPC block disassembly with branch targets.

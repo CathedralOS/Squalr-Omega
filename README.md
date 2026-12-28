@@ -807,6 +807,8 @@ again after release. It then checks the first frame of wheel scrolling
 and the final offset.
 The Memory Viewer check at both scales drags the scrollbar to the last
 row of a 64-bit page and clicks the track to return to the first row.
+It scrolls the interpretation panel independently, then checks that the
+panel clamps its position when a short read removes the numeric rows.
 Exit code 0 means all frames passed. Exit code 77 means the window could
 not open. The check leaves projects and settings alone.
 
@@ -2076,12 +2078,16 @@ to move through a page. Scrolling leaves the selected range in place.
 The scrollbar disappears when all rows fit.
 
 Drag across bytes in the hex or text column, or hold Shift while clicking
-or pressing an arrow key. The interpretation panel shows the byte count,
-hex and UTF-8 previews, and little-endian numbers for one, two, four or
-eight bytes. A failed read appears as `??`. Drag the divider to change the
-column widths. In a narrow pane, use the arrows beside **Bytes** to pan
-both columns. The address at the left follows the first visible byte.
-The current query returns up to 64 pages.
+or pressing an arrow key. **Interpretation** shows the selection address,
+byte count, hex and UTF-8 previews. Select one, two, four or eight bytes
+for numeric values. Eight bytes also show a little-endian pointer.
+For arrays, the label gives the total element count and the preview shows
+up to eight values. Scroll inside the panel to see more types without moving
+the byte grid. A failed read appears as `??` and hides typed interpretations.
+
+Drag the divider to change the column widths. In a narrow pane, use the
+arrows beside **Bytes** to pan both columns. The address at the left
+follows the first visible byte. The current query returns up to 64 pages.
 
 **Code Viewer** uses the selected process architecture and the enabled
 instruction plugin. Use the address box to center a nearby instruction.
@@ -2248,7 +2254,8 @@ omega build --profile desktop_scan_check --build-dir build/desktop-scan squalr/b
 The Linux Memory Viewer check uses supplied pages and an offscreen
 surface. It exercises address and page input, selection in both columns,
 scrolling to the first and last chunks, short reads, refresh, failed
-reads and detach.
+reads and detach. It checks array and pointer text, UTF-8 truncation
+and a missing byte beyond the visible preview.
 
 ```sh
 omega build --profile desktop_memory_check --build-dir build/desktop-memory squalr/build.omg

@@ -1584,8 +1584,17 @@ This first pass reads synchronously on the desktop event thread while
 the pane is visible. The engine returns up to 64 pages and 64 modules.
 Address lookup uses that subset. The pane reports unavailable reads on
 platforms without a native byte provider. The [interpretation panel](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/memory_viewer/memory_viewer_interpretation_panel_view.rs)
-previews at most 16 hex bytes and 80 input bytes of UTF-8. It uses the
-same scalar codecs as scan results. Editing and project actions are pending.
+shows the selection address relative to a known module or as an absolute
+address. It previews 16 hex bytes, 80 escaped Unicode characters and up to
+eight values per whole-element array. The numeric rows use the same codecs
+as scan results. The eight-byte pointer row displays the little-endian
+value without following it. The list scrolls independently of the grid.
+
+The panel displays NUL as `\0` to keep embedded zeros visible to the desktop
+text backends. Typed rows require the entire selection to be present in
+the current page cache. Selecting outside that window produces the same
+unreadable notice as a short read. Long selections, editing, clipboard
+and project actions are pending.
 
 The [Code Viewer](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/code_viewer/view_data/code_viewer_view_data.rs#L532-L595)
 uses the same page reader with its own cache, cursor and page index.
