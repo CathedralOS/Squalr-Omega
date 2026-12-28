@@ -2089,6 +2089,11 @@ For arrays, the label gives the total element count and the preview shows
 up to eight values. Scroll inside the panel to see more types without moving
 the byte grid. A failed read appears as `??` and hides typed interpretations.
 
+With a project open, click **+** beside a numeric interpretation to save the
+address using that type. An array keeps its full element count. Select a
+folder in Project Explorer to put the new item there, or select a file to
+use its parent folder. Squalr uses a module-relative address when possible.
+
 Drag the divider to change the column widths. In a narrow pane, use the
 arrows beside **Bytes** to pan both columns. The address at the left
 follows the first visible byte. The current query returns up to 64 pages.
@@ -2265,6 +2270,22 @@ and a missing byte beyond the visible preview.
 omega build --profile desktop_memory_check --build-dir build/desktop-memory squalr/build.omg
 ./build/desktop-memory/squalr
 ```
+
+The Windows and Linux Memory Viewer project check uses cached bytes and an offscreen
+surface. It creates `memory_project_check` under the working directory,
+saves a module-relative array and an absolute scalar in a subfolder,
+then reopens the project and verifies both items. Run it in a fresh
+directory. It refuses to reuse a previous run.
+
+```sh
+omega build --profile desktop_memory_project_check --build-dir build/desktop-memory-project squalr/build.omg
+program="$PWD/build/desktop-memory-project/squalr"
+work=$(mktemp -d) && (cd "$work" && "$program")
+```
+
+On Windows, run `build/desktop-memory-project/squalr.exe` from a fresh
+working directory after building the profile. Exit code 0 means both
+items survived reopening with the expected names, types and targets.
 
 The Linux Code Viewer check uses supplied instruction bytes. It checks
 decoding across chunk boundaries, plugin changes, selection, navigation,
