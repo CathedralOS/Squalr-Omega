@@ -1742,8 +1742,8 @@ hover, press, drag outside, refresh and release. It also checks the Windowed
 filter, icon batching and retries. It changes the requested list before
 collecting the background reply, checks that icons appear only after the
 worker joins and rejects a late icon for a reopened selection. It also
-checks shutdown with a job in flight. On Linux it opens and detaches from
-its own entry. On Windows it checks the diagnostic for unavailable opening.
+checks shutdown with a job in flight. On both platforms it opens its own
+entry, selects it again and detaches. It checks the pane and engine agree.
 It checks the pressed tint on both Detach and the process rows, including
 scrolling another row into the pressed position.
 To verify a real icon, pass the PID of a running application with an icon.
@@ -1752,8 +1752,8 @@ Run `squalr/build/omega-program.exe $PID` in PowerShell. On Linux, run
 run `squalr/build/omega-program "$(pgrep -n -x htop)"`.
 The check scrolls to that row and samples its icon in the pane, the
 popup and the closed field. It also checks that the selected icon
-survives list refresh and clears on detach. The Windows drawing check
-supplies the selection directly while process opening is unavailable.
+survives list refresh and clears on detach. The icon drawing check
+uses the specified PID independently of the self-selection check.
 Exit code 1 indicates an allocation failure, 2 a missing executable, 3 a
 drawing failure, 4 a failed filtered query, 5 an invalid windowed row,
 6 an incorrect response to selection, 7 a batching or retry failure,
@@ -1974,13 +1974,16 @@ The **Select a process** shortcut below the menus refreshes just the
 windowed programs. You can select a newly opened program there without
 changing the full list or losing your place in it. When **Windowed** is
 checked, the shortcut and pane refresh together.
-On Linux, double-click a row in the pane or choose a program from the
+On Linux and Windows, double-click a row in the pane or choose a program from the
 shortcut to open it. The shortcut then shows its name and, when
 available, its icon. Reopen the list
 and choose **Detach from current process** to close the session.
 The pane and shortcut load executable icons on Windows and installed
-application icons on Linux in the background. Opening a Windows process and
-the macOS process provider are still pending.
+application icons on Linux in the background. On Windows, selection
+opens a query handle and identifies the process architecture. Selecting a
+different process closes the old handle after the new one opens. If the
+new process has exited or access is denied, the previous selection stays
+open. The macOS process provider is still pending.
 
 When Project Explorer is empty or cannot load the list, **Open project
 folder** opens the same picker as **Browse**. It opens an individual
@@ -2031,8 +2034,9 @@ On Linux, open a process to enable the three buttons on the first row.
 **Collect values** saves a snapshot for comparisons such as **Changed**,
 and **Start scan** runs the comparisons. Press Start again to narrow the
 current results. A scan accepts up to four selected types. The type picker
-stays locked until you clear the scan or change processes. Windows and macOS
-still lack a live process opener for this workflow.
+stays locked until you clear the scan or change processes. Live scans
+still require the Linux memory provider. Opening a process on Windows
+leaves the scan buttons disabled.
 
 The results table shows the type, address, current value and previous value.
 `??` means a value is unavailable. Click a row or use Up and Down to select
@@ -2200,7 +2204,9 @@ To check the Windows process selector, build with
 `omega build --profile process_list_check --target windows_x86_64 squalr-tui/build.omg`
 and run `squalr-tui/build/omega-program.exe` under its original name. It
 looks up its own row by PID, filters by name, checks selection after
-refresh, switches to windowed rows and checks the query limits. A
+refresh and opens its own process. It checks the target architecture,
+keeps the process open after a failed selection and closes the handle.
+It also switches to windowed rows and checks the query limits. A
 successful run exits with code 0. Use an Omega build with the [Windows system
 bindings](https://github.com/CathedralOS/Omega/pull/23469) and the
 [borrow lifetime fix](https://github.com/CathedralOS/Omega/pull/23753).
@@ -2239,7 +2245,10 @@ before its first zero byte and keeps the original bytes on disk. It also
 rejects edits to nested fields and checks a child value after reopening.
 It saves two symbol claims, removes them one at a time with
 `x` and Delete, and reopens the project after each change. It also checks
-the message when promotion requires an open process. The project remains there for inspection.
+the message when promotion requires an open process. It then opens
+its own process, promotes an address item, detaches and checks the
+saved symbol after reopening the project. The project remains there
+for inspection.
 
 On Linux and Windows, press F4 to browse local processes. The list starts
 with all processes.
@@ -2247,10 +2256,9 @@ Use Up, Down, Home and End to navigate. Press `/` or Up on the first row to
 search by name. Search ignores ASCII case and surrounding spaces. Enter
 or Down keeps the filter, Ctrl+U clears it, and Escape clears it and
 leaves search. Press `r` to refresh or `w` to toggle windowed processes only.
-On Linux, Enter or `o` opens the selected process. The first successful
-open takes you to Project Explorer. Later opens stay in the selector. An
-asterisk marks the opened process. Windows supports browsing and selection.
-Trying to open a process there displays an unavailable message.
+On Linux and Windows, Enter or `o` opens the selected process. The first
+successful open takes you to Project Explorer. Later opens stay in
+the selector. An asterisk marks the opened process.
 
 On Linux and Windows, press F1 to browse saved projects. The list grows
 to fit all valid projects. Use Up, Down, Home and End to select a project
@@ -2277,8 +2285,7 @@ Press `s` to browse symbol claims. Up and Down wrap through claims, Home
 and End jump to either end, and `r` refreshes the list. **In the symbol
 list, `x` or Delete immediately removes the selected claim on both Linux
 and Windows.** Return to the tree with `s`, Left or `h`. Press `p` on a
-tree item to request symbol promotion. This requires an open process,
-which is currently available only on Linux via F4.
+tree item to request symbol promotion. Open a process first with F4.
 
 With an item selected, press Tab to inspect its fields
 in Struct Viewer. Up and Down wrap through fields. Use `[` and `]` to cycle

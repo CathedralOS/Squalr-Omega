@@ -59,8 +59,7 @@ and upstream.json.
   combined selections, remaining field types and live value updates. Add
   memory and code viewer commands for items and symbols.
   Connect live item previews to virtual snapshots. Port activation to
-  Windows and the project store to macOS. Verify successful item promotion
-  on Windows once process opening is available. Lift the Windows process
+  Windows and the project store to macOS. Lift the Windows process
   display name limit, match Unicode case folding in name queries and add
   process icons.
   Connect plugin changes to process activation.
@@ -73,7 +72,7 @@ and upstream.json.
   as their other consumers mature. Check that pinned Git dependencies work
   from a clean checkout. Compare one control's pixels, text measurement
   and hit testing at multiple scales before expanding adoption.
-  Connect Windows process opening and port the macOS process provider.
+  Port the macOS process provider.
   Run the full desktop on native macOS. Verify project opening, item edits,
   settings and layout persistence, rendering and Unicode text measurement.
   Read RandR monitor scales on X11 and handle changes to XSettings
