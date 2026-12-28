@@ -2789,8 +2789,13 @@ combined failure count.
 
 The pinned Rust project open executor calls `rfd` for `--open-file-browser`
 before considering a supplied path or name. In the port the local front
-end handles the dialog. The GUI and CLI share the POSIX dialog and export
-launchers in `squalr-engine-projects/src/project`. The Linux provider
+end handles the dialog. The GUI and CLI use the same provider in
+`squalr-engine/src/command_executors/project/folder_picker.omg`.
+On Windows the GUI supplies its owner window and the CLI passes a null
+owner. Both convert the Windows Shell selection to UTF-8 and reserve
+space for `/project.json`, leaving up to 499 bytes for the directory.
+POSIX providers use the dialog and export launchers in
+`squalr-engine-projects/src/project`. The Linux provider
 launches `zenity --file-selection
 --directory` through the same desktop environment as export and tries
 `kdialog --getexistingdirectory` only if Zenity is unavailable.
@@ -2800,10 +2805,11 @@ through `/usr/bin/osascript` with fixed arguments. It returns the folder's
 POSIX path on standard output and maps only [user cancellation](https://developer.apple.com/library/archive/documentation/AppleScript/Conceptual/AppleScriptLangGuide/reference/ASLR_error_codes.html)
 to a separate `0` line. Other dialog errors report the picker as unavailable.
 The shared picker removes the final line feed and, on macOS, the folder
-alias's trailing slash except for the root directory. A selection replaces
-both the name and any explicit path with a new path-only request. The CLI
-accepts up to 512 bytes. The GUI reserves room for `/project.json` and
-accepts up to 499 bytes before the loader's checks. Cancellation, invalid
+alias's trailing slash except for the root directory. On POSIX the CLI
+accepts up to 512 bytes and the GUI accepts up to 499 bytes.
+
+On every platform a selection replaces both the name and any explicit
+path with a new path-only request. Cancellation, invalid
 output and unavailable tools leave the current project unchanged.
 Headless requests with an unresolved browser flag fail without opening
 a dialog.
@@ -2821,8 +2827,8 @@ per-item files retain their existing schemas. Linux and Windows use
 the full directory, separator, project name and extension. Existing
 file permissions are preserved on Linux.
 
-The Windows desktop handles `--open-export-folder` after the write
-succeeds. It resolves the export directory as a direct child of the
+The Windows GUI and CLI handle `--open-export-folder` after the write
+succeeds. The shared provider resolves the export directory as a direct child of the
 project, rejects redirected targets and passes a UTF-16 path to the
 Windows Shell. Opening the folder is best effort and cannot turn a
 successful export into a failure.
@@ -2830,8 +2836,8 @@ successful export into a failure.
 The CLI checks the flag and the export response before launching a
 desktop helper. The shared engine never launches a helper for remote
 requests. The CLI uses the export writer's path builder to find the
-open project's export folder and passes it as a single argument.
-Relative paths start with `./` so a leading dash or URI scheme stays
+open project's export folder. On POSIX it passes the path as a single
+argument. Relative paths start with `./` so a leading dash or URI scheme stays
 part of the filename.
 
 Linux follows the pinned opener's preference for `wslview` under WSL

@@ -50,8 +50,7 @@ and upstream.json.
 - **CROSS-HOST-NATIVE-TARGETS.** Connect the remaining Windows CLI command
   groups, including process icons, live scans, results, memory, patches
   and debugger commands. Support adding scan results to projects, item
-  activation, live writes and symbol plugin actions. Share the desktop's
-  Windows project folder picker and export folder launcher with the CLI.
+  activation, live writes and symbol plugin actions.
   Run the CLI on Windows ARM64.
   Verify settings storage, TUI persistence and the default project root
   with and without `HOME` on native macOS.
