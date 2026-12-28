@@ -1,0 +1,211 @@
+use {omega}/language/core/authority/process_authority.omg as streams;
+use {omega}/language/core/authority/presentation_authority.omg as presentation;
+use {omega}/language/core/concurrency/wait_wake.omg;
+use {omega}/language/core/collections/slice.omg;
+use {omega}/language/core/memory/unsafe.omg;
+use {omega}/language/core/process/process_exit.omg;
+use {omega}/language/core/math/nat.omg;
+use {system}/virtual_memory/pages.omg;
+use {system}/virtual_memory/virtual_memory.omg as vm;
+use {system}/process_list/process_list.omg;
+use {system}/console/console.omg;
+use {squalr_engine}/src/command_invocation_wire.omg as wire;
+use {squalr_engine}/src/squalr_engine.omg as engine;
+use {squalr_engine_api}/src/commands/command_invocation.omg;
+use {squalr_engine_api}/src/commands/privileged_command.omg;
+use {squalr_engine_api}/src/commands/privileged_command_response.omg as envelope;
+use {squalr_engine_api}/src/commands/process/process_command.omg;
+use {squalr_engine_api}/src/commands/process/process_response.omg;
+use {squalr_engine_api}/src/commands/process/list/process_list_request.omg as listing;
+use {squalr_engine_api}/src/commands/process/list/process_list_response.omg as lists;
+use {squalr_engine_api}/src/commands/process/icon/process_icon_request.omg as request;
+use {squalr_engine_api}/src/commands/process/icon/process_icon_response.omg as icons;
+use {squalr_engine_api}/src/engine/privileged_response_mailbox.omg as mailbox;
+use {squalr_engine_api}/src/structures/processes/process_icon.omg;
+use {squalr_engine_api}/src/structures/processes/process_info.omg;
+use {squalr_engine_api}/src/utils/page_rows.omg;
+
+public machine check()
+    reaches |streams|::StandardOutput + |process_exit|::ProcessExit
+    reaches |vm|::OsPageMemory + |wait_wake|::WaitWake + |process_list|::ProcessListHost + |presentation|::WindowManagement + |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation + |unsafe|::RawMemoryRead + |unsafe|::RawMemoryWrite
+    crashes? Abort
+    crashes? Trap
+{
+    let allocation: |pages|::ZeroedAllocation<|engine|::SqualrEngine> = |pages|::allocate_zeroed::<|engine|::SqualrEngine>(1);
+    let passed: bool8 = match allocation {
+        |pages|::ZeroedAllocation::<|engine|::SqualrEngine>::Ready { storage } -> {
+            mutable page: |pages|::PageBuffer<|engine|::SqualrEngine> = move storage;
+            let engines: @mutable [|engine|::SqualrEngine] = |pages|::as_mut_slice(@mutable page);
+            let valid: bool8 = engines.length == 1 && run(@mutable engines[0]);
+            |pages|::release_plain(move page);
+            valid
+        },
+        |pages|::ZeroedAllocation::<|engine|::SqualrEngine>::Failed -> false
+    };
+    match passed {
+        true -> |console|::Console::write_line("PASS Windows process icons"),
+        false -> {
+            |console|::Console::write_line("FAIL Windows process icons (requires Explorer)");
+            |process_exit|::ProcessExit::exit_process(1);
+        }
+    };
+}
+
+machine send(
+    engine: @mutable |engine|::SqualrEngine,
+    command: |process_command|::ProcessCommand
+) -> |mailbox|::PrivilegedResponseMailbox
+    reaches |vm|::OsPageMemory + |wait_wake|::WaitWake + |process_list|::ProcessListHost + |presentation|::WindowManagement + |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation + |unsafe|::RawMemoryRead + |unsafe|::RawMemoryWrite
+    crashes? Abort
+    crashes? Trap
+{
+    let result: |wire|::SessionDispatch = |wire|::send_windows(
+        engine,
+        |command_invocation|::CommandInvocationSource::Cli,
+        |privileged_command|::PrivilegedCommand::Process { command: command }
+    );
+    transition result {
+        |wire|::SessionDispatch::Published { result as publication } -> |wire|::into_mailbox(move publication),
+        _ -> |mailbox|::PrivilegedResponseMailbox::Empty
+    }
+}
+
+machine explorer(
+    fetch_icons: bool8
+) -> |process_command|::ProcessCommand {
+    mutable query: |listing|::ProcessListRequest = |listing|::process_list_request_new();
+    |listing|::process_list_request_set_search_name(@mutable query, "explorer.exe");
+    query.has_limit = true;
+    query.limit = 1;
+    query.fetch_icons = fetch_icons;
+    |process_command|::ProcessCommand::List { request: query }
+}
+
+// Hold the original list while the same session runs another list and a batch.
+machine run(
+    engine: @mutable |engine|::SqualrEngine
+) -> bool8
+    reaches |vm|::OsPageMemory + |wait_wake|::WaitWake + |process_list|::ProcessListHost + |presentation|::WindowManagement + |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation + |unsafe|::RawMemoryRead + |unsafe|::RawMemoryWrite
+    crashes? Abort
+    crashes? Trap
+{
+    |engine|::squalr_engine_init_standalone(engine);
+    let fetch: |process_command|::ProcessCommand = explorer(true);
+    let first: |mailbox|::PrivilegedResponseMailbox = send(engine, fetch);
+    let names: |process_command|::ProcessCommand = explorer(false);
+    let second: |mailbox|::PrivilegedResponseMailbox = send(engine, names);
+    mutable entry: |icons|::ProcessIconEntry;
+    let plain: bool8 = inspect_list(@second, false, @mutable entry);
+    |mailbox|::release(move second);
+    let loaded: bool8 = inspect_list(@first, true, @mutable entry);
+    let valid: bool8 = plain && loaded && verify_batch(engine, @entry);
+    |mailbox|::release(move first);
+    valid
+}
+
+machine inspect_list(
+    delivery: @|mailbox|::PrivilegedResponseMailbox,
+    requested: bool8,
+    entry: @mutable |icons|::ProcessIconEntry
+) -> bool8 {
+    let passed: bool8 = match delivery {
+        |mailbox|::PrivilegedResponseMailbox::Delivered { response } ->
+            match response {
+                |envelope|::PrivilegedCommandResponse::Process { response as domain } ->
+                    match domain {
+                        |process_response|::ProcessResponse::List { response as list } ->
+                            match list {
+                                |lists|::ProcessListResponse::Listed { processes, icons as batch } -> {
+                                    let rows: @[|process_info|::ProcessInfo] = |page_rows|::items(@processes);
+                                    match requested {
+                                        false -> rows.length == 1 && batch in |icons|::ProcessIconResponse::Empty,
+                                        true ->
+                                            rows.length == 1 && |icons|::process_icon_response_get_process_icon_count(@batch) == 1 && |icons|::process_icon_response_get_process_icon_entry(
+                                                @batch,
+                                                0,
+                                                entry
+                                            ) && entry.has_process_icon && entry.process_id == rows[0].process_id && visible(@entry.process_icon)
+                                    }
+                                },
+                                _ -> false
+                            },
+                        _ -> false
+                    },
+                _ -> false
+            },
+        _ -> false
+    };
+    passed
+}
+
+machine visible(
+    image: @|process_icon|::ProcessIcon
+) -> bool8 {
+    let length: u64 = (image.width as u64) *| (image.height as u64) *| 4;
+    let pixels: @[u8] = |process_icon|::process_icon_get_bytes_rgba(image);
+    length > 0 && length == pixels.length && opaque(pixels, 3)
+
+    machine opaque(
+        pixels: @[u8],
+        index: u64
+    ) -> bool8
+        terminates by (index, pixels.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition {
+            index >= pixels.length || index > 16383 -> false,
+            pixels[index] != 0 -> true,
+            _ -> opaque(pixels, index + 4)
+        }
+    }
+}
+
+machine verify_batch(
+    engine: @mutable |engine|::SqualrEngine,
+    listed: @|icons|::ProcessIconEntry
+) -> bool8
+    reaches |vm|::OsPageMemory + |wait_wake|::WaitWake + |process_list|::ProcessListHost + |presentation|::WindowManagement + |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation + |unsafe|::RawMemoryRead + |unsafe|::RawMemoryWrite
+    crashes? Abort
+    crashes? Trap
+{
+    mutable batch: |request|::ProcessIconRequest = |request|::process_icon_request_new();
+    let added: bool8 = |request|::process_icon_request_add_process_id(@mutable batch, listed.process_id) && |request|::process_icon_request_add_process_id(
+        @mutable batch,
+        4294967295u32
+    ) && |request|::process_icon_request_add_process_id(@mutable batch, listed.process_id);
+    let delivery: |mailbox|::PrivilegedResponseMailbox = send(engine, |process_command|::ProcessCommand::Icon { request: batch });
+    let passed: bool8 = match @delivery {
+        |mailbox|::PrivilegedResponseMailbox::Delivered { response } ->
+            match response {
+                |envelope|::PrivilegedCommandResponse::Process { response as domain } ->
+                    match domain {
+                        |process_response|::ProcessResponse::Icon { response as result } -> same_pixels(@result, listed),
+                        _ -> false
+                    },
+                _ -> false
+            },
+        _ -> false
+    };
+    |mailbox|::release(move delivery);
+    added && passed
+}
+
+machine same_pixels(
+    batch: @|icons|::ProcessIconResponse,
+    listed: @|icons|::ProcessIconEntry
+) -> bool8 {
+    mutable entry: |icons|::ProcessIconEntry;
+    let loaded: bool8 = |icons|::process_icon_response_get_process_icon_count(batch) == 2 && |icons|::process_icon_response_get_process_icon_entry(
+        batch,
+        0,
+        @mutable entry
+    ) && entry.has_process_icon && entry.process_id == listed.process_id && entry.process_icon.width == listed.process_icon.width && entry.process_icon.height == listed.process_icon.height;
+    let same: bool8 = match loaded {
+        true -> {
+            let actual: @[u8] = |process_icon|::process_icon_get_bytes_rgba(@entry.process_icon);
+            let expected: @[u8] = |process_icon|::process_icon_get_bytes_rgba(@listed.process_icon);
+            |slice|::bytes_equal(actual, expected)
+        },
+        false -> false
+    };
+    same && |icons|::process_icon_response_get_process_icon_entry(batch, 1, @mutable entry) && entry.process_id == 4294967295u32 && !entry.has_process_icon
+}

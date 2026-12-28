@@ -320,6 +320,12 @@ omega build --profile process_icons --build-dir build/process-icons squalr-tests
 ./build/process-icons/squalr_process_icons
 ```
 
+On Windows, run the same build command in a desktop session with Explorer
+running, then run `.\build\process-icons\squalr_process_icons.exe`. The check
+requests an Explorer icon, lists processes again without icons, and compares
+the saved pixels with a batch response for the same PID. It also checks
+duplicate IDs and a missing process.
+
 ### Compare saved projects
 
 Run the same commands in two fresh projects using the pinned Rust and Omega
@@ -359,6 +365,12 @@ Expect version `0.4.0`, a JSON object containing
 Run without arguments to keep a session open. Enter
 `process open -n squalr_cli` and `process close` and check that both
 lines name the same process ID. Enter `exit` to quit.
+
+Use `process list -n explorer.exe -i` or `process list --fetch-icons`
+to request executable icons. A row with an icon reports `has_icon: true`
+and its width and height in pixels. A missing or inaccessible icon leaves
+the row in place with `icon_dimensions: none`. Omit the flag to skip image
+lookup. Use `-l` to limit the number of matching processes.
 
 Settings and project preferences live beside the executable. With a fresh
 build directory and a dedicated `projects_root` in `project_settings.json`,

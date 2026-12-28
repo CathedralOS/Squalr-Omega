@@ -1,3 +1,8 @@
+use {omega}/language/core/memory/unsafe.omg;
+use src/command_executors/process/icon/process_icon_request_executor.omg as icons;
+use {system}/virtual_memory/pages.omg;
+use {squalr_engine_api}/src/utils/page_rows.omg;
+use {squalr_engine_api}/src/commands/process/icon/process_icon_response.omg;
 use {system}/process_list/process_list.omg;
 use {omega}/language/core/authority/presentation_authority.omg as presentation;
 use {system}/virtual_memory/virtual_memory.omg as vm;
@@ -11,27 +16,208 @@ use {squalr_engine_session}/src/os/engine_os_provider.omg;
 use {squalr_engine_targets}/src/process_query/process_query_options.omg;
 use {squalr_engine_targets}/src/target_providers.omg;
 
-// Port of command_executors/process/list/process_list_request_executor.rs —
-// the request's filters become the provider query options, and the sweep's
-// listed rows move into the bounded response. Upstream returns the Vec the
-// provider filled; the port passes the response's own array as the out
-// buffer — the same zero-copy shape (the provider's count is the fill).
-// required_process_id stays Any: only the open request binds a pid.
-// Empty receiver carrying the machines — mirrors upstream's `impl` namespace.
-public data ProcessListRequestExecutor {}
+// The provider writes directly into the pages that move to the response.
+// A saturated output gets a fresh, larger snapshot. Do not concatenate
+// rows across enumerations since processes may have come and gone.
+machine initial_capacity(
+    request: @|process_list_request|::ProcessListRequest
+) -> u64 {
+    transition request.has_limit && request.limit < 256 {
+        true -> request.limit,
+        false -> 256
+    }
+}
+
+machine should_grow(
+    result: Listing,
+    capacity: u64,
+    request: @|process_list_request|::ProcessListRequest
+) -> bool8 {
+    result.success && result.truncated && result.count == capacity && (!request.has_limit || result.count < request.limit)
+}
+
+machine finish(
+    rows: |pages|::PageBuffer<|process_info|::ProcessInfo>,
+    result: Listing
+) -> |process_list_response|::ProcessListResponse
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
+{
+    transition result.success && result.count > 0 && result.count <= rows.count {
+        true ->
+            |process_list_response|::ProcessListResponse::Listed {
+                processes: |page_rows|::PageRows { storage: move rows, count: result.count },
+                icons: |process_icon_response|::ProcessIconResponse::Empty
+            },
+        false -> discard(move rows, result.success && result.count == 0)
+    }
+
+    machine discard(
+        rows: |pages|::PageBuffer<|process_info|::ProcessInfo>,
+        empty: bool8
+    ) -> |process_list_response|::ProcessListResponse
+        crashes? Abort
+        crashes? Trap
+    {
+        |pages|::release_plain(move rows);
+        transition empty {
+            true -> |process_list_response|::ProcessListResponse::Empty,
+            false -> |process_list_response|::ProcessListResponse::Failed
+        }
+    }
+}
 
 public machine process_list_request_executor_execute(
     engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
     request: @|process_list_request|::ProcessListRequest
 ) -> |process_list_response|::ProcessListResponse
-    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    reaches |vm|::OsPageMemory + |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
     terminates?
+    crashes? Abort
     crashes? Trap
 {
-    mutable response: |process_list_response|::ProcessListResponse = |process_list_response|::process_list_response_new();
-    let result: Listing = execute_into(engine_privileged_state, request, @mutable response.processes[..]);
-    response.process_count = result.count;
-    response
+    let capacity: u64 = initial_capacity(request);
+    transition capacity == 0 {
+        true -> |process_list_response|::ProcessListResponse::Empty,
+        false -> retry(engine_privileged_state, request, capacity, 64)
+    }
+
+    machine retry(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        request: @|process_list_request|::ProcessListRequest,
+        capacity: u64,
+        remaining: u64
+    ) -> |process_list_response|::ProcessListResponse
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        let allocation: |pages|::ZeroedAllocation<|process_info|::ProcessInfo> = |pages|::allocate_zeroed::<|process_info|::ProcessInfo>(capacity);
+        transition allocation {
+            |pages|::ZeroedAllocation::<|process_info|::ProcessInfo>::Ready { storage } -> fill(engine_privileged_state, request, move storage, remaining),
+            |pages|::ZeroedAllocation::<|process_info|::ProcessInfo>::Failed -> |process_list_response|::ProcessListResponse::Failed
+        }
+    }
+
+    machine fill(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        request: @|process_list_request|::ProcessListRequest,
+        storage: |pages|::PageBuffer<|process_info|::ProcessInfo>,
+        remaining: u64
+    ) -> |process_list_response|::ProcessListResponse
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        mutable rows: |pages|::PageBuffer<|process_info|::ProcessInfo> = move storage;
+        let output: @mutable [|process_info|::ProcessInfo] = |pages|::as_mut_slice(@mutable rows);
+        let result: Listing = execute_into(engine_privileged_state, request, output);
+        let full: bool8 = should_grow(result, rows.count, request);
+        transition full {
+            true -> grow(engine_privileged_state, request, move rows, remaining),
+            false -> finish(move rows, result)
+        }
+    }
+
+    machine grow(
+        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        request: @|process_list_request|::ProcessListRequest,
+        rows: |pages|::PageBuffer<|process_info|::ProcessInfo>,
+        remaining: u64
+    ) -> |process_list_response|::ProcessListResponse
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        let capacity: u64 = rows.count;
+        |pages|::release_plain(move rows);
+        transition remaining > 0 && capacity <= 9223372036854775807u64 {
+            true -> retry(engine_privileged_state, request, capacity * 2, remaining - 1),
+            false -> |process_list_response|::ProcessListResponse::Failed
+        }
+    }
+}
+
+public machine execute_windows(
+    request: @|process_list_request|::ProcessListRequest
+) -> |process_list_response|::ProcessListResponse
+    reaches |vm|::OsPageMemory + |process_list|::ProcessListHost + |presentation|::WindowManagement + |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation + |unsafe|::RawMemoryRead + |unsafe|::RawMemoryWrite
+    crashes? Abort
+    crashes? Trap
+{
+    let capacity: u64 = initial_capacity(request);
+    transition capacity == 0 {
+        true -> |process_list_response|::ProcessListResponse::Empty,
+        false -> retry(request, capacity, 64)
+    }
+
+    machine retry(
+        request: @|process_list_request|::ProcessListRequest,
+        capacity: u64,
+        remaining: u64
+    ) -> |process_list_response|::ProcessListResponse
+        terminates by remaining
+        crashes? Abort
+        crashes? Trap
+    {
+        let allocation: |pages|::ZeroedAllocation<|process_info|::ProcessInfo> = |pages|::allocate_zeroed::<|process_info|::ProcessInfo>(capacity);
+        transition allocation {
+            |pages|::ZeroedAllocation::<|process_info|::ProcessInfo>::Ready { storage } -> fill(request, move storage, remaining),
+            |pages|::ZeroedAllocation::<|process_info|::ProcessInfo>::Failed -> |process_list_response|::ProcessListResponse::Failed
+        }
+    }
+
+    machine fill(
+        request: @|process_list_request|::ProcessListRequest,
+        storage: |pages|::PageBuffer<|process_info|::ProcessInfo>,
+        remaining: u64
+    ) -> |process_list_response|::ProcessListResponse
+        terminates by remaining
+        crashes? Abort
+        crashes? Trap
+    {
+        mutable rows: |pages|::PageBuffer<|process_info|::ProcessInfo> = move storage;
+        let output: @mutable [|process_info|::ProcessInfo] = |pages|::as_mut_slice(@mutable rows);
+        let result: Listing = execute_windows_into(request, output);
+        let full: bool8 = should_grow(result, rows.count, request);
+        transition {
+            full -> grow(request, move rows, remaining),
+            request.fetch_icons && result.success && result.count > 0 && result.count <= rows.count -> with_icons(move rows, result.count),
+            _ -> finish(move rows, result)
+        }
+    }
+
+    machine with_icons(
+        storage: |pages|::PageBuffer<|process_info|::ProcessInfo>,
+        count: u64
+    ) -> |process_list_response|::ProcessListResponse
+        requires count <= storage.count
+        crashes? Abort
+        crashes? Trap
+    {
+        let processes: |page_rows|::PageRows<|process_info|::ProcessInfo> = |page_rows|::PageRows { storage: move storage, count: count };
+        let rows: @[|process_info|::ProcessInfo] = |page_rows|::items(@processes);
+        let fetched: |process_icon_response|::ProcessIconResponse = |icons|::windows_list(rows);
+        |process_list_response|::ProcessListResponse::Listed { processes: move processes, icons: move fetched }
+    }
+
+    machine grow(
+        request: @|process_list_request|::ProcessListRequest,
+        rows: |pages|::PageBuffer<|process_info|::ProcessInfo>,
+        remaining: u64
+    ) -> |process_list_response|::ProcessListResponse
+        terminates by remaining
+        crashes? Abort
+        crashes? Trap
+    {
+        let capacity: u64 = rows.count;
+        |pages|::release_plain(move rows);
+        transition remaining > 0 && capacity <= 9223372036854775807u64 {
+            true -> retry(request, capacity * 2, remaining - 1),
+            false -> |process_list_response|::ProcessListResponse::Failed
+        }
+    }
 }
 
 public data Listing [copy] {
@@ -41,7 +227,7 @@ public data Listing [copy] {
 }
 
 // Let standalone panes retain all rows the provider can enumerate.
-// The ordinary command keeps its wire response and uses the same query.
+// The ordinary command and the panes use the same query.
 public machine execute_into(
     engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
     request: @|process_list_request|::ProcessListRequest,
@@ -52,7 +238,9 @@ public machine execute_into(
     crashes? Trap
 {
     let providers: @mutable |engine_os_provider|::EngineOsProviders = |engine_privileged_state|::engine_privileged_state_get_os_providers(engine_privileged_state);
-    listing(|engine_os_provider|::engine_os_providers_get_processes(providers, query_options(request), out))
+    let options: |process_query_options|::ProcessQueryOptions = query_options(request);
+    let outcome: |target_providers|::ProcessListOutcome = |engine_os_provider|::engine_os_providers_get_processes(providers, options, out);
+    listing(outcome)
 }
 
 // An asynchronous desktop refresh needs its own provider scratch space.
@@ -77,7 +265,9 @@ public machine execute_windows_into(
     crashes? Abort
     crashes? Trap
 {
-    listing(|engine_os_provider|::windows_processes(query_options(request), out))
+    let options: |process_query_options|::ProcessQueryOptions = query_options(request);
+    let outcome: |target_providers|::ProcessListOutcome = |engine_os_provider|::windows_processes(options, out);
+    listing(outcome)
 }
 
 machine query_options(

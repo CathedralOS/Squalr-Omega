@@ -1,3 +1,9 @@
+use {system}/process_list/process_list.omg;
+use {system}/virtual_memory/pages.omg;
+use {omega}/language/core/memory/unsafe.omg;
+use {omega}/language/core/authority/presentation_authority.omg as presentation;
+use {omega}/language/core/math/nat.omg;
+use {squalr_engine_api}/src/utils/page_rows.omg;
 use {system}/virtual_memory/virtual_memory.omg as vm;
 use {omega}/language/core/authority/filesystem_authority.omg;
 use {squalr_engine_api}/src/commands/process/icon/process_icon_request.omg;
@@ -7,15 +13,7 @@ use {squalr_engine_session}/src/engine_privileged_state.omg;
 use {squalr_engine_session}/src/os/engine_os_provider.omg;
 use {squalr_engine_targets}/src/process_query/process_query_options.omg;
 
-// Port of command_executors/process/icon/process_icon_request_executor.rs —
-// one provider sweep per unique pid with fetch_icons set, then an entry per
-// id. `process_icon` is always absent here: the port's ProcessInfo drops
-// upstream's icon field (GUI payload, unported — see
-// linux_process_query.omg), so fetch_icons is a documented no-op and every
-// entry lands has_process_icon = false. Upstream's HashSet dedup is a
-// linear scan over earlier request IDs (the request is 64-bounded).
-// Empty receiver carrying the machines — mirrors upstream's `impl` namespace.
-public data ProcessIconRequestExecutor {}
+// The Linux provider currently returns no images. Keep one reply per unique ID.
 
 public machine process_icon_request_executor_execute(
     engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
@@ -124,10 +122,6 @@ public machine process_icon_request_executor_execute(
             fetch_icons: true,
             limit: |process_query_options|::ProcessQueryLimit::Limited { limit: 1 }
         };
-        // The sweep only fetches the icon upstream stored on ProcessInfo —
-        // unported payload, so the outcome rides the discard and every id
-        // gets its entry with the icon leg absent (upstream still emits an
-        // entry per unique id, found or not).
         let providers: @mutable |engine_os_provider|::EngineOsProviders = |engine_privileged_state|::engine_privileged_state_get_os_providers(engine_privileged_state);
         _ = |engine_os_provider|::engine_os_providers_get_processes(providers, options, @mutable found[..]);
         let entry: |process_icon_response|::ProcessIconEntry = |process_icon_response|::ProcessIconEntry { process_id: process_id, has_process_icon: false, .. };
@@ -154,5 +148,140 @@ public machine process_icon_request_executor_execute(
         transition {
             _ -> each(engine_privileged_state, request, move response, position + 1)
         }
+    }
+}
+
+public machine windows_handle(
+    process_id: u32
+) -> u64
+    reaches |process_list|::ProcessListHost + |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+{
+    |engine_os_provider|::windows_icon_handle(process_id)
+}
+
+data Source<'source> {
+    case List(rows: @'source [|process_info|::ProcessInfo]);
+    case Batch(ids: @'source [u32]);
+}
+
+public machine windows_list(
+    processes: @[|process_info|::ProcessInfo]
+) -> |process_icon_response|::ProcessIconResponse
+    reaches |vm|::OsPageMemory + |process_list|::ProcessListHost + |presentation|::WindowManagement + |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation + |unsafe|::RawMemoryRead + |unsafe|::RawMemoryWrite
+    crashes? Abort
+    crashes? Trap
+{
+    windows_fetch(Source::List { rows: processes }, processes.length)
+}
+
+public machine execute_windows(
+    request: @|process_icon_request|::ProcessIconRequest
+) -> |process_icon_response|::ProcessIconResponse
+    reaches |vm|::OsPageMemory + |process_list|::ProcessListHost + |presentation|::WindowManagement + |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation + |unsafe|::RawMemoryRead + |unsafe|::RawMemoryWrite
+    crashes? Abort
+    crashes? Trap
+{
+    let count: u64 = request.process_id_count;
+    transition count <= request.process_ids.length {
+        true -> windows_fetch(Source::Batch { ids: @request.process_ids[0..count] }, count),
+        false -> |process_icon_response|::ProcessIconResponse::Failed
+    }
+}
+
+machine windows_fetch<'source>(
+    source: Source<'source>,
+    count: u64
+) -> |process_icon_response|::ProcessIconResponse
+    reaches |vm|::OsPageMemory + |process_list|::ProcessListHost + |presentation|::WindowManagement + |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation + |unsafe|::RawMemoryRead + |unsafe|::RawMemoryWrite
+    crashes? Abort
+    crashes? Trap
+{
+    let batch: |process_icon_response|::ProcessIconResponse = |process_icon_response|::process_icon_response_new(count);
+    transition batch {
+        |process_icon_response|::ProcessIconResponse::Entries { process_icons } -> populate(@source, move process_icons),
+        |process_icon_response|::ProcessIconResponse::Empty -> |process_icon_response|::ProcessIconResponse::Empty,
+        |process_icon_response|::ProcessIconResponse::Failed -> |process_icon_response|::ProcessIconResponse::Failed
+    }
+
+    machine populate(
+        source: @Source<'source>,
+        entries: |page_rows|::PageRows<|process_icon_response|::ProcessIconEntry>
+    ) -> |process_icon_response|::ProcessIconResponse {
+        let { storage, count } = move entries;
+        mutable buffer: |pages|::PageBuffer<|process_icon_response|::ProcessIconEntry> = move storage;
+        let output: @mutable [|process_icon_response|::ProcessIconEntry] = |pages|::as_mut_slice(@mutable buffer);
+        let written: u64 = fill(source, output, 0, count);
+        let used: u64 = match written <= buffer.count {
+            true -> written,
+            false -> 0
+        };
+        |process_icon_response|::ProcessIconResponse::Entries {
+            process_icons: |page_rows|::PageRows { storage: move buffer, count: used }
+        }
+    }
+
+    // A list already has unique rows. For a batch preserve the first
+    // occurrence of each requested PID, even when its image is unavailable.
+    machine fill(
+        source: @Source<'source>,
+        output: @mutable [|process_icon_response|::ProcessIconEntry],
+        index: u64,
+        used: u64
+    ) -> u64
+        terminates by (index, output.length) -> |nat|::Nat::BoundedDistance
+    {
+        mutable next: u64 = used;
+        match index < output.length && used < output.length {
+            true -> {
+                match source {
+                    Source::List { rows } -> {
+                        match index < rows.length {
+                            true -> {
+                                fetch(rows[index].process_id, @mutable output[used]);
+                                next = used + 1;
+                            },
+                            false -> {}
+                        };
+                    },
+                    Source::Batch { ids } -> {
+                        match index < ids.length && !seen(@output[0..used], ids[index], 0) {
+                            true -> {
+                                fetch(ids[index], @mutable output[used]);
+                                next = used + 1;
+                            },
+                            false -> {}
+                        };
+                    }
+                };
+            },
+            false -> {}
+        };
+        transition index < output.length {
+            true -> fill(source, output, index + 1, next),
+            false -> used
+        }
+    }
+
+    machine seen(
+        entries: @[|process_icon_response|::ProcessIconEntry],
+        process_id: u32,
+        index: u64
+    ) -> bool8
+        terminates by (index, entries.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition {
+            index >= entries.length -> false,
+            entries[index].process_id == process_id -> true,
+            _ -> seen(entries, process_id, index + 1)
+        }
+    }
+
+    machine fetch(
+        process_id: u32,
+        entry: @mutable |process_icon_response|::ProcessIconEntry
+    ) {
+        entry.process_id = process_id;
+        let found: bool8 = |engine_os_provider|::windows_process_icon(process_id, @mutable entry.process_icon);
+        entry.has_process_icon = found;
     }
 }

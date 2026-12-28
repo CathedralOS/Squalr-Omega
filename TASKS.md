@@ -7,7 +7,9 @@ and upstream.json.
   `linux_x86_64` CLI with pinned Rust revision
   `568aa7589b68b2fd4621cc66c6dde23fa14c7f50`. Cover pointer items and lift
   the 32-offset freeze target limit for project-item activation.
-  Lift the 16,384 PID snapshot and 256-row process list response limits.
+  Lift the Linux provider's 16,384 PID snapshot limit. Supply Linux
+  process icons through the engine and lift the 64-ID request and
+  16,384-byte RGBA image limits.
 - **PROJECT-SYMBOLS.** Lift the module, layout, resolver and field limits,
   including 256-byte resolver IDs, 32-byte nested type identifiers and
   the path, link and name bounds on stored chains.
@@ -48,7 +50,7 @@ and upstream.json.
   application on native Linux and Psi after the host and synchronization
   checks below pass.
 - **CROSS-HOST-NATIVE-TARGETS.** Connect the remaining Windows CLI command
-  groups, including process icons, live scans, results, memory, patches
+  groups, including live scans, results, memory, patches
   and debugger commands. Support adding scan results to projects, item
   activation, live writes and symbol plugin actions.
   Run the CLI on Windows ARM64.
