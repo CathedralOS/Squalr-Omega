@@ -2078,7 +2078,11 @@ to move through a page. Scrolling leaves the selected range in place.
 The scrollbar disappears when all rows fit.
 
 Drag across bytes in the hex or text column, or hold Shift while clicking
-or pressing an arrow key. **Interpretation** shows the selection address,
+or pressing an arrow key. In the grid, press Ctrl+A or Command+A to select
+the page from its first byte. Selections are limited to 2 MiB. Press
+Escape to clear the selection.
+
+**Interpretation** shows the selection address,
 byte count, hex and UTF-8 previews. Select one, two, four or eight bytes
 for numeric values. Eight bytes also show a little-endian pointer.
 For arrays, the label gives the total element count and the preview shows
