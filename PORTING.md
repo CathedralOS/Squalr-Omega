@@ -28,7 +28,7 @@ an executor and publishes each delivered response to the session listeners.
 Settings changes are flushed before the CLI or HTTP client gets the reply.
 
 The Windows CLI supports Settings, Plugins, Registry, Trackable Tasks,
-process listing, opening and closing, project lifecycle and item edits,
+process listing with optional icons, opening and closing, project lifecycle and item edits,
 and symbol catalog commands. Process handles support queries only.
 A recognized command without a
 Windows executor, such as a live scan, fails a one-shot invocation, reports
@@ -2149,6 +2149,14 @@ that snapshot. The closed case has neither. Failed allocation has its
 own diagnostic. A native Linux x86-64 measurement put the inline size of
 `ProjectSymbolsListResponse` at 32 bytes, down from 29,989,000.
 
+The command executor gives the process provider a page buffer for up to
+256 initial rows, or fewer for a smaller requested limit. If a full
+buffer truncates the result, the executor releases it, doubles the
+capacity and takes a fresh snapshot. The final response owns those
+pages. A list with icons also owns a separate image buffer indexed in
+row order. This keeps ordinary process rows small and delays icon lookup
+until filtering, limiting and any retries are complete.
+
 Process icon responses reserve a typed page buffer for the requested
 IDs and expose only its populated prefix. Each distinct ID gets an
 entry, even when the provider
@@ -2156,10 +2164,21 @@ finds no process. Rust collects IDs in a hash set. Omega keeps the first
 occurrence of each ID in request order. An empty request needs no pages.
 An invalid count or allocation failure has a distinct result. The request
 still holds at most 64 IDs and each icon holds at most 16,384 RGBA bytes.
-The engine providers supply no RGBA icons. The Windows and Linux desktop
-caches are local to the renderer. The Linux `process_icons`
-profile checks this through the standalone dispatcher and verifies pixel
-storage separately with a one-pixel image.
+
+On Windows the engine and desktop use the same native executable icon
+lookup. The port uses `QueryFullProcessImageNameW` with a limited query
+handle. The [pinned provider](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-targets-native/src/process_query/windows/windows_process_query.rs)
+uses `K32GetModuleFileNameExW` with a process memory read grant. The
+desktop keeps native handles for drawing. For command responses the
+engine draws into a temporary top-down bitmap at the system icon size,
+flushes GDI, converts BGRA to RGBA and releases the native resources.
+The raw memory access is confined to that local bitmap. Images larger
+than the current pixel buffer are reported as absent. The Windows
+`process_icons` profile compares the list and batch pixels from Explorer.
+
+The Linux desktop caches icons locally. Its engine provider has no RGBA
+lookup yet. The Linux `process_icons` profile checks missing images through
+the standalone dispatcher and verifies pixel storage with a one-pixel image.
 
 The Rust read response contains a valued struct with a vector of fields.
 In Omega the materializer keeps its inline value. Publication copies the
@@ -2323,7 +2342,7 @@ On Linux and Windows the TUI Process Selector loads synchronously at startup
 and on request. The engine fills a caller-provided slice through the process
 list executor. The pane stores up to 16,384 rows and their visible indices
 in page-backed storage. It flags partial lists and retains selection by PID
-across refreshes. The CLI response still holds 256 rows. The Linux provider reads the name between the
+across refreshes. The Linux provider reads the name between the
 opening and final closing parentheses in `/proc/<pid>/stat`, preserving
 spaces and parentheses within the name.
 
