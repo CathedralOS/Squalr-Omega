@@ -2215,8 +2215,10 @@ On Linux, open a process to enable the three buttons on the first row.
 and **Start scan** runs the comparisons. Press Start again to narrow the
 current results. A scan accepts up to four selected types. The type picker
 stays locked until you clear the scan or change processes. Live scans
-still require the Linux memory provider. Opening a process on Windows
-leaves the scan buttons disabled.
+still require the Linux memory provider. On Windows the selector opens
+the process for identification. The scan buttons stay disabled and
+explain that live scanning is unavailable in this build. Detaching
+restores the prompt to select a process.
 
 The results table shows the type, address, current value and previous value.
 `??` means a value is unavailable. Click a row or use Up and Down to select
