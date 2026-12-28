@@ -203,11 +203,10 @@ and byte columns after multibyte characters.
 ```bash
 omega run squalr-engine-api/tests.omg
 omega build --build-dir build/json-diagnostics squalr-engine-api/tests.omg
-./build/json-diagnostics/omega-program
+./build/json-diagnostics/squalr_engine_api_tests
 ```
 
-This standalone test file has no application declaration, so it keeps
-Omega's default filename. On Windows run `build/json-diagnostics/omega-program.exe`.
+On Windows run `.\build\json-diagnostics\squalr_engine_api_tests.exe`.
 
 The `HttpRequests` tests use the CLI decoder and HTTP error writer. They
 check the command values and complete JSON error bodies, including requests
