@@ -1258,8 +1258,9 @@ requests per-monitor DPI awareness before creating the window and restores
 its previous context on exit. The [DPI context API](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setthreaddpiawarenesscontext)
 requires Windows 10 version 1607 or later. The pinned
 `create_native_options` requests a transparent, undecorated window.
-This port keeps the native frame and fits it within
-the monitor's work area when applying the initial 1280 × 840 client size,
+This port draws the title bar inside an opaque client. Windows keeps its
+sizing border. The desktop fits the outer window within the monitor's
+work area when applying the initial 1280 × 840 client size,
 the 512 × 256 minimum or a change of scale.
 
 The frame check and desktop use the same viewport selection. On Linux
@@ -1274,7 +1275,7 @@ layout and input still follow the actual client.
 sets [`contentMinSize`](https://developer.apple.com/documentation/appkit/nswindow/contentminsize?language=objc)
 after installing the content view and before showing the window.
 Verify on macOS that dragging each edge stops at 512 points wide or
-256 points high, excluding the title bar.
+256 points high, including the client-drawn title bar.
 
 On X11, both the client dimensions and pointer positions are physical
 pixels. The desktop converts the initial and minimum sizes before showing
@@ -1738,8 +1739,19 @@ history intact. The Rust menu declares Select Project but has no
 matching callback. Here it reveals Project Explorer and focuses the
 selector or the open tree. Exit uses normal desktop shutdown.
 
+The [main title bar](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/main_window/main_title_bar_view.rs)
+uses the original 24-pixel logo, a 32-point bar and three 36-point
+controls. The desktop requests a client frame from Omega's bundled
+`window` package. It handles clicks, capture and cancellation locally
+and delegates native movement, sizing, minimize and maximize to the
+window manager. AppKit mirrors the controls and keeps its own edge
+resizing. Close follows the same shutdown path as File → Exit Squalr.
+The software surface is opaque. It cannot make the outside corners
+transparent. The client clip, hit testing and cursor use the same
+logical origin inside the frame at each zoom level.
+
 The toolbar follows the pinned order of File, Layout, Windows and Help.
-The software desktop keeps its one-click Plugins shortcut after a divider.
+The Plugins pane is available through its dock tab and Windows menu.
 The Windows menu uses the Rust labels and groups, with Debugger Trace
 appended so a hidden trace pane can be reopened. Saved pane IDs keep
 their original order. Short windows wrap the menu into two columns when
@@ -1759,8 +1771,8 @@ as in the pinned `main_window_view.rs`. The layout and drafts stay in memory.
 The toolbar remembers the editor that had focus when the menu opened.
 Closing About restores that editor only if the pane is still active.
 An open toolbar menu receives clicks and keys before the card. Windows and
-Layout can update the dock behind About. The desktop's Select Project and
-Plugins shortcuts close About so the pane they focus is visible.
+Layout can update the dock behind About. Select Project closes About
+so Project Explorer is visible.
 The link and Open Website button use the same fixed URL. For pointer input
 the press and release must land on the same control. A failed browser
 request leaves the panel open and shows an error.

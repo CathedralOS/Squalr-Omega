@@ -472,7 +472,9 @@ sets its own wheel step distance. Pixel and surface scroll events carry
 distances directly.
 Squalr uses [`WindowHost::open_hidden`](https://github.com/CathedralOS/Omega/pull/25504) to prepare the titled client,
 restores its layout at the monitor's DPI, then calls `WindowHost::show`.
-The same host handles polling, frame submission and shutdown.
+The same host handles polling, frame submission and shutdown. The
+desktop requires [Omega's client frame support](https://github.com/CathedralOS/Omega/pull/29602)
+for title bar gestures and native window controls.
 Project buttons use [Omega's text repeat flag](https://github.com/CathedralOS/Omega/pull/24900)
 to distinguish a fresh Space press from a held key.
 The [scroll position](https://github.com/CathedralOS/Omega/pull/25122) from Omega
@@ -715,7 +717,11 @@ If a project is already open, it stays open. **File → Export Project
 as Table...** writes the open project to `export/<project name>.json`
 and requests the system file manager. **File → Exit Squalr** closes the app.
 
-The menu headings, commands and **Plugins** shortcut activate when you
+Drag the Squalr title bar to move the window or double-click it to
+maximize or restore. The gear and name sit opposite the window controls.
+On macOS the controls are on the left.
+
+The menu headings and commands activate when you
 release the mouse over the same control. Drag away and release to cancel.
 With a menu open, move the pointer over another heading to switch menus.
 
@@ -726,7 +732,7 @@ Shift+Tab to move between the link and the buttons. Esc closes an open
 menu first. **Close** or Esc on the panel returns to the workspace.
 If you opened About from a text field, you can resume typing when you
 return, provided the field is still visible. **File → Select Project**
-and **Plugins** leave About to show the selected pane.
+leaves About to show Project Explorer.
 
 The blue title bar marks the pane with keyboard focus. A maximized
 pane keeps its blue title while you use the toolbar. Dragging a tab or
@@ -1575,7 +1581,8 @@ of one second separates groups of changes. Undo restores the text, caret
 and selection. It leaves previously submitted commands in the Up and
 Down history and never runs a command.
 
-Select **Plugins** in the toolbar or its tab in the lower group. Scroll
+Select the **Plugins** tab in the lower group. If it is hidden, bring it
+back with **Windows → Plugins**. Scroll
 with the mouse wheel, drag the scrollbar or click its track. Click a row
 to inspect the plugin and its checkbox to toggle enablement. Use the
 up and down arrows or right-click a row to move it one position.
@@ -1621,8 +1628,9 @@ through a long name or query without moving the mouse.
 Double-click to select a word or triple-click to select the whole field.
 In a multiline editor, triple-clicking selects a line even if it wraps.
 
-Press Tab or Shift+Tab to move the blue focus outline. The toolbar comes
-first, followed by visible panes from top to bottom and left to right.
+Press Tab or Shift+Tab to move the blue focus outline. The four menu
+headings come first, followed by the process selector and then the
+visible panes from top to bottom and left to right.
 Enter and Space activate the focused control. Down also opens a focused
 menu. With a menu open, move the pointer across the toolbar or press
 Left and Right to switch menus. Moving over a row leaves the keyboard
@@ -1649,7 +1657,7 @@ Press Enter to restore a maximized pane before rearranging it.
 | Symbol Layout Editor | Up and Down select a row. Enter edits the selected layout, F2 renames it and Delete asks for confirmation with Cancel selected. Tab moves between controls. On Kind or the size format button, Enter opens the menu. Use Up and Down to highlight a choice, Enter to apply it or Escape to dismiss the menu. Enter in a draft text field saves and Escape discards the draft. |
 | Details Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Shift+Left and Shift+Right resize columns. Shift+Home restores automatic widths. Menu or Shift+F10 opens choices or previews. Enter on Data Type or Container Type opens the picker. F2 edits the full value. Symbol Tree details are read-only. Escape cancels. Enter applies layout and expression edits to their drafts or saves project properties across the selected files. |
 | Process Selector | F5 refreshes the list. Tab between Refresh and Windowed, then press Enter or Space to activate. Up and Down scroll a row. Page Up and Page Down scroll a pane. Home and End jump to either end. |
-| Select a process | Tab past Plugins and press Down, Enter or Space to open the windowed list. Use the arrows, Page Up, Page Down, Home or End to choose an entry. Enter or Space confirms, F5 refreshes and Escape closes the list. |
+| Select a process | Tab past Help and press Down, Enter or Space to open the windowed list. Use the arrows, Page Up, Page Down, Home or End to choose an entry. Enter or Space confirms, F5 refreshes and Escape closes the list. |
 | Project Explorer | Up and Down select a project. Home and End jump to either end. Page Up and Page Down move by a pane. F5 refreshes the list. Enter opens the selection. F2 starts a rename, Enter saves and Escape cancels. In the tree, Shift+Tab moves focus to Close. |
 | Element Scanner | Tab and Shift+Tab move between controls. Enter or Down opens the type, mode, format or comparison menu. Use the arrows to move, Enter or Space to select, and Escape to close. Left and Right also change a closed mode or format field. Ctrl+A, Ctrl+X, Ctrl+C and Ctrl+V work in value fields. |
 | Output log | Up and Down scroll by a line. Page Up and Page Down scroll by a pane. Home and End go to the oldest and newest messages. Ctrl+C copies selected text. Menu then Enter copies all retained messages. |
