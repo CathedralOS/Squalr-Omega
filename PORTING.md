@@ -1574,6 +1574,13 @@ tracks the cursor separately from the active selection endpoint. Select All
 leaves the scroll position unchanged and places the cursor at the page start.
 Escape clears the grid selection or cancels the active address or page input.
 
+The [copy shortcut](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/memory_viewer/memory_viewer_view.rs#L134-L148)
+uses the complete selected range. It formats each cached byte once, with
+`??` for gaps, into a page buffer sized for two digits per byte and one
+space per separator. Copy never reads additional target bytes. As a result,
+an address outside the current cache can appear as `??` even when Rust
+still holds its chunk. With no selection the clipboard stays unchanged.
+
 The [vertical scrollbar](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/memory_viewer/memory_viewer_view.rs#L748-L757)
 tracks the first visible row. The software renderer snaps to whole
 20-pixel rows. Dragging or pressing the track moves both byte columns
@@ -1614,7 +1621,7 @@ targets its lower endpoint and full length. Elsewhere the target is the
 clicked byte. Blank space on a row targets the address in its label,
 which follows the first visible byte when panned.
 This action only needs an address and a count, so it also works outside
-the cache. Editing, clipboard and long typed previews are pending.
+the cache. Editing, paste and long typed previews are pending.
 
 The [Code Viewer](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/code_viewer/view_data/code_viewer_view_data.rs#L532-L595)
 uses the same page reader with its own cache, cursor and page index.
