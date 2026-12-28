@@ -105,6 +105,11 @@ and upstream.json.
   Verify moving a live window between monitors with different DPIs.
 - **UPSTREAM-OMEGA-COMPILER-BLOCKERS.** Track and clear remaining upstream
   `CathedralOS/Omega` issues affecting standalone package checks and execution:
+  - Support large Windows ARM64 stack frames in Omega's PE unwind writer.
+    Both `omega build --target windows_arm64 squalr/build.omg` and the
+    `desktop_render` profile stop at `PE unwind codes cannot describe ARM64
+    prologue codes beyond index 1023`. Rebuild both and run them on Windows
+    ARM64 before claiming native support.
   - Recheck the workspace with the Omega-written compiler when it can build
     all packages under the [terminal dispatch rules](https://github.com/CathedralOS/Omega/issues/29279).
   - Recheck Linux filesystem calling policy during package review.
