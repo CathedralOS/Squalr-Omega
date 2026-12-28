@@ -12,6 +12,8 @@ and upstream.json.
 - **PROJECT-SYMBOLS.** Lift the module, layout, resolver and field limits,
   including 256-byte resolver IDs, 32-byte nested type identifiers and
   the path, link and name bounds on stored chains.
+  Complete pointer-item promotion, nested layout placement, name
+  deduplication and source metadata. Lift the conflict count and key limits.
 - **CLI-INPUT-PARITY.** Preserve OS error details on stdin read failures,
   HTTP name resolution and listener bind failures. Lift remaining
   command-specific token limits, symbolic struct bounds and field error
