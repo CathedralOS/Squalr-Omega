@@ -2291,10 +2291,14 @@ click the page number, type the index and press Enter. Escape cancels.
 The desktop reads the visible page again at the interval in Scan settings.
 Page sizes above 64 use 64 rows per page so all matches stay reachable.
 
-The Linux desktop scanner check exercises the actions, type filters, value
+The Windows and Linux desktop scanner check exercises the actions, type filters, value
 formats, paging, refresh, range edits and deletion with supplied memory
 and an offscreen surface. It also renders Details Viewer, edits values
 and freeze flags across a reversed selection and rejects a stale edit.
+It first opens a test session without supplied pages, then adds known
+values for the same process ID. The source change must discard queued
+commands. This checks the native UI and engine without reading a running
+application. On Windows run `build\desktop-scan\squalr.exe` after building.
 
 ```sh
 omega build --profile desktop_scan_check --build-dir build/desktop-scan squalr/build.omg
