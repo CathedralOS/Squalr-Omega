@@ -809,6 +809,8 @@ The Memory Viewer check at both scales drags the scrollbar to the last
 row of a 64-bit page and clicks the track to return to the first row.
 It scrolls the interpretation panel independently, then checks that the
 panel clamps its position when a short read removes the numeric rows.
+It checks the grid menu and typed add buttons, including cancelled
+presses and releases after the selected process changes.
 Exit code 0 means all frames passed. Exit code 77 means the window could
 not open. The check leaves projects and settings alone.
 
@@ -2094,6 +2096,11 @@ address using that type. An array keeps its full element count. Select a
 folder in Project Explorer to put the new item there, or select a file to
 use its parent folder. Squalr uses a module-relative address when possible.
 
+Right-click a byte in either column to add it to the project as `u8`.
+Right-click inside the selection to add the whole range as `u8[N]`, or
+`u8` for a single selected byte. The menu preserves the selection and
+can save the address even when the bytes are unreadable.
+
 Drag the divider to change the column widths. In a narrow pane, use the
 arrows beside **Bytes** to pan both columns. The address at the left
 follows the first visible byte. The current query returns up to 64 pages.
@@ -2264,18 +2271,20 @@ The Linux Memory Viewer check uses supplied pages and an offscreen
 surface. It exercises address and page input, selection in both columns,
 scrolling to the first and last chunks, short reads, refresh, failed
 reads and detach. It checks array and pointer text, UTF-8 truncation
-and a missing byte beyond the visible preview.
+and a missing byte beyond the visible preview. It also checks the grid
+menu labels for individual bytes and a full 2 MiB selection.
 
 ```sh
 omega build --profile desktop_memory_check --build-dir build/desktop-memory squalr/build.omg
 ./build/desktop-memory/squalr
 ```
 
-The Windows and Linux Memory Viewer project check uses cached bytes and an offscreen
-surface. It creates `memory_project_check` under the working directory,
-saves a module-relative array and an absolute scalar in a subfolder,
-then reopens the project and verifies both items. Run it in a fresh
-directory. It refuses to reuse a previous run.
+The Windows and Linux Memory Viewer project check uses cached bytes and
+an offscreen surface. It creates `memory_project_check` under the working
+directory and saves a module-relative array, an absolute scalar and an
+unreadable byte range in a subfolder. It then reopens the project and
+verifies all three items. Run it in a fresh directory. It refuses to
+reuse a previous run.
 
 ```sh
 omega build --profile desktop_memory_project_check --build-dir build/desktop-memory-project squalr/build.omg
@@ -2284,7 +2293,7 @@ work=$(mktemp -d) && (cd "$work" && "$program")
 ```
 
 On Windows, run `build/desktop-memory-project/squalr.exe` from a fresh
-working directory after building the profile. Exit code 0 means both
+working directory after building the profile. Exit code 0 means all three
 items survived reopening with the expected names, types and targets.
 
 The Linux Code Viewer check uses supplied instruction bytes. It checks

@@ -1606,8 +1606,15 @@ send a project item create request with the first selected address and
 the type identifier, including any array extent. The folder follows the
 Project Explorer selection. The Memory Viewer checks the process, range
 and type again before saving. Failed saves appear in the panel until
-the next selection or retry. Long selections, editing, clipboard and the
-grid context menu are pending.
+the next selection or retry.
+
+The [grid menu](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/memory_viewer/memory_viewer_view.rs#L425-L466)
+uses the same project command. A secondary click within the selection
+targets its lower endpoint and full length. Elsewhere the target is the
+clicked byte. Blank space on a row targets the address in its label,
+which follows the first visible byte when panned.
+This action only needs an address and a count, so it also works outside
+the cache. Editing, clipboard and long typed previews are pending.
 
 The [Code Viewer](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/code_viewer/view_data/code_viewer_view_data.rs#L532-L595)
 uses the same page reader with its own cache, cursor and page index.
