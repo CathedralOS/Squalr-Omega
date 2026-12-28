@@ -1628,9 +1628,19 @@ uses the same page reader with its own cache, cursor and page index.
 It starts decoding up to 128 bytes before a 4096-byte window and stops
 at the first unreadable byte. It keeps an index of instruction offsets
 within the window. Even a window consisting entirely of one-byte
-instructions fits without dropping a row. Only visible rows need
-assembly text. Address input puts the requested byte a quarter of
-the way into the window when the page boundaries allow it.
+instructions fits without dropping a row. The renderer requests
+assembly text only for visible rows. Address input puts the requested
+byte a quarter of the way into the window when the page boundaries
+allow it.
+
+The [Code Viewer copy commands](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/code_viewer/code_viewer_view.rs#L1258-L1314)
+use the clicked row for the address. The byte and assembly commands
+use the entire selected range. The byte range ends immediately after
+the last selected instruction. Assembly text joins rows with a semicolon
+and a space. A process change or a refresh that removes a selection
+endpoint cancels the pending command. The desktop publishes text to
+the system clipboard. Rust also retains private copies for its instruction
+paste actions, which are still pending here.
 
 The desktop imports the ARM, PowerPC and x86 plugins directly and checks
 the process architecture and the registry's enabled flag. The x86
