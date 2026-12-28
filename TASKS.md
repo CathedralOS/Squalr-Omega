@@ -7,8 +7,7 @@ and upstream.json.
   `linux_x86_64` CLI with pinned Rust revision
   `568aa7589b68b2fd4621cc66c6dde23fa14c7f50`. Cover pointer items and lift
   the 32-offset freeze target limit for project-item activation.
-  Lift the Linux provider's 16,384 PID snapshot limit. Supply Linux
-  process icons through the engine and lift the 64-ID request and
+  Supply Linux process icons through the engine and lift the 64-ID request and
   16,384-byte RGBA image limits.
 - **PROJECT-SYMBOLS.** Lift the module, layout, resolver and field limits,
   including 256-byte resolver IDs, 32-byte nested type identifiers and
@@ -65,9 +64,10 @@ and upstream.json.
   combined selections, remaining field types and live value updates. Add
   memory and code viewer commands for items and symbols.
   Connect live item previews to virtual snapshots. Port activation to
-  Windows and the project store to macOS. Lift the Windows process
-  display name limit, match Unicode case folding in name queries and add
-  process icons.
+  Windows and the project store to macOS. Grow the TUI process rows
+  and visible indices beyond 16,384 entries. Lift the Windows process
+  display name limit, match Unicode case folding in name queries and
+  add process icons.
   Connect plugin changes to process activation.
   Verify interactive terminal modes and resize events on macOS and
   ARM64 hosts.

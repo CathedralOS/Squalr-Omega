@@ -2157,6 +2157,16 @@ pages. A list with icons also owns a separate image buffer indexed in
 row order. This keeps ordinary process rows small and delays icon lookup
 until filtering, limiting and any retries are complete.
 
+On Linux the native provider first captures the socket state and takes
+a snapshot of numeric directories in `/proc`. It decodes `getdents64`
+records with Omega's POSIX directory reader and appends PIDs to a
+`DynamicBuffer<u32>` in enumeration order. The second pass applies PID,
+name, window and count filters. A disappearing process can be skipped.
+The provider releases the snapshot after each request. A buffer allocation
+failure or malformed directory record fails the request. A read error
+ends the walk with the IDs seen so far, as in the previous provider.
+The terminal pane's separate display limit still applies.
+
 Process icon responses reserve a typed page buffer for the requested
 IDs and expose only its populated prefix. Each distinct ID gets an
 entry, even when the provider

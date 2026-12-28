@@ -310,6 +310,19 @@ omega build --profile command_storage --target linux_x86_64 --build-dir build/co
 ./build/command-storage/squalr_command_storage
 ```
 
+To check Linux PID snapshot growth, run the following from the repository
+root. The test feeds the production directory decoder 20,000 ordered IDs,
+checks every stored value and exercises non-process and malformed records.
+It uses encoded directory records and needs no running targets.
+
+```sh
+omega build --profile process_ids --build-dir build/process-ids squalr-engine-targets-native/build.omg
+./build/process-ids/squalr_process_ids
+```
+
+On Windows, run `.\build\process-ids\squalr_process_ids.exe`. A successful
+run exits with code 0.
+
 The Linux process icon profile sends requests through a standalone session.
 It checks deduplication, missing icons, empty and oversized requests, and
 the transfer of an owned response through unrelated typed handlers. A
