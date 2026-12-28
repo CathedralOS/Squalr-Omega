@@ -2326,10 +2326,18 @@ omega run --profile project_rows_check --target windows_x86_64 --psi-work-budget
 omega run --profile project_rows_check --target linux_x86_64 --psi-work-budget 100000000 squalr-tui/build.omg
 ```
 
+Build the process row check with
+`omega build --profile process_rows_check --build-dir build/tui-process-rows squalr-tui/build.omg`.
+Run `build/tui-process-rows/squalr_tui` on Linux or
+`build/tui-process-rows/squalr_tui.exe` on Windows. It grows the selector
+to hold 16,385 rows and checks PID selection, scrolling, wraparound,
+search and the fallback when the selected process disappears.
+
 To check the Windows process selector, build with
 `omega build --profile process_list_check --build-dir build/tui-process-list --target windows_x86_64 squalr-tui/build.omg`
 and run `build/tui-process-list/squalr_tui.exe` under its original name. It
-looks up its own row by PID, filters by name, checks selection after
+starts with a single row, grows to fit the live list, looks up its own
+row by PID, filters by name, checks selection after
 refresh and opens its own process. It checks the target architecture,
 keeps the process open after a failed selection and closes the handle.
 It also switches to windowed rows and checks the query limits. A
