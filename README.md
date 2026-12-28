@@ -1964,8 +1964,24 @@ the measured title widths and wrap into rows when needed. Short panes
 compress the rows to keep controls visible. Windows measures and draws
 UTF-8 labels through `DrawTextW`. Glyph coverage depends on the installed
 fonts.
-The desktop currently implements the process list, project selector and tree, Details Viewer,
-Symbol Tree, Symbol Layout Editor, Symbol Resolvers, Output, Plugins and Settings.
+The desktop currently implements the process list, project selector and tree,
+Element Scanner, Details Viewer, Symbol Tree, Symbol Layout Editor, Symbol
+Resolvers, Output, Plugins and Settings. Linux also has a read-only Memory Viewer.
+
+Open **Memory Viewer** after selecting a process. Enter a hexadecimal
+address with or without `0x` and press Enter or click the arrow. An
+address in a gap selects the closest byte in the returned pages. The
+footer takes a decimal page number starting at zero. Press F5 or click
+Refresh to query the page list again.
+
+Drag across bytes in the hex or text column, or hold Shift while clicking
+or pressing an arrow key. The interpretation panel shows the byte count,
+hex and UTF-8 previews, and little-endian numbers for one, two, four or
+eight bytes. A failed read appears as `??`. Drag the divider to change the
+column widths. In a narrow pane, use the arrows beside **Bytes** to pan
+both columns. The address at the left follows the first visible byte.
+The current query returns up to 64 pages.
+
 On Windows and Linux, **Process Selector** starts loading in the background
 when the desktop opens. Check **Windowed** to show only programs with windows.
 The last list for each filter stays visible during refresh. Click Refresh
@@ -2117,6 +2133,15 @@ and freeze flags across a reversed selection and rejects a stale edit.
 ```sh
 omega build --profile desktop_scan_check --build-dir build/desktop-scan squalr/build.omg
 ./build/desktop-scan/omega-program
+```
+
+The Linux Memory Viewer check uses supplied pages and an offscreen
+surface. It exercises address and page input, selection in both columns,
+short reads, refresh, failed reads and detach.
+
+```sh
+omega build --profile desktop_memory_check --build-dir build/desktop-memory squalr/build.omg
+./build/desktop-memory/omega-program
 ```
 
 The Linux project check saves a filtered range from the second page,

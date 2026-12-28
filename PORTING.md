@@ -1535,6 +1535,27 @@ checkbox remains available in the action bar. Below 280 logical pixels
 of usable width the table uses type names without row icons and restores
 the saved ratios when the pane widens.
 
+The Linux Memory Viewer uses the engine's memory query and byte reader.
+It follows the [pinned chunk selection](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/memory_viewer/view_data/memory_viewer_view_data.rs#L688-L740)
+with 16 bytes per row, 256 bytes per request, one extra chunk on each
+side and a 500 ms refresh interval. Each chunk records its readable
+prefix separately. An unsuccessful read never exposes an earlier value.
+The cache covers the viewport of the largest supported software surface.
+The page offset and selection endpoints stay 64-bit throughout navigation.
+Changing or detaching the process clears the cache even in a hidden tab.
+
+The [Rust layout](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/memory_viewer/memory_viewer_view.rs#L57-L80)
+can clip bytes in the default dock. Omega adds synchronized horizontal
+panning for the two byte columns. The row label follows the first
+visible byte and uses a smaller fixed-width font so all 16 digits fit.
+
+This first pass reads synchronously on the desktop event thread while
+the pane is visible. The engine returns up to 64 pages and 64 modules.
+Address lookup uses that subset. The pane reports unavailable reads on
+platforms without a native byte provider. The [interpretation panel](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/memory_viewer/memory_viewer_interpretation_panel_view.rs)
+previews at most 16 hex bytes and 80 input bytes of UTF-8. It uses the
+same scalar codecs as scan results. Editing and project actions are pending.
+
 On Windows and Linux the desktop Process Selector uses the same process
 list executors as the TUI. The [pinned toolbar](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/process_selector/process_selector_toolbar_view.rs)
 offers Refresh and Windowed. The [28-point process rows](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/process_selector/process_entry_view.rs)
