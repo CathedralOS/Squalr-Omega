@@ -1955,7 +1955,12 @@ and delegates native movement, sizing, minimize and maximize to the
 window manager. On Windows the first left press in the title area
 starts native move tracking before Squalr takes pointer capture. The
 system tracks the drag threshold. A native double-click still requests
-maximize or restore. Linux waits for motion beyond three logical pixels.
+maximize or restore. The custom frame uses the current Windows zoom
+state or the last committed Wayland configure to turn off resize grips
+when maximized. The title and controls then accept presses all the way
+to the top edge, including Close in the upper right corner. X11 keeps
+the resize grips because its host does not expose maximized state.
+Linux waits for motion beyond three logical pixels.
 AppKit uses the original press, mirrors the controls and keeps its own
 edge resizing. Close follows the same shutdown path as File → Exit Squalr.
 The software surface is opaque. It cannot make the outside corners

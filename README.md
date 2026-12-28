@@ -821,11 +821,14 @@ It scrolls the interpretation panel independently, then checks that the
 panel clamps its position when a short read removes the numeric rows.
 It checks the grid menu and typed add buttons, including cancelled
 presses and releases after the selected process changes. The frame check
-also exercises move requests, double-click maximize and button cancellation.
+also exercises move requests, double-click maximize, button cancellation
+and the top row of pixels before and after restore.
 It checks the requests Squalr sends. To verify the Windows host, drag a
 restored window by the blank part of its title bar. The window should
-follow the pointer without changing size. Double-click to maximize,
-drag down to restore, then drag again to confirm the next press works.
+follow the pointer without changing size. Double-click to maximize.
+Move the pointer against the top edge above the blank part of the bar
+and double-click to restore. Maximize again and drag down to restore,
+then drag again to confirm the next press works.
 The Code Viewer
 check opens the copy menu, verifies hover and selection at both scales,
 and rejects a release on a different row or after a process change.
@@ -852,6 +855,8 @@ and requests the system file manager. **File → Exit Squalr** closes the app.
 
 Drag the Squalr title bar to move the window or double-click it to
 maximize or restore. The gear and name sit opposite the window controls.
+On Windows and Wayland, a maximized title bar and its buttons extend
+to the screen edge. Restoring the window brings back the resize grips.
 On macOS the controls are on the left.
 
 The menu headings and commands activate when you
