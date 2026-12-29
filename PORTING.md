@@ -2574,6 +2574,23 @@ codec for decimal display. Narrow panes abbreviate the
 [pinned row labels](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/views/scan_results/entry_rows.rs)
 and short panes drop help and repeated totals to keep results visible.
 
+The [pinned viewer](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/views/struct_viewer/pane_state.rs)
+defines a scan selection source. Its
+[key handlers](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/app/pane_key_handlers.rs)
+have no shortcut to activate it from Scan Results. The port adds
+`v` to focus the existing Struct Viewer in Project Workspace and Esc
+to return. Source refresh reads the loaded page. The results pane
+still owns the range and its global handles. Each row has the same
+five field names, so projecting only the first row in selection order
+from top to bottom gives the [common fields and first values](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/structures/structs/valued_struct.rs)
+without building a property list for every selected row.
+
+Result fields use the same renderer and format controls as project
+fields. They have their own format history for the five names. This
+keeps a pending project edit intact when switching sources. Clearing
+the result selection clears that history. Result fields are read-only
+until the TUI supports result property commits.
+
 The port shortens help text and status messages on narrow terminals.
 Below 55 content columns, brackets around a type replace its checkbox
 so all ten names fit at 80 columns. Short panes reserve space for the
