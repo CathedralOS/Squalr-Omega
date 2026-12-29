@@ -211,11 +211,11 @@ On Windows run `.\build\json-diagnostics\squalr_engine_api_tests.exe`.
 The `HttpRequests` tests use the CLI decoder and HTTP error writer. They
 check the command values and complete JSON error bodies, including requests
 with several bad fields. Run the request tests without starting the server
-by giving Omega the Build entry, the tests and the four HTTP modules. The
+by giving Omega the Build entry, the tests and their HTTP modules. The
 entry imports the normal engine API package.
 
 ```bash
-omega build --compare-tests --build-dir build/http-requests --build-input request_tests.omg --build-input tests/http_requests.omg --build-input src/http_ipc/config_requests.omg --build-input src/http_ipc/plugin_requests.omg --build-input src/http_ipc/settings_requests.omg --build-input src/http_ipc/request_error.omg squalr-cli/request_tests.omg
+omega build --compare-tests --build-dir build/http-requests --build-input request_tests.omg --build-input tests/http_requests.omg --build-input src/http_ipc/config_requests.omg --build-input src/http_ipc/result_requests.omg --build-input src/http_ipc/plugin_requests.omg --build-input src/http_ipc/settings_requests.omg --build-input src/http_ipc/request_error.omg squalr-cli/request_tests.omg
 ```
 
 The native catalog tests run the project symbol decoder on its own pages.
@@ -224,7 +224,7 @@ a bad module field before a malformed token. They also check valid catalogs
 followed by invalid input.
 
 ```bash
-omega build --build-dir build/http-catalogs --build-input catalog_tests.omg --build-input tests/http_catalogs.omg --build-input src/http_ipc/config_requests.omg --build-input src/http_ipc/plugin_requests.omg --build-input src/http_ipc/settings_requests.omg --build-input src/http_ipc/request_error.omg squalr-cli/catalog_tests.omg
+omega build --build-dir build/http-catalogs --build-input catalog_tests.omg --build-input tests/http_catalogs.omg --build-input src/http_ipc/config_requests.omg --build-input src/http_ipc/result_requests.omg --build-input src/http_ipc/plugin_requests.omg --build-input src/http_ipc/settings_requests.omg --build-input src/http_ipc/request_error.omg squalr-cli/catalog_tests.omg
 ./build/http-catalogs/squalr_cli_http_catalogs
 ```
 
@@ -232,8 +232,10 @@ On Windows run `build/http-catalogs/squalr_cli_http_catalogs.exe`. The `http_res
 profile also runs both suites alongside the response and session checks.
 
 The HTTP result tests cover task listing and cancellation, registry reads,
-project symbol updates, plugins, settings and event polling. They check
-named and positional fields, omitted options, false and zero values,
+project symbol updates, plugins, settings, result pages and event polling.
+Result tests check filter presence, per-type counts, distinct snapshot and
+recent values, and a 22-row reply larger than the server's inline buffer.
+Other checks cover named and positional fields, omitted options, false and zero values,
 duplicate fields, overflow, escaped metadata and plugin ordering.
 The error checks compare full HTTP 400 bodies for missing or repeated
 fields, wrong types, unknown variants, malformed syntax and extra tags.

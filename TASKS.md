@@ -25,8 +25,8 @@ and upstream.json.
   timeout.
   Match serde_json error priority for remaining multiply invalid inputs,
   including malformed command tags and nested settings commands.
-  Preserve omitted, empty and populated `data_type_filters` in HTTP
-  Results List and Query requests and return per-type counts in replies.
+  Lift the four-entry and 32-byte identifier limits on HTTP result
+  filters. Supply formatted display values in result pages.
   Serialize the remaining HTTP results beyond the fixed response buffers
   and carry the opened process icon in plugin replies.
   Forward the remaining engine event families through `GET /events` and
