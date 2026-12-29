@@ -65,8 +65,8 @@ and upstream.json.
   Output and Project Explorer. Connect the scanner editor to scan and
   collect requests. Add periodic result refresh, result actions and
   value commits for the selected rows.
-  Connect Struct Viewer to scan results and support
-  combined selections, remaining field types and live value updates. Add
+  Support property commits for single results and ranges in Struct
+  Viewer, remaining field types and live value updates. Add
   memory and code viewer commands for items and symbols.
   Connect live item previews to virtual snapshots. Port activation to
   Windows and the project store to macOS.
