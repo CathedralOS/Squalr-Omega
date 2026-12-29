@@ -7,8 +7,7 @@ and upstream.json.
   `linux_x86_64` CLI with pinned Rust revision
   `568aa7589b68b2fd4621cc66c6dde23fa14c7f50`. Cover pointer items and lift
   the 32-offset freeze target limit for project-item activation.
-  Supply Linux process icons through the engine and lift the 16,384-byte
-  RGBA image limit.
+  Supply Linux process icons through the engine.
 - **PROJECT-SYMBOLS.** Lift the module, layout, resolver and field limits,
   including 256-byte resolver IDs, 32-byte nested type identifiers and
   the path, link and name bounds on stored chains.
@@ -38,7 +37,7 @@ and upstream.json.
 - **PROJECT-STORAGE.** Move the remaining large project and command
   temporaries off the native stack. Lift the path, request path count,
   project item and total property field limits. Lift the 64-byte item
-  type identifier limit.
+  type identifier limit and the 16,384-byte project metadata icon limit.
   Once the CLI fits the macOS loader stack, verify project selection and
   cancellation in the system dialog, export paths and folder opening.
   Lift the link count and serialized property limits on address and

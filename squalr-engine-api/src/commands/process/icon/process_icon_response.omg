@@ -1,19 +1,25 @@
+use {system}/virtual_memory/dynamic_buffer.omg as buffer;
 use src/utils/page_rows.omg;
 use {system}/virtual_memory/pages.omg;
 use {system}/virtual_memory/virtual_memory.omg as vm;
 use src/structures/processes/process_icon.omg;
 
-public data ProcessIconEntry {
+public data ProcessIconEntry [copy] {
     process_id: u32;
     has_process_icon: bool8;
-    process_icon: |process_icon|::ProcessIcon;
+    process_icon: |process_icon|::Image;
 }
 
 // Batches reserve one row per distinct ID. List replies reserve one row
 // per process. Only the initialized prefix travels with the result.
+public data ProcessIcons {
+    rows: |page_rows|::PageRows<ProcessIconEntry>;
+    pixels: |buffer|::DynamicBuffer<u8>;
+}
+
 public data ProcessIconResponse {
     case Empty;
-    case Entries(process_icons: |page_rows|::PageRows<ProcessIconEntry>);
+    case Entries(process_icons: ProcessIcons);
     case Failed;
 }
 
@@ -37,10 +43,7 @@ public machine process_icon_response_new(
     {
         let allocation: |pages|::ZeroedAllocation<ProcessIconEntry> = |pages|::allocate_zeroed::<ProcessIconEntry>(requested);
         transition allocation {
-            |pages|::ZeroedAllocation::<ProcessIconEntry>::Ready { storage } ->
-                ProcessIconResponse::Entries {
-                    process_icons: |page_rows|::PageRows { storage: move storage, count: 0 }
-                },
+            |pages|::ZeroedAllocation::<ProcessIconEntry>::Ready { storage } -> from_rows(move storage, 0),
             |pages|::ZeroedAllocation::<ProcessIconEntry>::Failed -> ProcessIconResponse::Failed
         }
     }
@@ -50,7 +53,7 @@ public machine process_icon_response_get_process_icon_count(
     this: @ProcessIconResponse
 ) -> u64 {
     transition this {
-        ProcessIconResponse::Entries { process_icons } -> process_icons.count,
+        ProcessIconResponse::Entries { process_icons } -> process_icons.rows.count,
         _ -> 0
     }
 }
@@ -62,7 +65,7 @@ public machine process_icon_response_get_process_icon_entry(
 ) -> bool8 {
     let found: bool8 = match this {
         ProcessIconResponse::Entries { process_icons } -> {
-            read_entry(|page_rows|::items(@process_icons), index, entry)
+            read_entry(|page_rows|::items(@process_icons.rows), index, entry)
         },
         _ -> false
     };
@@ -76,9 +79,7 @@ machine read_entry(
 ) -> bool8 {
     let copied: bool8 = match index < rows.length {
         true -> {
-            entry.process_id = rows[index].process_id;
-            entry.has_process_icon = rows[index].has_process_icon;
-            |process_icon|::process_icon_clone_from(@mutable entry.process_icon, @rows[index].process_icon);
+            $entry = rows[index];
             true
         },
         false -> false
@@ -86,67 +87,131 @@ machine read_entry(
     copied
 }
 
+public machine from_rows(
+    storage: |pages|::PageBuffer<ProcessIconEntry>,
+    count: u64
+) -> ProcessIconResponse
+    requires count <= storage.count
+    reaches |vm|::OsPageMemory
+    crashes? Trap
+    crashes? Abort
+{
+    let allocation: |buffer|::CreateOutcome<u8> = |buffer|::allocate::<u8>(0);
+    transition allocation {
+        |buffer|::CreateOutcome::<u8>::Ok { buffer as pixels } ->
+            ProcessIconResponse::Entries {
+                process_icons: ProcessIcons {
+                    rows: |page_rows|::PageRows { storage: move storage, count: count },
+                    pixels: move pixels
+                }
+            },
+        |buffer|::CreateOutcome::<u8>::Failed -> discard(move storage)
+    }
+
+    machine discard(
+        storage: |pages|::PageBuffer<ProcessIconEntry>
+    ) -> ProcessIconResponse
+        crashes? Trap
+        crashes? Abort
+    {
+        |pages|::release_plain(move storage);
+        ProcessIconResponse::Failed
+    }
+}
+
+// Borrow only the requested image from the owning response. Never expose
+// another row's bytes on a miss or an out-of-range lookup.
+public machine get_bytes_rgba<'view>(
+    this: @'view ProcessIcons,
+    index: u64
+) -> @'view [u8] {
+    let rows: @[ProcessIconEntry] = |page_rows|::items(@this.rows);
+    let image: |process_icon|::Image = match index < rows.length && rows[index].has_process_icon {
+        true -> rows[index].process_icon,
+        false -> |process_icon|::Image { .. }
+    };
+    |process_icon|::rgba(@this.pixels, image)
+}
+
 public machine process_icon_response_add_process_icon_entry(
     this: ProcessIconResponse,
-    entry: ProcessIconEntry
+    process_id: u32,
+    bytes_rgba: @[u8],
+    width: u32,
+    height: u32
 ) -> ProcessIconResponse
     reaches |vm|::OsPageMemory
     crashes? Trap
     crashes? Abort
 {
     transition this {
-        ProcessIconResponse::Entries { process_icons } -> append(move process_icons, entry),
+        ProcessIconResponse::Entries { process_icons } -> append(move process_icons, process_id, bytes_rgba, width, height),
         _ -> ProcessIconResponse::Failed
+    }
+
+    machine append(
+        batch: ProcessIcons,
+        process_id: u32,
+        bytes_rgba: @[u8],
+        width: u32,
+        height: u32
+    ) -> ProcessIconResponse
+        crashes? Trap
+        crashes? Abort
+    {
+        mutable owned: ProcessIcons = move batch;
+        let stored: bool8 = write(@mutable owned, process_id, bytes_rgba, width, height);
+        transition stored {
+            true -> ProcessIconResponse::Entries { process_icons: move owned },
+            false -> failed(move owned)
+        }
+    }
+
+    machine write(
+        batch: @mutable ProcessIcons,
+        process_id: u32,
+        bytes_rgba: @[u8],
+        width: u32,
+        height: u32
+    ) -> bool8 {
+        let index: u64 = batch.rows.count;
+        let output: @mutable [ProcessIconEntry] = |pages|::as_mut_slice(@mutable batch.rows.storage);
+        let written: bool8 = match index < output.length {
+            true -> {
+                output[index].process_id = process_id;
+                let absent: bool8 = bytes_rgba.length == 0 && width == 0 && height == 0;
+                let present: bool8 = !absent && |process_icon|::append_rgba(
+                    @mutable batch.pixels,
+                    @mutable output[index].process_icon,
+                    bytes_rgba,
+                    width,
+                    height
+                );
+                output[index].has_process_icon = present;
+                absent || present
+            },
+            false -> false
+        };
+        let committed: bool8 = match written && index < batch.rows.storage.count {
+            true -> {
+                batch.rows.count = index + 1;
+                true
+            },
+            false -> false
+        };
+        committed
     }
 }
 
-machine append(
-    rows: |page_rows|::PageRows<ProcessIconEntry>,
-    entry: ProcessIconEntry
+public machine failed(
+    batch: ProcessIcons
 ) -> ProcessIconResponse
     reaches |vm|::OsPageMemory
     crashes? Trap
     crashes? Abort
 {
-    let { storage, count } = move rows;
-    transition count < storage.count {
-        true -> store(move storage, count, entry),
-        false -> discard(move storage)
-    }
-
-    machine store(
-        storage: |pages|::PageBuffer<ProcessIconEntry>,
-        count: u64,
-        entry: ProcessIconEntry
-    ) -> ProcessIconResponse
-        requires count < storage.count
-    {
-        mutable buffer: |pages|::PageBuffer<ProcessIconEntry> = move storage;
-        write_entry(|pages|::as_mut_slice(@mutable buffer), count, entry);
-        ProcessIconResponse::Entries {
-            process_icons: |page_rows|::PageRows { storage: move buffer, count: count + 1 }
-        }
-    }
-
-    machine discard(
-        buffer: |pages|::PageBuffer<ProcessIconEntry>
-    ) -> ProcessIconResponse
-        crashes? Trap
-        crashes? Abort
-    {
-        |pages|::release_plain(move buffer);
-        ProcessIconResponse::Failed
-    }
-}
-
-machine write_entry(
-    output: @mutable [ProcessIconEntry],
-    index: u64,
-    entry: ProcessIconEntry
-)
-    requires index < output.length
-{
-    output[index] = entry;
+    close(move batch);
+    ProcessIconResponse::Failed
 }
 
 public machine release(
@@ -157,17 +222,19 @@ public machine release(
     crashes? Abort
 {
     transition response {
-        ProcessIconResponse::Entries { process_icons } -> release_entries(move process_icons),
+        ProcessIconResponse::Entries { process_icons } -> close(move process_icons),
         _ -> {}
     }
 }
 
-machine release_entries(
-    rows: |page_rows|::PageRows<ProcessIconEntry>
+machine close(
+    batch: ProcessIcons
 )
     reaches |vm|::OsPageMemory
     crashes? Trap
     crashes? Abort
 {
+    let { rows, pixels } = move batch;
+    |buffer|::release::<u8>(move pixels);
     |pages|::release_plain(move rows.storage);
 }

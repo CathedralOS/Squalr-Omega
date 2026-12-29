@@ -2362,7 +2362,12 @@ the ID slice for the duration of dispatch. A temporary hash table keeps
 the first occurrence of each ID in request order. The response owns one
 row per distinct ID, including IDs for which no image was found. Empty
 requests allocate no pages. Allocation failure has a distinct result.
-Each icon still holds at most 16,384 RGBA bytes.
+The [Rust icon](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/structures/processes/process_icon.rs)
+owns a vector of RGBA bytes. Each Omega list or batch reply owns a
+single growable byte buffer. Every image records its width, height and
+starting offset. Callers borrow the exact pixel range from the reply.
+Offsets survive growth and missing icons consume no pixel space. The
+separate project metadata codec still uses a 16,384-byte inline image.
 
 On Windows the engine and desktop use the same native executable icon
 lookup. The port uses `QueryFullProcessImageNameW` with a limited query
@@ -2371,13 +2376,17 @@ uses `K32GetModuleFileNameExW` with a process memory read grant. The
 desktop keeps native handles for drawing. For command responses the
 engine draws into a temporary top-down bitmap at the system icon size,
 flushes GDI, converts BGRA to RGBA and releases the native resources.
-The raw memory access is confined to that local bitmap. Images larger
-than the current pixel buffer are reported as absent. The Windows
+The raw memory access is confined to that local bitmap. A failed lookup
+leaves its row without an image. Failure to store the pixels releases
+the partial batch and returns a failed icon response. The Windows
 `process_icons` profile compares the list and batch pixels from Explorer.
+The native provider's `windows_icon_pixels` profile uses a shared system
+icon and requests a 96 × 80 bitmap even on a standard DPI desktop.
 
 The Linux desktop caches icons locally. Its engine provider has no RGBA
 lookup yet. The Linux `process_icons` profile checks missing images through
-the standalone dispatcher and verifies pixel storage with a one-pixel image.
+the standalone dispatcher and verifies pixel storage across buffer growth
+with a 30,720-byte image and two smaller neighbors.
 
 The Rust read response contains a valued struct with a vector of fields.
 In Omega the materializer keeps its inline value. Publication copies the

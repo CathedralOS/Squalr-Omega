@@ -341,7 +341,9 @@ The Linux process icon profile sends 132 IDs through a standalone session.
 It checks that 66 distinct IDs survive hash collisions and that missing
 icons keep their rows. It reuses the input, sends an empty request and
 passes the original reply through unrelated typed handlers. A separate
-check copies RGBA pixels into the same response storage.
+check stores a 96 × 80 image between two one-pixel images, changes the
+source bytes and checks all three images after the buffer grows. It also
+checks a missing row, an out-of-range lookup and invalid dimensions.
 
 ```bash
 omega build --profile process_icons --build-dir build/process-icons squalr-tests/build.omg
@@ -349,10 +351,21 @@ omega build --profile process_icons --build-dir build/process-icons squalr-tests
 ```
 
 On Windows, run the same build command in a desktop session with Explorer
-running, then run `.\build\process-icons\squalr_process_icons.exe`. The check
-requests an Explorer icon, lists processes again without icons, and compares
-the saved pixels with a batch response for the same PID. The batch puts
+running, then run `.\build\process-icons\squalr_process_icons.exe`. This
+repeats the pixel storage checks, requests an Explorer icon, lists
+processes again without icons, and compares the saved pixels with a batch
+response for the same PID. The batch puts
 the Explorer PID after 128 entries and includes duplicates and missing IDs.
+
+To test the Windows bitmap path at a fixed size independent of display
+scaling, run the following in PowerShell. The check draws a stock icon at
+96 × 80, verifies pixels beyond byte 16,384 and checks that the preceding
+image kept its original colors. Success exits with code 0.
+
+```powershell
+omega build --profile windows_icon_pixels --build-dir build/icon-pixels squalr-engine-targets-native/build.omg
+.\build\icon-pixels\squalr_windows_icon_pixels.exe
+```
 
 ### Compare saved projects
 
