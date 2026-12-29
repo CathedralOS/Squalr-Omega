@@ -337,10 +337,11 @@ omega build --profile process_ids --build-dir build/process-ids squalr-engine-ta
 On Windows, run `.\build\process-ids\squalr_process_ids.exe`. A successful
 run exits with code 0.
 
-The Linux process icon profile sends requests through a standalone session.
-It checks deduplication, missing icons, empty and oversized requests, and
-the transfer of an owned response through unrelated typed handlers. A
-separate check copies RGBA pixels into the same response storage.
+The Linux process icon profile sends 132 IDs through a standalone session.
+It checks that 66 distinct IDs survive hash collisions and that missing
+icons keep their rows. It reuses the input, sends an empty request and
+passes the original reply through unrelated typed handlers. A separate
+check copies RGBA pixels into the same response storage.
 
 ```bash
 omega build --profile process_icons --build-dir build/process-icons squalr-tests/build.omg
@@ -350,8 +351,8 @@ omega build --profile process_icons --build-dir build/process-icons squalr-tests
 On Windows, run the same build command in a desktop session with Explorer
 running, then run `.\build\process-icons\squalr_process_icons.exe`. The check
 requests an Explorer icon, lists processes again without icons, and compares
-the saved pixels with a batch response for the same PID. It also checks
-duplicate IDs and a missing process.
+the saved pixels with a batch response for the same PID. The batch puts
+the Explorer PID after 128 entries and includes duplicates and missing IDs.
 
 ### Compare saved projects
 

@@ -2356,13 +2356,13 @@ failure or malformed directory record fails the request. A read error
 ends the walk with the IDs seen so far, as in the previous provider.
 The terminal pane's separate display limit still applies.
 
-Process icon responses reserve a typed page buffer for the requested
-IDs and expose only its populated prefix. Each distinct ID gets an
-entry, even when the provider
-finds no process. Rust collects IDs in a hash set. Omega keeps the first
-occurrence of each ID in request order. An empty request needs no pages.
-An invalid count or allocation failure has a distinct result. The request
-still holds at most 64 IDs and each icon holds at most 16,384 RGBA bytes.
+The [pinned icon executor](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine/src/command_executors/process/icon/process_icon_request_executor.rs)
+collects process IDs in a hash set. Omega's synchronous command borrows
+the ID slice for the duration of dispatch. A temporary hash table keeps
+the first occurrence of each ID in request order. The response owns one
+row per distinct ID, including IDs for which no image was found. Empty
+requests allocate no pages. Allocation failure has a distinct result.
+Each icon still holds at most 16,384 RGBA bytes.
 
 On Windows the engine and desktop use the same native executable icon
 lookup. The port uses `QueryFullProcessImageNameW` with a limited query
