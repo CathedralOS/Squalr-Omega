@@ -3225,7 +3225,7 @@ the same project later by absolute path can then reorder those entries.
 
 The CLI decodes the pinned Rust `PrivilegedCommand` tags for registry
 `GetMetadata` and `SetProjectSymbols`, plugin `List`, `SetEnabled` and
-`SetOrder`, trackable task `List` and `Cancel`, results `List`, `Query` and `Refresh`,
+`SetOrder`, trackable task `List` and `Cancel`, results `List`, `Query`, `Refresh` and `Delete`,
 and `List` and `Set` in the general, memory and scan settings scopes.
 These requests enter the engine as typed commands. The text command form
 remains a port extension.
@@ -3243,12 +3243,20 @@ either case. Rust accepts growable vectors and strings. The engine's
 current bounds are four filter entries and 32 UTF-8 bytes per identifier.
 The HTTP decoder rejects larger inputs with a 400 error.
 
-Results `Refresh` requires `scan_result_refs`. Each reference supplies a
+Results `Refresh` and `Delete` require `scan_result_refs`. Each reference supplies a
 `u64` `scan_result_global_index`. The request preserves order and duplicate
 indices. An empty list is valid. The pinned Rust vector can grow, while
 the current engine accepts 64 references per request. HTTP returns 400
-for excess entries. The response carries the refreshed rows in
+for excess entries. The refresh response carries the rows in
 `scan_results_refresh_response.scan_results` without page metadata.
+
+`Delete` removes rows from the stored snapshot. Its `requested_result_count`
+includes duplicate and stale references. Only newly removed rows contribute
+to `deleted_result_count`. A nonzero deletion count emits one
+`ScanResultsUpdated` event with `is_new_scan` set to `false`.
+The results writer also preserves the ordered failure references in
+`Freeze` replies and the empty response object in `SetProperty` replies.
+Typed HTTP input for those two commands remains unfinished.
 
 Replies use the resolved page index and preserve the snapshot value
 independently of the optional recent read. The engine captures the type
@@ -3443,7 +3451,7 @@ joined with commas, for list, enablement and priority responses.
 
 ## HTTP event polling
 
-`GET /events` returns registry and plugin changes in publication order.
+`GET /events` returns registry, plugin and scan result changes in publication order.
 A plugin toggle that takes effect publishes a registry change followed
 by a plugin change. Both carry the same registry generation. An unchanged
 toggle sends neither. A project symbol update publishes a registry change.
