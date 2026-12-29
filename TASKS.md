@@ -67,8 +67,8 @@ and upstream.json.
 - **TUI.** Add IPC launch and engine event refresh. Complete pane commands,
   summaries and entry lists beyond Plugins, Settings, Process Selector,
   Output and Project Explorer. Connect the scanner editor to scan and
-  collect requests. Add periodic result refresh, result actions and
-  value commits for the selected rows.
+  collect requests. Add project insertion, freeze toggling and value
+  commits for the selected result rows.
   Support property commits for single results and ranges in Struct
   Viewer, remaining field types and live value updates. Add
   memory and code viewer commands for items and symbols.

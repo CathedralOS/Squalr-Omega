@@ -2519,19 +2519,27 @@ last visible results. Hold Shift to select the range between the old
 and new cursor positions. A star marks the range and `F` marks frozen
 rows. In a narrow pane, `#` precedes the global result index. Moving
 or pressing `y` copies the current value into the numeric draft.
-Refreshing preserves an edited draft.
+Press `x` or Delete to remove the selected row or range from the
+stored results. Hidden rows stay in the snapshot. If the last page
+becomes empty, the previous page opens.
+
+The terminal refreshes the loaded page on the configured results read
+interval, including rows hidden by local filters. It also queries the
+page when the engine reports that the result set changed. Refreshing
+preserves an edited draft.
 
 Press `v` on a result or range to inspect it in **Struct Viewer**.
 The five fields show the first selected row in page order. The header
 gives the selection count and that row's global index. Up and Down
 move between fields, `[` and `]` cycle display formats, and `r` reloads
-the selection from the current results page. These fields are read-only.
+the selection from the current results page. The inspected fields also
+follow automatic refreshes. These fields are read-only.
 Esc returns to Scan Results with the range and numeric draft intact.
 Shift+Tab switches back to Project Explorer and its item fields.
 
 With a type selected, `n` in **Element Scanner** resets the engine's
 scan and clears results, the draft and filters. It keeps the query
-you edited. The TUI cannot yet start a scan or commit result edits.
+you edited. The TUI cannot yet start a scan or commit edited values.
 A fresh standalone session therefore has no rows to display.
 
 For a noninteractive check, run
@@ -2542,8 +2550,8 @@ Expect five constraints with the last row selected, active filters
 three of eight supplied results, with `88` selected and `87` as its
 previous value. Struct Viewer shows `42` for that range and `4096`
 when the address field is selected. The check exits with code 0 after
-verifying both range directions, the last page, refresh, filtering
-and reset.
+verifying both range directions, timer boundaries, update notifications,
+draft preservation, filtering, deletion from the last page and reset.
 
 To check navigation without changing saved settings, start on Project
 Workspace, press Tab to focus Output and press `+`. Check that
