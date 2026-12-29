@@ -239,6 +239,9 @@ They page supplied one- and two-element arrays, check the registry's
 format order and verify escaping for a parameterized string type.
 Refresh tests cover ordered and repeated references, the 64-entry bound,
 an empty response and a reply larger than the inline buffer.
+The native deletion test submits duplicate and out-of-range references
+against a supplied snapshot. It checks both response counts, the resulting
+row count and the single event delivered across two identical requests.
 Other checks cover named and positional fields, omitted options, false and zero values,
 duplicate fields, overflow, escaped metadata and plugin ordering.
 The error checks compare full HTTP 400 bodies for missing or repeated
