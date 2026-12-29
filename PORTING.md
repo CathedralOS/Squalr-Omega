@@ -3225,15 +3225,29 @@ the same project later by absolute path can then reorder those entries.
 
 The CLI decodes the pinned Rust `PrivilegedCommand` tags for registry
 `GetMetadata` and `SetProjectSymbols`, plugin `List`, `SetEnabled` and
-`SetOrder`, trackable task `List` and `Cancel`, and `List` and `Set` in
-the general, memory and scan settings scopes. These requests enter the
-engine as typed commands. The text command form remains a port extension.
+`SetOrder`, trackable task `List` and `Cancel`, results `List` and `Query`,
+and `List` and `Set` in the general, memory and scan settings scopes.
+These requests enter the engine as typed commands. The text command form
+remains a port extension.
 
 The decoder accepts objects in any field order and sequences in declaration
 order. It records field positions in the body, ignores unknown object
 fields and rejects repeated known fields and extra enum tags. Missing
 and null settings leave values unchanged. `false` and `0` are explicit
 updates. Result page size must fit Rust's `u32`.
+
+Results `List` and `Query` require a `u64` page index. An omitted or null
+`data_type_filters` selects all types. An empty array selects no rows.
+Counts by type and total collected bytes describe the whole snapshot in
+either case. Rust accepts growable vectors and strings. The engine's
+current bounds are four filter entries and 32 UTF-8 bytes per identifier.
+The HTTP decoder rejects larger inputs with a 400 error.
+
+Replies use the resolved page index and preserve the snapshot value
+independently of the optional recent read. They use the engine's scalar
+value windows and 64-row page limit. The display-value arrays stay empty
+until the engine supplies formatted values. Replies larger than the
+inline buffer use the same owned pages as catalog and plugin responses.
 
 The CLI and tagged HTTP requests borrow plugin IDs from the caller's
 workspace through synchronous dispatch. For an order request, each decoded
