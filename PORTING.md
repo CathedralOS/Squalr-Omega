@@ -364,6 +364,14 @@ Reopening a branch restores its selection until another selection
 is made. Shift+Up and Shift+Down replace the current selection with the
 visible range from the anchor, even when Ctrl is held. Ctrl+Shift-click
 adds a range instead. Repeated arrow presses follow the focused row.
+If a refresh removes the anchor, the next range starts at the surviving
+focused item.
+
+The desktop extends the [pinned arrow shortcuts](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/project_explorer/project_hierarchy/project_hierarchy_view.rs#L325-L361)
+so keyboard users can select across long trees without stepping through
+every row. Shift with Home, End, Page Up or Page Down follows the same
+range rules. Ctrl+A (Command+A on macOS) selects from the first row to
+the last, skipping descendants of collapsed folders.
 
 As in the [pinned hierarchy](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/project_explorer/project_hierarchy/view_data/project_hierarchy_view_data.rs),
 dragging a selected row carries the visible selection in tree order.
