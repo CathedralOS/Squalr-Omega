@@ -2510,6 +2510,13 @@ digits, a minus sign or a decimal point. Backspace erases a character
 and Ctrl+U restores zero. Up from the first constraint returns to
 the type grid.
 
+In **Element Scanner**, press `s` to run the query. Press `s` again
+after editing it to narrow the current results. Press `c` to collect
+values for a comparison such as **changed**. Both commands refresh
+the results page when a result set is available. Use up to four types
+per request. Live scans currently require the Linux memory provider.
+The native scanner checks use supplied values on both Linux and Windows.
+
 Tab focuses **Scan Results**. Press `r` to query the current session
 using the scanner's selected types. Use `[` and `]` to change pages
 and `R` to refresh the entire loaded page. Changing types in the grid
@@ -2548,8 +2555,7 @@ Shift+Tab switches back to Project Explorer and its item fields.
 
 With a type selected, `n` in **Element Scanner** resets the engine's
 scan and clears results, the draft and filters. It keeps the query
-you edited. The TUI cannot yet start a scan or commit edited values.
-A fresh standalone session therefore has no rows to display.
+you edited. The TUI cannot yet commit edits to result values.
 
 For a noninteractive check, run
 `omega build --profile scanner_check --build-dir build/tui-scanner squalr-tui/build.omg`
@@ -2558,16 +2564,19 @@ Expect five constraints with the last row selected, active filters
 `f64,i32` and an edit value of `7`. The check then shows the first
 three of eight supplied results, with `88` selected and `87` as its
 previous value. Struct Viewer shows `42` for that range and `4096`
-when the address field is selected. The check exits with code 0 after
-verifying both range directions, timer boundaries, update notifications,
-draft preservation, filtering, deletion from the last page and reset.
+when the address field is selected. The check verifies range selection,
+timer boundaries, update notifications, draft preservation, filtering
+and deletion from the last page. It then scans eight supplied values,
+refines seven matches to zero and starts over after reset. Expect exit
+code 0 after collection, a relative comparison and a two-type scan.
 
 To test project insertion on Linux or Windows, build with
 `omega build --profile scanner_project_check --build-dir build/tui-scan-project squalr-tui/build.omg`.
 Run the resulting `squalr_tui` or `squalr_tui.exe` in an empty working
-directory. The check creates `tui_scan_project`, selects two rows from
-bottom to top and adds them twice. It reopens the project to check the
-folder, the saved order and the addresses and types of all four items.
+directory. The check collects eight supplied values, creates
+`tui_scan_project`, selects two rows from bottom to top and adds them
+twice. It reopens the project to check the folder, the saved order
+and the addresses and types of all four items.
 
 To check navigation without changing saved settings, start on Project
 Workspace, press Tab to focus Output and press `+`. Check that

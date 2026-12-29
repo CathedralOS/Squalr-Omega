@@ -66,8 +66,7 @@ and upstream.json.
   `windows_*`) and run native host verification across hosted targets.
 - **TUI.** Add IPC launch and engine event refresh. Complete pane commands,
   summaries and entry lists beyond Plugins, Settings, Process Selector,
-  Output and Project Explorer. Connect the scanner editor to scan and
-  collect requests. Add freeze toggling and value commits for the
+  Output and Project Explorer. Add freeze toggling and value commits for the
   selected result rows.
   Support property commits for single results and ranges in Struct
   Viewer, remaining field types and live value updates. Add
