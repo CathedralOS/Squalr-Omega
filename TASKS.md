@@ -56,8 +56,8 @@ and upstream.json.
 - **CROSS-HOST-NATIVE-TARGETS.** Connect the remaining Windows CLI command
   groups, including live scans, result reads and edits, pointer scan
   start and validation, memory, patches
-  and debugger commands. Support adding scan results to projects, item
-  activation, live writes and symbol plugin actions.
+  and debugger commands. Support item activation, live writes and
+  symbol plugin actions.
   Run the CLI on Windows ARM64.
   Verify settings storage, TUI persistence and the default project root
   with and without `HOME` on native macOS.
@@ -67,8 +67,8 @@ and upstream.json.
 - **TUI.** Add IPC launch and engine event refresh. Complete pane commands,
   summaries and entry lists beyond Plugins, Settings, Process Selector,
   Output and Project Explorer. Connect the scanner editor to scan and
-  collect requests. Add project insertion, freeze toggling and value
-  commits for the selected result rows.
+  collect requests. Add freeze toggling and value commits for the
+  selected result rows.
   Support property commits for single results and ranges in Struct
   Viewer, remaining field types and live value updates. Add
   memory and code viewer commands for items and symbols.

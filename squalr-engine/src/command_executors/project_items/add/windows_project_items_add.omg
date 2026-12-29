@@ -1,0 +1,197 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {system}/virtual_memory/virtual_memory.omg as vm;
+use {squalr_engine_api}/src/commands/project_items/add/project_items_add_request.omg as requests;
+use {squalr_engine_api}/src/commands/project_items/add/project_items_add_response.omg as responses;
+use {squalr_engine_api}/src/commands/project_items/create/project_items_create_request.omg as create;
+use {squalr_engine_api}/src/structures/data_types/data_type_ref.omg as types;
+use {squalr_engine_api}/src/structures/memory/address_display.omg;
+use {squalr_engine_api}/src/structures/results/snapshot_region_scan_results.omg as results;
+use {squalr_engine_api}/src/structures/scan_results/scan_result_base.omg as base;
+use {squalr_engine_api}/src/structures/scan_results/scan_result_valued.omg as valued;
+use {squalr_engine_api}/src/structures/snapshots/snapshot.omg;
+use {squalr_engine_api}/src/utils/edit_buffer.omg as buffer;
+use {squalr_engine_projects}/src/project/serialization/project_document.omg as document;
+use {squalr_engine_projects}/src/project/serialization/project_serialization.omg as serialization;
+use {squalr_engine_projects}/src/project/serialization/project_tree_loader.omg as tree;
+use {squalr_engine_session}/src/engine_privileged_state.omg as privileged;
+use {squalr_engine_session}/src/engine_unprivileged_state.omg as session;
+use {squalr_engine_session}/src/projects/project_manager.omg as manager;
+use src/command_executors/project/list/windows_project_list.omg as listing;
+use src/command_executors/project/windows_project_folder.omg as folder;
+use src/command_executors/project_items/create/windows_project_items_create.omg as creator;
+use src/command_executors/project_items/project_item_path_utils.omg as paths;
+use src/command_executors/project_items/project_item_sort_order.omg as sort;
+use src/command_executors/project_items/windows_project_item_mutation.omg as mutation;
+use src/command_executors/project_items/windows_project_item_order.omg as order;
+use src/command_executors/project_items/windows_project_item_paths.omg as requested;
+
+// Load the selected directory once for the entire batch. Keep the new
+// files visible if the final order save fails, just like single-item Create.
+public machine execute(
+    state: @mutable |session|::EngineUnprivilegedState,
+    owner: @|privileged|::EnginePrivilegedState,
+    request: @|requests|::ProjectItemsAddRequest
+) -> |responses|::ProjectItemsAddResponse
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
+{
+    mutable response: |responses|::ProjectItemsAddResponse = |responses|::project_items_add_response_new();
+    mutable root: [u8; 512];
+    let size: u64 = |paths|::copy_opened_project_directory(@state.project_manager.opened_project, @mutable root);
+    match {
+        request.scan_result_ref_count == 0 -> {
+            response.success = true;
+        },
+        state.project_manager.has_opened_project && size > 0 && size <= 499 && request.scan_result_ref_count <= 64 -> {
+            let directory: @[u8] = @root[0..size];
+            mutable parent: [u8; 512];
+            let length: u64 = match request.has_target_directory_path {
+                true -> {
+                    let target: @[u8] = |requests|::project_items_add_request_get_target_directory_path(request);
+                    mutable relative: [u8; 512];
+                    let count: u64 = |requested|::relative(directory, target, @mutable relative);
+                    match count > 0 && count < 512 - size && count <= 512 {
+                        true -> |serialization|::append_path_component(directory, @relative[0..count], @mutable parent),
+                        false -> 0
+                    }
+                },
+                false -> |serialization|::resolve_project_root_directory_path(directory, @mutable parent)
+            };
+            match length > size && length <= 512 && blocks? |folder|::ancestors(@parent[0..length], size) {
+                true -> blocks? stage(@mutable state.project_load, directory, @parent[0..length], @owner.snapshot, request, @mutable response),
+                false -> {}
+            };
+        },
+        _ -> {}
+    };
+    match response.added_project_item_count > 0 {
+        true -> {
+            |manager|::project_manager_set_opened_project(@mutable state.project_manager, @state.project_load.project);
+            |session|::engine_unprivileged_state_notify_project_items_changed(state);
+        },
+        false -> {}
+    };
+    response
+}
+
+machine stage(
+    context: @mutable |serialization|::ProjectLoadContext,
+    directory: @[u8],
+    parent: @[u8],
+    snapshot: @|snapshot|::Snapshot,
+    request: @|requests|::ProjectItemsAddRequest,
+    response: @mutable |responses|::ProjectItemsAddResponse
+)
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
+{
+    match blocks? |listing|::read_for_edit(directory, @mutable context.project.project_info) {
+        |document|::Document::Buffer { storage, length } -> {
+            let loaded: bool8 = blocks? |tree|::load(context, directory);
+            let valid: bool8 = loaded && |mutation|::known_directory(@context.project, parent);
+            response.success = valid;
+            match valid {
+                true -> blocks? append(context, directory, parent, snapshot, request, response, 0),
+                false -> {}
+            };
+            match response.added_project_item_count > 0 {
+                true -> {
+                    |sort|::normalize_project_item_sort_order(@mutable context.project, directory);
+                    let saved: bool8 = blocks? |order|::save(context, directory, move storage, length);
+                    response.success = saved && response.success;
+                },
+                false -> |buffer|::close(move storage)
+            };
+        },
+        |document|::Document::Failed -> {}
+    };
+}
+
+machine append(
+    context: @mutable |serialization|::ProjectLoadContext,
+    directory: @[u8],
+    parent: @[u8],
+    snapshot: @|snapshot|::Snapshot,
+    request: @|requests|::ProjectItemsAddRequest,
+    response: @mutable |responses|::ProjectItemsAddResponse,
+    index: u64
+)
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
+{
+    let more: bool8 = index < request.scan_result_ref_count;
+    match more && index < 64 {
+        true -> {
+            let handle: u64 = request.scan_result_refs[index].scan_result_index;
+            let result: |results|::StructuralResult = |snapshot|::snapshot_get_scan_result(snapshot, handle);
+            match result {
+                |results|::StructuralResult::Found { valued_result } -> {
+                    let wrote: bool8 = blocks? write_result(context, directory, parent, @valued_result);
+                    match wrote {
+                        true -> {
+                            response.added_project_item_count = response.added_project_item_count +| 1;
+                        },
+                        false -> {
+                            response.success = false;
+                        }
+                    };
+                },
+                _ -> {}
+            };
+        },
+        false -> {}
+    };
+    transition more && index < 64 {
+        true -> blocks? append(context, directory, parent, snapshot, request, response, index + 1),
+        false -> {}
+    }
+}
+
+machine write_result(
+    context: @mutable |serialization|::ProjectLoadContext,
+    directory: @[u8],
+    parent: @[u8],
+    result: @|valued|::ScanResultValued
+) -> bool8
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    blocks?
+    terminates?
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
+{
+    let address: u64 = |valued|::scan_result_valued_get_address(result);
+    let source: |base|::ScanResultBase = |valued|::scan_result_valued_get_base_result(result);
+    let data_type: |types|::DataTypeRef = |base|::scan_result_base_get_data_type_ref(@source);
+    let identifier: @[u8] = |types|::data_type_ref_get_data_type_id(@data_type);
+    mutable name: [u8; 17];
+    let length: u64 = |address_display|::format_absolute_address(@mutable name, address);
+    mutable file: [u8; 512];
+    let size: u64 = match length > 0 && length <= 17 {
+        true -> blocks? |requested|::unique_child(@context.project, "", parent, @name[0..length], ".json", @mutable file),
+        false -> 0
+    };
+    let saved: bool8 = match size > 0 && size <= 512 && length <= 17 {
+        true -> {
+            mutable item: |create|::ProjectItemsCreateRequest = |create|::project_items_create_request_new();
+            |create|::project_items_create_request_set_address(@mutable item, address);
+            |create|::project_items_create_request_set_data_type_id(@mutable item, identifier);
+            |create|::project_items_create_request_set_project_item_name(@mutable item, @name[0..length]);
+            blocks? |creator|::publish(context, directory, @file[0..size], @item)
+        },
+        false -> false
+    };
+    saved
+}

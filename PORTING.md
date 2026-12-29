@@ -44,7 +44,12 @@ can also promote items to symbols, strip resolved names from pointer
 chains, and edit modules, claims, layouts and resolvers. Explicit
 `--property target_data` updates can store unresolved names. The viewer
 still presents the address editor in place of the serialized field.
-Adding scan results, activating items, writing live values and invoking
+The Windows Add executor resolves stored result references against the
+session snapshot, writes each address item with the same exclusive file
+writer as Create, and saves the manifest order once per batch. It requires
+an existing destination under `project_items`. If a write fails, previously
+published items remain visible and the command reports failure.
+Activating items, writing live values and invoking
 target-dependent symbol plugin actions require additional Windows support.
 
 The desktop and TUI each own a page-backed standalone engine. Its log
@@ -1579,8 +1584,8 @@ The Boolean field uses the same freeze command as the table.
 The [pinned Add actions](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/results/view_data/element_scanner_results_view_data.rs#L1150-L1184)
 send the page's scan result references to the project item executor.
 The action bar adds the selected range. A double-click adds one row.
-The Linux desktop resolves the destination from the selected directory
-or the selected file's parent. It refreshes Project Explorer after a save
+On Linux and Windows, the desktop resolves the destination from the selected
+directory or the selected file's parent. It refreshes Project Explorer after a save
 and preserves the folder selection. The port also warns in the scanner
 footer if no project is open or the engine added fewer items than requested.
 
@@ -2620,6 +2625,14 @@ Both `x` and Delete resolve the visible range in page order and send
 its stored global references to the deletion executor. As in Rust, a
 reply triggers a query even when some references were stale. The query
 adjusts the current page when deletion removes the last row on it.
+
+The [pinned Add command](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/app/command_dispatch_scan.rs#L560-L626)
+uses the same visible range. On Linux and Windows, `a` sends those
+references to the open project in page order. Project Explorer supplies
+the selected directory or the selected file's parent. Its tree refreshes
+after insertion and retains the selected path. Standalone requests run
+synchronously, so the TUI shows the final count or failure without a
+separate in-progress state or channel timeout.
 
 The [pinned viewer](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/views/struct_viewer/pane_state.rs)
 defines a scan selection source. Its
