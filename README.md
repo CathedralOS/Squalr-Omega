@@ -350,6 +350,20 @@ omega build --profile process_icons --build-dir build/process-icons squalr-tests
 ./build/process-icons/squalr_process_icons
 ```
 
+For full Linux lookup checks, run both fixtures from the repository root.
+Each gives the test executable a local desktop entry and a 3 × 2 XPM icon.
+The test compares the exact bytes of the list and batch replies for RGB
+and transparent RGBA images. Keep the system MIME database available
+so GdkPixbuf can identify the XPM files and load them.
+
+```bash
+for mode in rgb rgba; do
+    fixture="$PWD/squalr-tests/fixtures/process_icons/$mode"
+    env -u DISPLAY -u WAYLAND_DISPLAY HOME="$fixture" XDG_DATA_HOME="$fixture" XDG_DATA_DIRS=/usr/share \
+        build/process-icons/squalr_process_icons "$mode" || exit 1
+done
+```
+
 On Windows, run the same build command in a desktop session with Explorer
 running, then run `.\build\process-icons\squalr_process_icons.exe`. This
 repeats the pixel storage checks, requests an Explorer icon, lists
@@ -454,6 +468,11 @@ Restart the CLI, run `project open -n Sample`, then `pi list` and
 two-field `Stats` layout.
 
 ### Linux CLI comparison
+
+The Linux CLI links against GLib, GObject, GIO and GdkPixbuf. It works
+without a running display server. Use `process list -n squalr_cli -i` to
+request icons. Rows with matching desktop entries and decodable icons
+report the original image dimensions. Missing images report `none`.
 
 Use a compiler with [Omega's borrowed run fix](https://github.com/CathedralOS/Omega/pull/25100).
 For a quick check on Linux x86-64, build in a fresh directory and run
