@@ -678,8 +678,13 @@ the whole desktop in 10% steps from 20% to 500% without resizing the
 window. Each launch starts at 100% of the monitor's scale.
 
 On X11, use `WINIT_X11_SCALE_FACTOR=1.25` to request 125% for a single
-launch. Otherwise Squalr reads the screen's `Xft/DPI` setting at startup,
-then falls back to the `Xft.dpi` resource and finally to 96 DPI.
+launch. By default Squalr reads the screen's `Xft/DPI` setting, then the
+`Xft.dpi` resource. If neither provides a usable value, Squalr estimates
+the scale from the monitor under the pointer at startup. Set
+`WINIT_X11_SCALE_FACTOR=randr` to skip both Xft settings. Monitor detection
+uses [Omega’s RandR bindings](https://github.com/CathedralOS/Omega/pull/30196)
+and falls back to 96 DPI if the monitor dimensions are unavailable.
+
 At 144 DPI the client starts at 1920 × 1260 pixels and requests a
 768 × 384 minimum. The [Omega window package](https://github.com/CathedralOS/Omega/pull/26528)
 uses `libX11-xcb.so.1` when available to read XSettings. Without that
@@ -792,10 +797,12 @@ measures its layout, shows it and submits smaller frames. It checks that
 the window keeps its client size before closing it. When both Wayland buffers
 are busy, Squalr waits for activity, polls the host and retries the repaint.
 Run with a desktop session on the selected host. Exit code 77 means the
-window could not open.
+window could not open. To check the startup scale on X11, run the built
+program with `WINIT_X11_SCALE_FACTOR=1.25 SQUALR_TEST_X11_DPI=120`.
+Exit code 13 means the backend or DPI differed from the expectation.
 
 ```sh
-omega build --target linux_x86_64 --build-dir build/window-frame --build-input frame_tests.omg --build-input display_dependency.omg --build-input src/ui/viewport.omg --build-input src/ui/linux_display.omg --build-input src/ui/windows_display.omg --build-input src/ui/geometry.omg --build-input src/ui/dpi.omg --build-input window_dependency.omg --build-input src/ui/draw/frame_presentation.omg --build-input src/ui/window_startup.omg --build-input tests/window_frame.omg squalr/frame_tests.omg
+omega build --target linux_x86_64 --build-dir build/window-frame --build-input frame_tests.omg --build-input display_dependency.omg --build-input src/ui/keyboard.omg --build-input src/ui/viewport.omg --build-input src/ui/linux_display.omg --build-input src/ui/windows_display.omg --build-input src/ui/geometry.omg --build-input src/ui/dpi.omg --build-input window_dependency.omg --build-input src/ui/draw/frame_presentation.omg --build-input src/ui/window_startup.omg --build-input tests/window_frame.omg squalr/frame_tests.omg
 build/window-frame/squalr_window_frame
 ```
 
