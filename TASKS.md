@@ -26,7 +26,8 @@ and upstream.json.
   Match serde_json error priority for remaining multiply invalid inputs,
   including malformed command tags and nested settings commands.
   Lift the four-entry and 32-byte identifier limits on HTTP result
-  filters. Support result values wider than eight bytes and type icon IDs
+  filters and the 64-reference limit on Refresh requests.
+  Support result values wider than eight bytes and type icon IDs
   longer than 16 bytes in HTTP pages.
   Serialize the remaining HTTP results beyond the fixed response buffers
   and carry the opened process icon in plugin replies.
