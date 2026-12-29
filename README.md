@@ -234,7 +234,9 @@ profile also runs both suites alongside the response and session checks.
 The HTTP result tests cover task listing and cancellation, registry reads,
 project symbol updates, plugins, settings, result pages and event polling.
 Result tests check filter presence, per-type counts, distinct snapshot and
-recent values, and a 22-row reply larger than the server's inline buffer.
+recent displays, and a 22-row reply larger than the server's inline buffer.
+They page supplied one- and two-element arrays, check the registry's
+format order and verify escaping for a parameterized string type.
 Other checks cover named and positional fields, omitted options, false and zero values,
 duplicate fields, overflow, escaped metadata and plugin ordering.
 The error checks compare full HTTP 400 bodies for missing or repeated
