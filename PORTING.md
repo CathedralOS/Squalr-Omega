@@ -1814,14 +1814,14 @@ box](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7
 uses a 16-point icon and eight points of padding on either side.
 The caption recovers the icon space if no image is available.
 
-The Linux desktop follows the [pinned process query](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-targets-native/src/process_query/linux/linux_process_query.rs)
+The Linux desktop and engine share the [pinned process query](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-targets-native/src/process_query/linux/linux_process_query.rs)
 lookup order of executable basename, first command argument, comm and
 displayed name. GIO supplies installed application entries, so visibility,
 directory precedence and duplicate IDs follow the XDG desktop environment.
 The port ignores NoDisplay entries and indexes Exec, StartupWMClass,
 desktop ID and stem. It tries direct icon paths before indexing the user
 and shared icon trees, skipping directory symlinks to avoid loops.
-GdkPixbuf decodes to 16 × 16 pixels using the installed loaders. SVG
+For desktop drawing GdkPixbuf decodes to 16 × 16 pixels. SVG
 support depends on a loader such as librsvg. Rows that resolve to the
 same icon name share one Cairo surface. Each row owns a reference and
 the name index borrows it. Refresh and shutdown discard the index before
@@ -2383,10 +2383,18 @@ the partial batch and returns a failed icon response. The Windows
 The native provider's `windows_icon_pixels` profile uses a shared system
 icon and requests a 96 × 80 bitmap even on a standard DPI desktop.
 
-The Linux desktop caches icons locally. Its engine provider has no RGBA
-lookup yet. The Linux `process_icons` profile checks missing images through
-the standalone dispatcher and verifies pixel storage across buffer growth
-with a 30,720-byte image and two smaller neighbors.
+The Linux engine uses GdkPixbuf at the original file size. It strips row
+padding, adds opaque alpha to RGB samples and retains the alpha of RGBA
+images. A request builds its XDG lookup tables lazily. Rows with the
+same icon name share a pixel range in the response. Releasing the tables
+and decoded images before publication leaves the reply independent of
+the source files. A list without `fetch_icons` skips the lookup entirely.
+
+This adds Linux runtime dependencies on GLib, GObject, GIO and GdkPixbuf
+for the CLI. The available formats depend on installed image loaders.
+The Linux `process_icons` profile checks missing images and buffer growth.
+Its `rgb` and `rgba` modes compare the pixels of the running executable
+through both list and icon commands using isolated desktop entries.
 
 The Rust read response contains a valued struct with a vector of fields.
 In Omega the materializer keeps its inline value. Publication copies the
