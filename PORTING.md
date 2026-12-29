@@ -2550,12 +2550,29 @@ macOS still lacks a process provider.
 The F2 workspace follows the [pinned scanner state](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/views/element_scanner/pane_state.rs)
 and [pane key handlers](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/app/pane_key_handlers.rs).
 The scanner starts with i32 selected. Results start unfiltered and
-adopt the selected types on each toggle. The type grid uses declaration
+adopt the selected types on each toggle and query. The type grid uses declaration
 order and the active filter list uses lexical order. Scanner inputs
 append to the initial zero. A digit replaces a lone zero in the
 [results draft](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/views/scan_results/pane_state.rs).
 Each of the five constraint rows and the results draft keeps a separate
 slot in growable page storage.
+
+The [pinned results commands](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/app/command_dispatch_scan.rs)
+run synchronously against the standalone session. The TUI keeps one
+engine page and indexes its visible rows. The shared response currently
+limits a page to 64 results. Query filters intersect the scanner grid
+with the snapshot's type set so selecting more than four grid cells
+still includes every matching snapshot type. An empty filter set in a
+query returns no results. Locally it exposes the full loaded page.
+
+Queries restore both selection endpoints by global index, then by
+position when possible. Manual refresh uses every handle on the page,
+including locally hidden rows. Refresh and local filtering clamp the
+selection by position. Each Shift movement starts from the previous
+cursor position. Rows and the value draft use the shared numeric
+codec for decimal display. Narrow panes abbreviate the
+[pinned row labels](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/views/scan_results/entry_rows.rs)
+and short panes drop help and repeated totals to keep results visible.
 
 The port shortens help text and status messages on narrow terminals.
 Below 55 content columns, brackets around a type replace its checkbox

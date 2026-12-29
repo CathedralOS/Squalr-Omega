@@ -1,4 +1,17 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
 use {squalr_engine}/src/squalr_engine.omg as engine;
+use {squalr_engine_session}/src/engine_privileged_state.omg as privileged;
+use {squalr_engine_api}/src/structures/snapshots/snapshot.omg;
+use {squalr_engine_api}/src/structures/snapshots/snapshot_region.omg as region;
+use {squalr_engine_api}/src/structures/results/snapshot_region_scan_results.omg as counts;
+use {squalr_engine_api}/src/structures/scan_results/scan_result.omg;
+use {squalr_engine_api}/src/commands/scan_results/query/scan_results_query_request.omg as query_request;
+use {squalr_engine_api}/src/commands/scan_results/query/scan_results_query_response.omg as query_response;
+use {squalr_engine_api}/src/commands/scan_results/refresh/scan_results_refresh_request.omg as refresh_request;
+use {squalr_engine_api}/src/commands/scan_results/refresh/scan_results_refresh_response.omg as refresh_response;
+use {squalr_engine_api}/src/commands/scan_results/delete/scan_results_delete_request.omg as references;
+use {squalr_engine}/src/command_executors/scan_results/query/scan_results_query_request_executor.omg as query;
+use {squalr_engine}/src/command_executors/scan_results/refresh/scan_results_refresh_request_executor.omg as refresh;
 use {squalr_engine}/src/command_executors/scan/reset/scan_reset_request_executor.omg as reset;
 use {squalr_engine_api}/src/commands/scan/reset/scan_reset_request.omg as request;
 use {squalr_engine_api}/src/commands/scan/reset/scan_reset_response.omg as response;
@@ -16,7 +29,7 @@ public machine handle_key(
     let action: |scanner|::Action = |scanner|::handle_key(pane, bytes, key);
     match action {
         |scanner|::Action::TypesChanged -> {
-            results.filtered = pane.selected;
+            |results|::set_filters(results, @pane.selected, bytes);
         },
         |scanner|::Action::Reset -> {
             let selected: bool8 = |scanner|::has_types(@pane.selected);
@@ -45,4 +58,152 @@ public machine handle_key(
         _ -> {}
     };
     !(action in |scanner|::Action::Ignored)
+}
+
+public machine handle_results_key(
+    engine: @mutable |engine|::SqualrEngine,
+    scanner: @|scanner|::ElementScannerPaneState,
+    pane: @mutable |results|::ScanResultsPaneState,
+    bytes: @mutable [u8],
+    key: |input|::Key
+) -> bool8
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+{
+    let byte: u8 = match key {
+        |input|::Key::Character { byte as character } -> character,
+        _ -> 0
+    };
+    let next: u64 = match {
+        byte == 91 -> pane.page_index -| 1,
+        byte == 93 && pane.page_index < pane.last_page_index -> pane.page_index +| 1,
+        _ -> pane.page_index
+    };
+    let handled: bool8 = match {
+        byte == 114 || next != pane.page_index -> {
+            match next != pane.page_index {
+                true -> {
+                    pane.selected = |results|::Cursor { .. };
+                    pane.anchor = |results|::Cursor { .. };
+                },
+                false -> {}
+            };
+            |results|::set_filters(pane, @scanner.selected, bytes);
+            load_page(|engine|::squalr_engine_borrow_privileged_state_mut(engine), pane, bytes, next);
+            true
+        },
+        byte == 82 -> {
+            match pane.page.count > 0 {
+                true -> refresh_page(|engine|::squalr_engine_borrow_privileged_state_mut(engine), pane, bytes),
+                false -> {
+                    pane.status = |results|::Status::Empty;
+                }
+            };
+            true
+        },
+        byte == 91 || byte == 93 -> true,
+        _ -> |results|::handle_key(pane, bytes, key)
+    };
+    handled
+}
+
+machine load_page(
+    owner: @mutable |privileged|::EnginePrivilegedState,
+    pane: @mutable |results|::ScanResultsPaneState,
+    bytes: @mutable [u8],
+    page_index: u64
+)
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+{
+    // Intersect with the snapshot's type set before filling the request.
+    // Selecting every grid cell must still include types late in the grid.
+    let counts: |counts|::DataTypeResultCounts = |snapshot|::snapshot_get_result_counts_by_data_type(@owner.snapshot);
+    mutable request: |query_request|::ScanResultsQueryRequest = |query_request|::ScanResultsQueryRequest {
+        page_index: page_index,
+        has_data_type_filters: true,
+        ..
+    };
+    include_selected(@counts, @pane.filtered, @mutable request.data_type_filters, 0);
+    let response: |query_response|::ScanResultsQueryResponse = |query|::scan_results_query_request_executor_execute(owner, @request);
+    pane.page_index = response.page_index;
+    pane.last_page_index = response.last_page_index;
+    pane.page_size = response.page_size;
+    pane.total = response.result_count;
+    pane.total_bytes = response.total_size_in_bytes;
+    pane.page = response.scan_results;
+    |results|::rebuild(pane, bytes, true);
+    pane.status = |results|::Status::Loaded;
+
+    machine include_selected(
+        counts: @|counts|::DataTypeResultCounts,
+        selected: @[bool8; 10],
+        filters: @mutable |region|::DataTypeRefSet,
+        index: u64
+    )
+        requires index <= 4
+        terminates by 4u64 - index
+    {
+        match index < counts.count && index < 4 {
+            true -> {
+                let kind: u64 = |results|::type_index(@counts.counts[index].data_type_ref);
+                match kind < 10 && selected[kind] {
+                    true -> {
+                        _ = |region|::data_type_ref_set_push(filters, @counts.counts[index].data_type_ref);
+                    },
+                    false -> {}
+                };
+            },
+            false -> {}
+        };
+        transition index < counts.count && index < 4 {
+            true -> include_selected(counts, selected, filters, index + 1),
+            false -> {}
+        }
+    }
+}
+
+machine refresh_page(
+    owner: @mutable |privileged|::EnginePrivilegedState,
+    pane: @mutable |results|::ScanResultsPaneState,
+    bytes: @mutable [u8]
+)
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+{
+    mutable request: |refresh_request|::ScanResultsRefreshRequest;
+    gather(pane, @mutable request.scan_result_refs, 0);
+    let response: |refresh_response|::ScanResultsRefreshResponse = |refresh|::scan_results_refresh_request_executor_execute(owner, @request);
+    pane.page = response.scan_results;
+    |results|::rebuild(pane, bytes, false);
+    pane.status = |results|::Status::Refreshed;
+
+    // Hidden rows also belong to the page and can be shown again locally.
+    machine gather(
+        pane: @|results|::ScanResultsPaneState,
+        handles: @mutable |references|::ScanResultRefList,
+        index: u64
+    )
+        requires index <= 64
+        terminates by 64u64 - index
+    {
+        match index < pane.page.count && index < 64 {
+            true -> {
+                match pane.page.scan_results[index] {
+                    |scan_result|::ScanResult::Valued { result } -> {
+                        _ = |references|::scan_result_ref_list_push(handles, @result.valued_result.scan_result_base.handle);
+                    },
+                    _ -> {}
+                };
+            },
+            false -> {}
+        };
+        transition index < pane.page.count && index < 64 {
+            true -> gather(pane, handles, index + 1),
+            false -> {}
+        }
+    }
 }
