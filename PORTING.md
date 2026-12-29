@@ -3225,7 +3225,7 @@ the same project later by absolute path can then reorder those entries.
 
 The CLI decodes the pinned Rust `PrivilegedCommand` tags for registry
 `GetMetadata` and `SetProjectSymbols`, plugin `List`, `SetEnabled` and
-`SetOrder`, trackable task `List` and `Cancel`, results `List` and `Query`,
+`SetOrder`, trackable task `List` and `Cancel`, results `List`, `Query` and `Refresh`,
 and `List` and `Set` in the general, memory and scan settings scopes.
 These requests enter the engine as typed commands. The text command form
 remains a port extension.
@@ -3242,6 +3242,13 @@ Counts by type and total collected bytes describe the whole snapshot in
 either case. Rust accepts growable vectors and strings. The engine's
 current bounds are four filter entries and 32 UTF-8 bytes per identifier.
 The HTTP decoder rejects larger inputs with a 400 error.
+
+Results `Refresh` requires `scan_result_refs`. Each reference supplies a
+`u64` `scan_result_global_index`. The request preserves order and duplicate
+indices. An empty list is valid. The pinned Rust vector can grow, while
+the current engine accepts 64 references per request. HTTP returns 400
+for excess entries. The response carries the refreshed rows in
+`scan_results_refresh_response.scan_results` without page metadata.
 
 Replies use the resolved page index and preserve the snapshot value
 independently of the optional recent read. The engine captures the type
