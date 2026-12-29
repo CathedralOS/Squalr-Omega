@@ -1928,9 +1928,20 @@ user cannot select an entry from a partial refresh.
 
 Linux and macOS use PangoCairo for UTF-8 measurement and drawing. They
 request [Noto Sans at the pinned sizes](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/fonts/font_library.rs#L22)
-of 13 logical pixels for body text and 14 for pane titles and tabs,
-with system Sans as a fallback. Windows uses Segoe UI at 15 and 16
-logical pixels respectively. For names in deletion prompts the renderer
+of 9 logical pixels for previews, 13 for body text and 14 for pane titles
+and tabs, with system Sans as a fallback. Windows uses Segoe UI at 11,
+15 and 16 logical pixels to keep the same size differences with the
+desktop's existing body font.
+
+The smaller font is used for project paths and values, symbol sizes
+and offsets, layout field types, resolver values, plugin status and
+descriptions in the list, and the plugin ID in the details pane.
+The [project item row](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/project_explorer/project_hierarchy/project_item_entry_view.rs#L178-L198)
+reserves the measured value width plus eight pixels on the right and
+a twelve-pixel gap. That same boundary ends the name's double-click
+target. The optional pointer path starts ten pixels after the name.
+
+For names in deletion prompts the renderer
 requests bold Ubuntu Mono at 16 logical pixels with a system monospace
 fallback on Linux and macOS. Windows uses Consolas Bold at the same size.
 Fonts come from the host, so glyph coverage and line breaks can differ
