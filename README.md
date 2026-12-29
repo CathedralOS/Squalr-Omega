@@ -2475,18 +2475,34 @@ one, `x` to remove one, and `[` or `]` to switch rows. Use `m` and
 `M` to cycle comparisons. A second constraint starts at `<=`. Type
 digits, a minus sign or a decimal point. Backspace erases a character
 and Ctrl+U restores zero. Up from the first constraint returns to
-the type grid. Tab focuses the separate results value draft.
+the type grid.
 
-With a type selected, `n` resets the engine's scan and clears the
-results draft and filters. It keeps the query you edited. Starting a
-scan, collecting live values and committing result edits are still
-unavailable in the TUI.
+Tab focuses **Scan Results**. Press `r` to query the current session
+using the scanner's selected types. Use `[` and `]` to change pages
+and `R` to refresh the entire loaded page. Changing types in the grid
+filters that page immediately. With all types deselected the local
+view shows every loaded row, and a new query returns zero rows.
+
+Up and Down wrap through results. Home and End jump to the first and
+last visible results. Hold Shift to select the range between the old
+and new cursor positions. A star marks the range and `F` marks frozen
+rows. In a narrow pane, `#` precedes the global result index. Moving
+or pressing `y` copies the current value into the numeric draft.
+Refreshing preserves an edited draft.
+
+With a type selected, `n` in **Element Scanner** resets the engine's
+scan and clears results, the draft and filters. It keeps the query
+you edited. The TUI cannot yet start a scan or commit result edits.
+A fresh standalone session therefore has no rows to display.
 
 For a noninteractive check, run
 `omega build --profile scanner_check --build-dir build/tui-scanner squalr-tui/build.omg`
 and launch `build/tui-scanner/squalr_tui` (add `.exe` on Windows).
 Expect five constraints with the last row selected, active filters
-`f64,i32`, an edit value of `7` and exit code 0.
+`f64,i32` and an edit value of `7`. The check then shows the first
+three of eight supplied results, with `88` selected and `87` as its
+previous value. It exits with code 0 after verifying the remaining
+pages, refresh, filtering and reset.
 
 To check navigation without changing saved settings, start on Project
 Workspace, press Tab to focus Output and press `+`. Check that
