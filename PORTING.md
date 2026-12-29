@@ -2593,6 +2593,21 @@ append to the initial zero. A digit replaces a lone zero in the
 Each of the five constraint rows and the results draft keeps a separate
 slot in growable page storage.
 
+The terminal follows the [pinned scan and collect handlers](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/app/command_dispatch_scan.rs#L101-L275).
+The first `s` prepares a snapshot. Further scans refine the current
+results until reset. Collection with selected types and nonzero byte
+coverage also starts a result set. The editor sends immediate and delta
+operands as decimal scalars. Relative comparisons leave the draft intact
+and omit it from the request.
+
+The standalone dispatcher checks for an open process and an available
+memory provider before submitting either command. It reports failed
+responses and rejects an empty type selection for a scan. Collection
+still accepts an empty selection. The shared request holds four types
+and 4096 bytes per operand. Oversized requests leave the current page
+intact. The Linux provider and supplied data use the same request path.
+Windows and macOS still lack a live memory provider.
+
 The [pinned results commands](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/app/command_dispatch_scan.rs)
 run synchronously against the standalone session. The TUI keeps one
 engine page and indexes its visible rows. The shared response currently

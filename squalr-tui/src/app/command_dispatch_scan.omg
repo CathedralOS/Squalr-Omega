@@ -1,6 +1,17 @@
 use {omega}/language/core/authority/filesystem_authority.omg as fs;
 use {squalr_engine}/src/squalr_engine.omg as engine;
 use {squalr_engine_session}/src/engine_privileged_state.omg as privileged;
+use {squalr_engine_session}/src/os/engine_os_provider.omg as providers;
+use {squalr_engine_session}/src/os/supplied_memory_source.omg as supplied;
+use {squalr_engine_api}/src/commands/scan/new/scan_new_request.omg as new_request;
+use {squalr_engine_api}/src/commands/scan/new/scan_new_response.omg as new_response;
+use {squalr_engine_api}/src/commands/scan/collect_values/scan_collect_values_request.omg as collect_request;
+use {squalr_engine_api}/src/commands/scan/collect_values/scan_collect_values_response.omg as collect_response;
+use {squalr_engine_api}/src/commands/scan/element_scan/element_scan_request.omg as element_request;
+use {squalr_engine_api}/src/commands/scan/element_scan/element_scan_response.omg as element_response;
+use {squalr_engine}/src/command_executors/scan/new/scan_new_request_executor.omg as prepare;
+use {squalr_engine}/src/command_executors/scan/collect_values/scan_collect_values_request_executor.omg as collect;
+use {squalr_engine}/src/command_executors/scan/element_scan/element_scan_request_executor.omg as element;
 use {squalr_engine_api}/src/structures/snapshots/snapshot.omg;
 use {squalr_engine_api}/src/structures/snapshots/snapshot_region.omg as region;
 use {squalr_engine_api}/src/structures/results/snapshot_region_scan_results.omg as counts;
@@ -31,9 +42,15 @@ public machine handle_key(
     results: @mutable |results|::ScanResultsPaneState,
     bytes: @mutable [u8],
     key: |input|::Key
-) -> bool8 {
+) -> bool8
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+{
     let action: |scanner|::Action = |scanner|::handle_key(pane, bytes, key);
     match action {
+        |scanner|::Action::Start -> submit(engine, pane, results, bytes, false),
+        |scanner|::Action::Collect -> submit(engine, pane, results, bytes, true),
         |scanner|::Action::TypesChanged -> {
             |results|::set_filters(results, @pane.selected, bytes);
         },
@@ -48,6 +65,9 @@ public machine handle_key(
                         true -> {
                             |results|::clear_results(results);
                             results.results_revision = owner.scan_results_revision;
+                            pane.has_scan_results = false;
+                            pane.last_result_count = 0;
+                            pane.last_total_size_in_bytes = 0;
                             pane.status = |scanner|::Status::Reset;
                         },
                         false -> {
@@ -63,6 +83,107 @@ public machine handle_key(
         _ -> {}
     };
     !(action in |scanner|::Action::Ignored)
+}
+
+machine submit(
+    engine: @mutable |engine|::SqualrEngine,
+    pane: @mutable |scanner|::ElementScannerPaneState,
+    results: @mutable |results|::ScanResultsPaneState,
+    bytes: @mutable [u8],
+    collect: bool8
+)
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+{
+    let owner: @mutable |privileged|::EnginePrivilegedState = |engine|::squalr_engine_borrow_privileged_state_mut(engine);
+    mutable refs: |region|::DataTypeRefSet;
+    let fits: bool8 = |scanner|::selected_data_type_refs(pane, @mutable refs);
+    let supplied: bool8 = |supplied|::supplied_memory_source_get_region_count(@owner.supplied_memory_source) > 0;
+    let available: bool8 = supplied || |providers|::LiveMemory::available();
+    let status: |scanner|::Status = match {
+        !fits -> |scanner|::Status::TooManyTypes,
+        !collect && refs.count == 0 -> |scanner|::Status::NeedType,
+        !owner.has_opened_process -> |scanner|::Status::Detached,
+        !available -> |scanner|::Status::Unavailable,
+        collect -> collect_scan_values(owner, pane, refs),
+        _ -> start_element_scan(owner, pane, bytes, refs)
+    };
+    pane.status = status;
+    let completed: bool8 = status in |scanner|::Status::Scanned || status in |scanner|::Status::Collected;
+    match completed && pane.has_scan_results {
+        true -> {
+            let page_index: u64 = results.page_index;
+            load_page(owner, pane, results, bytes, page_index);
+            results.status = |results|::Status::Loaded;
+        },
+        false -> {}
+    };
+}
+
+machine collect_scan_values(
+    owner: @mutable |privileged|::EnginePrivilegedState,
+    pane: @mutable |scanner|::ElementScannerPaneState,
+    refs: |region|::DataTypeRefSet
+) -> |scanner|::Status
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+{
+    let requested: bool8 = refs.count > 0;
+    let request: |collect_request|::CollectValuesRequest = |collect_request|::CollectValuesRequest { data_type_refs: refs };
+    let response: |collect_response|::CollectValuesResponse = |collect|::collect_values_request_executor_execute(owner, @request);
+    let status: |scanner|::Status = match response.success {
+        true -> {
+            pane.last_result_count = response.scan_results_metadata.result_count;
+            pane.last_total_size_in_bytes = response.scan_results_metadata.total_size_in_bytes;
+            pane.has_scan_results = pane.has_scan_results || (requested && pane.last_total_size_in_bytes > 0);
+            |scanner|::Status::Collected
+        },
+        false -> |scanner|::Status::CollectFailed
+    };
+    status
+}
+
+// Build the entire request before preparing the first snapshot. A rejected
+// draft must not clear the selection or the previous comparison values.
+machine start_element_scan(
+    owner: @mutable |privileged|::EnginePrivilegedState,
+    pane: @mutable |scanner|::ElementScannerPaneState,
+    bytes: @[u8],
+    refs: |region|::DataTypeRefSet
+) -> |scanner|::Status
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+{
+    mutable scan: |element_request|::ElementScanRequest = |element_request|::ElementScanRequest { data_type_refs: refs, .. };
+    let complete: bool8 = |scanner|::build_anonymous_scan_constraints(pane, bytes, @mutable scan.scan_constraints);
+    let ready: bool8 = match complete && !pane.has_scan_results {
+        true -> {
+            let request: |new_request|::ScanNewRequest = |new_request|::ScanNewRequest {};
+            let response: |new_response|::ScanNewResponse = |prepare|::scan_new_request_executor_execute(owner, @request);
+            response.success
+        },
+        false -> complete
+    };
+    let status: |scanner|::Status = match {
+        !complete -> |scanner|::Status::ValueTooLong,
+        !ready -> |scanner|::Status::ScanFailed,
+        _ -> {
+            let response: |element_response|::ElementScanResponse = |element|::element_scan_request_executor_execute(owner, @scan);
+            match response.success {
+                true -> {
+                    pane.has_scan_results = true;
+                    pane.last_result_count = response.scan_results_metadata.result_count;
+                    pane.last_total_size_in_bytes = response.scan_results_metadata.total_size_in_bytes;
+                    |scanner|::Status::Scanned
+                },
+                false -> |scanner|::Status::ScanFailed
+            }
+        }
+    };
+    status
 }
 
 public machine handle_results_key(
