@@ -393,6 +393,12 @@ Run without arguments to keep a session open. Enter
 `process open -n squalr_cli` and `process close` and check that both
 lines name the same process ID. Enter `exit` to quit.
 
+You can also check the stored scan commands in an empty session.
+`results delete -s 2` reports zero of one deleted and `scan reset`
+clears the scan. `pointer-scan summary` reports no active session,
+`pointer-scan expand -i 1` returns no children and `pointer-scan reset`
+clears the pointer scan.
+
 `process list` and `process open` use the full search term, including
 text beyond byte 256. Use `-n 'My App.exe'` or `--search-name='My App.exe'`
 at the interactive prompt. By default, Windows lowercases Unicode text
@@ -1589,6 +1595,13 @@ The Windows prompt runs Settings, Plugins, `registry get-metadata`,
 `trackable-tasks list` and `trackable-tasks cancel --task-id <id>`.
 Like the pinned Rust command, `trackable-tasks list` returns an empty acknowledgment.
 
+Use `results delete -s 0` to remove the result with global index zero.
+Indices refer to the snapshot across all pages and types. Deleting a row
+reloads the scanner page and clears its selection. `scan reset` clears
+the result table and freeze list while keeping your search input and
+column widths. Output also accepts `pointer-scan summary`,
+`pointer-scan expand -i 1` and `pointer-scan reset` for stored sessions.
+
 On Windows and Linux, use `process list -n 'example' -l 5` to count up
 to five matching processes without changing the Process Selector. Use
 `process open -p <pid>` for a specific process or `process open -n 'example'`
@@ -2392,7 +2405,10 @@ and an offscreen surface. It also renders Details Viewer, edits values
 and freeze flags across a reversed selection and rejects a stale edit.
 It first opens a test session without supplied pages, then adds known
 values for the same process ID. The source change must discard queued
-commands. This checks the native UI and engine without reading a running
+commands. The check also submits deletion and reset through Output while
+the table is hidden. Even with a full event queue, the scanner must
+discard a pending delete on the old page.
+This checks the native UI and engine without reading a running
 application. On Windows run `build\desktop-scan\squalr.exe` after building.
 
 ```sh

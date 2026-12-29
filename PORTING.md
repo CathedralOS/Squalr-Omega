@@ -29,7 +29,10 @@ Settings changes are flushed before the CLI or HTTP client gets the reply.
 
 The Windows CLI supports Settings, Plugins, Registry, Trackable Tasks,
 process listing with optional icons, opening and closing, project lifecycle and item edits,
-and symbol catalog commands. Process handles support queries only.
+and symbol catalog commands. The Windows CLI and desktop Output share
+the session executors for scan reset, result deletion and pointer scan
+summary, expansion and reset. These commands operate on stored results.
+Process handles support queries only.
 A recognized command without a
 Windows executor, such as a live scan, fails a one-shot invocation, reports
 the error in the interactive loop, or returns HTTP 501 for a valid IPC
@@ -971,6 +974,15 @@ more than the Rust executor, which also accepts unrelated paths and
 synthesizes missing metadata. The Windows filesystem walker refuses a
 reparse root and removes nested links without traversing their targets.
 Only successful deletion sends the project-deleted notification.
+
+The [pinned scanner](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/results/view_data/element_scanner_results_view_data.rs#L131-L145)
+queries its results when it receives `ScanResultsUpdated`. The desktop
+tracks the revision of the last update it displayed. Output can invalidate
+the page and its queued row actions even when the table is hidden or the
+pending event queue is full. Details Viewer and Project Explorer reject
+the old selection before the scanner refreshes. The view handles a reset
+without submitting a second engine request. A toolbar action that already
+refreshed the page records the new revision in the same frame.
 
 The desktop Output view reads the session ring directly. It caches each
 message's height in its first retained slot. For a message that fits on one
