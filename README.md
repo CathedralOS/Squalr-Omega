@@ -1956,8 +1956,8 @@ Codes 10–16 identify long-list failures and 20–24 identify rename
 validation failures.
 The Inventory project in `squalr/tests/fixtures/project_previews` checks
 type icons, pointer paths, the path tooltip in a narrow pane, saved
-values, missing text and the boundary between the name and value
-click targets.
+values and missing text. It double-clicks one pixel on either side of
+the name and value boundary to check that only the name opens the editor.
 It checks that an offscreen duplicate disables **Save**, that a narrow
 pane shows the validation tooltip and that a unique name enables **Save**.
 It rejects a broken item, opens a nested project, checks expand,
@@ -2125,7 +2125,10 @@ To check drawing during a resize, build with
 `omega build --profile desktop_resize_check --build-dir build/desktop-resize squalr/build.omg`.
 Run `squalr.exe` on Windows, `squalr` on Linux or
 `squalr.app/Contents/MacOS/squalr` on macOS inside that directory.
-The check paints 384 frames of the default workspace with 512 short
+The check first compares a Project Explorer row with separately drawn
+name, Unicode path and value text at 100%, 125%, 150% and 200% scale.
+It checks the name's click boundary against the measured value width.
+It then paints 384 frames of the default workspace with 512 short
 messages in Output. It grows and shrinks the window by a point per frame
 at 100%, 150% and 200% scale. It checks
 the fixed logo and moving close button each time. Timing this offscreen
