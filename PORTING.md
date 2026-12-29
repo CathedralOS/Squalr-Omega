@@ -3244,10 +3244,20 @@ current bounds are four filter entries and 32 UTF-8 bytes per identifier.
 The HTTP decoder rejects larger inputs with a 400 error.
 
 Replies use the resolved page index and preserve the snapshot value
-independently of the optional recent read. They use the engine's scalar
-value windows and 64-row page limit. The display-value arrays stay empty
-until the engine supplies formatted values. Replies larger than the
-inline buffer use the same owned pages as catalog and plugin responses.
+independently of the optional recent read. The engine captures the type
+icon and supported formats when it enriches each row. HTTP serializes
+current, previous and recently read display values in registry order
+using the shared primitive codecs. It generates the strings on demand
+to keep the page compact. A missing value, an unavailable type or a
+failed conversion leaves the corresponding display list empty.
+
+Stored values carry the collection's byte width and fixed array length,
+including one-element arrays. The recent read uses its own scalar width.
+The port still uses one eight-byte window per value and 64 rows per page.
+A wider stored value is unavailable and serializes as null. Result icon
+IDs longer than 16 bytes are omitted from the inline icon buffer and
+serialize as an empty string. Replies larger than the inline body buffer
+use the same owned pages as catalog and plugin responses.
 
 The CLI and tagged HTTP requests borrow plugin IDs from the caller's
 workspace through synchronous dispatch. For an order request, each decoded
