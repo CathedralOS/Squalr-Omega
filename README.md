@@ -2456,9 +2456,11 @@ omega build --profile desktop_code_check --build-dir build/desktop-code squalr/b
 ./build/desktop-code/squalr
 ```
 
-The Linux project check saves a filtered range from the second page,
-reopens the project and checks the address and type of each saved item.
+On Linux and Windows, the project check saves a filtered range from the
+second page, reopens the project and checks each item's address and type.
 Run it in a fresh directory. It refuses to reuse `scan_project_check`.
+On Windows, run `build\desktop-scan-project\squalr.exe` from that directory
+using its full path.
 
 ```sh
 omega build --profile desktop_scan_project_check --build-dir build/desktop-scan-project squalr/build.omg
@@ -2519,6 +2521,13 @@ last visible results. Hold Shift to select the range between the old
 and new cursor positions. A star marks the range and `F` marks frozen
 rows. In a narrow pane, `#` precedes the global result index. Moving
 or pressing `y` copies the current value into the numeric draft.
+
+On Linux and Windows, press `a` in **Scan Results** to save the selected
+row or range as address items in the open project. Select a folder in
+**Project Explorer** first to place the items there. Selecting a file
+uses its parent folder. The results pane reports how many items were
+added and keeps your selection and draft.
+
 Press `x` or Delete to remove the selected row or range from the
 stored results. Hidden rows stay in the snapshot. If the last page
 becomes empty, the previous page opens.
@@ -2552,6 +2561,13 @@ previous value. Struct Viewer shows `42` for that range and `4096`
 when the address field is selected. The check exits with code 0 after
 verifying both range directions, timer boundaries, update notifications,
 draft preservation, filtering, deletion from the last page and reset.
+
+To test project insertion on Linux or Windows, build with
+`omega build --profile scanner_project_check --build-dir build/tui-scan-project squalr-tui/build.omg`.
+Run the resulting `squalr_tui` or `squalr_tui.exe` in an empty working
+directory. The check creates `tui_scan_project`, selects two rows from
+bottom to top and adds them twice. It reopens the project to check the
+folder, the saved order and the addresses and types of all four items.
 
 To check navigation without changing saved settings, start on Project
 Workspace, press Tab to focus Output and press `+`. Check that
