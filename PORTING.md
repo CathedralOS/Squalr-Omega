@@ -2597,13 +2597,29 @@ still includes every matching snapshot type. An empty filter set in a
 query returns no results. Locally it exposes the full loaded page.
 
 Queries restore both selection endpoints by global index, then by
-position when possible. Manual refresh uses every handle on the page,
+position when possible. Manual and timed refresh use every handle on the page,
 including locally hidden rows. Refresh and local filtering clamp the
 selection by position. Each Shift movement starts from the previous
 cursor position. Rows and the value draft use the shared numeric
 codec for decimal display. Narrow panes abbreviate the
 [pinned row labels](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/views/scan_results/entry_rows.rs)
 and short panes drop help and repeated totals to keep results visible.
+
+The [pinned tick handler](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/app/app_tick.rs#L218-L247)
+consumes a counter for scan result updates. The standalone port reads the
+session's revision before drawing. Multiple changes result in one query,
+which takes priority over a timed refresh. A manual query, deletion or
+reset that already applied the new revision consumes it immediately.
+The first nonempty page is eligible for an immediate refresh. Later
+refreshes use elapsed monotonic time since the previous automatic
+refresh completed. The interval follows the scan settings and is clamped
+to 50–5000 ms. The input loop can wait up to 100 ms between checks.
+Automatic updates keep the current status and any edited draft.
+
+Both `x` and Delete resolve the visible range in page order and send
+its stored global references to the deletion executor. As in Rust, a
+reply triggers a query even when some references were stale. The query
+adjusts the current page when deletion removes the last row on it.
 
 The [pinned viewer](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/views/struct_viewer/pane_state.rs)
 defines a scan selection source. Its
