@@ -3608,7 +3608,13 @@ joined with commas, for list, enablement and priority responses.
 
 ## HTTP event polling
 
-`GET /events` returns registry, plugin and scan result changes in publication order.
+`GET /events` returns registry, plugin, process and scan result changes
+in publication order. A successful open or replacement publishes
+`ProcessChanged` with the selected process in `process_info`. A successful
+close publishes `null` in that field. The close command itself still
+returns the previous process. Each event retains the process details and
+registry generation from the time of the change.
+
 A plugin toggle that takes effect publishes a registry change followed
 by a plugin change. Both carry the same registry generation. An unchanged
 toggle sends neither. A project symbol update publishes a registry change.
@@ -3621,9 +3627,9 @@ retention window receives all retained events. Even an empty poll
 includes the latest ID.
 
 The standalone CLI consumes the session queue after each connection.
-Rust runs a separate collector thread. Omega records the generation at
-emission and keeps compact notifications in the server's page-backed
-state. Larger polls use the same measured response pages as commands.
+Rust runs a separate collector thread. Omega keeps the 4,096 notifications
+in the server's page-backed state. Larger polls use the same measured
+response pages as commands.
 Other event families are still omitted. The session queue can hold up to
 64 events between drains.
 

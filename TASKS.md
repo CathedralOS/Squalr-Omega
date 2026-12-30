@@ -29,9 +29,10 @@ and upstream.json.
   Lift the registry's 256-byte limit on data type icon IDs.
   Serialize the remaining memory, scan and pointer scan HTTP responses
   beyond the fixed buffers. Preserve an icon supplied by an opened
-  process in Open, Close and plugin replies.
-  Forward the remaining engine event families through `GET /events` and
-  support asynchronous delivery beyond the session's 64-event queue.
+  process in Open, Close and plugin replies and in process change events.
+  Forward debugger, log, project, project item and task events through
+  `GET /events` and support asynchronous delivery beyond the session's
+  64-event queue.
   Lift the manager's 64-task limit and 256-byte registered ID limit.
 - **PROJECT-STORAGE.** Move the remaining large project and command
   temporaries off the native stack. Lift the path, request path count,
