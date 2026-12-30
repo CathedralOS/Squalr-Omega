@@ -54,7 +54,7 @@ and upstream.json.
   application on native Linux and Psi after the host and synchronization
   checks below pass.
 - **CROSS-HOST-NATIVE-TARGETS.** Connect the remaining Windows CLI command
-  groups, including live scans, result reads and edits, pointer scan
+  groups, including live scans, fresh process values, result edits, pointer scan
   start and validation, memory, patches
   and debugger commands. Support item activation, live writes and
   symbol plugin actions.
