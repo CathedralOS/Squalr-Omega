@@ -1452,6 +1452,13 @@ type determines byte width, validation, modes and formats. Removing
 it reveals the earliest remaining selection. The picker shows an empty
 selection as **Select types** and retains the last type for editing.
 
+The scanner, result rows and project item picker follow the pinned
+[registered icon lookup](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/converters/data_type_to_icon_converter.rs).
+An empty icon ID falls back to the type ID. A nonempty unknown ID draws the
+unknown glyph. Rust looks up the icon when drawing each result. Omega keeps
+the icon captured when the engine enriched the row, so a registry change
+appears on the next page refresh.
+
 Instruction types use the pinned [74-pixel row](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/scanner/element_scanner_toolbar_view.rs)
 and [three-line text editor](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/controls/data_value_box/data_value_box_view.rs).
 Wrapping uses the host font and prefers spaces and tabs, then UTF-8 scalar
@@ -3374,10 +3381,17 @@ failed conversion leaves the corresponding display list empty.
 Stored values carry the collection's byte width and fixed array length,
 including one-element arrays. The recent read uses its own scalar width.
 The port still uses one eight-byte window per value and 64 rows per page.
-A wider stored value is unavailable and serializes as null. Result icon
-IDs longer than 16 bytes are omitted from the inline icon buffer and
-serialize as an empty string. Replies larger than the inline body buffer
-use the same owned pages as catalog and plugin responses.
+A wider stored value is unavailable and serializes as null. Each result
+retains the complete icon ID from its type descriptor. Both use the
+registry's 256-byte buffer. Longer IDs are treated as absent to avoid
+splitting a UTF-8 character or naming a different icon. Rust uses a
+growable string. Replies larger than the inline body buffer use the same
+owned pages as catalog and plugin responses.
+
+As in the pinned [symbol registry](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/registries/symbols/symbol_registry.rs),
+registering a replacement descriptor updates the existing entry and its
+anonymous structure. Removing a descriptor succeeds even if its structure
+has already been removed. Removing the same descriptor again returns false.
 
 The CLI and tagged HTTP requests borrow plugin IDs from the caller's
 workspace through synchronous dispatch. For an order request, each decoded

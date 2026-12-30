@@ -239,6 +239,8 @@ and distinct snapshot and recent displays. A 9,000-byte request and a
 22-row reply both exceed the server's inline buffer.
 They page supplied one- and two-element arrays, check the registry's
 format order and verify escaping for a parameterized string type.
+They also replace and remove a registered type descriptor after fetching
+a row, then check that the row still serializes its original Unicode icon ID.
 Refresh tests cover ordered and repeated references, the 64-entry bound,
 an empty response and a reply larger than the inline buffer.
 The native deletion test submits duplicate and out-of-range references
@@ -2459,7 +2461,9 @@ Page sizes above 64 use 64 rows per page so all matches stay reachable.
 
 The Windows and Linux desktop scanner check exercises the actions, type filters, value
 formats, paging, refresh, range edits and deletion with supplied memory
-and an offscreen surface. It also renders Details Viewer, edits values
+and an offscreen surface. It compares the rendered type icons for two
+different types when one overrides its icon to match the other.
+It also renders Details Viewer, edits values
 and freeze flags across a reversed selection and rejects a stale edit.
 It first opens a test session without supplied pages, then adds known
 values for the same process ID. The source change must discard queued
