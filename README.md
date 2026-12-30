@@ -215,7 +215,7 @@ by giving Omega the Build entry, the tests and their HTTP modules. The
 entry imports the normal engine API package.
 
 ```bash
-omega build --compare-tests --build-dir build/http-requests --build-input request_tests.omg --build-input tests/http_requests.omg --build-input src/http_ipc/config_requests.omg --build-input src/http_ipc/result_requests.omg --build-input src/http_ipc/plugin_requests.omg --build-input src/http_ipc/settings_requests.omg --build-input src/http_ipc/request_error.omg squalr-cli/request_tests.omg
+omega build --compare-tests --build-dir build/http-requests --build-input request_tests.omg --build-input tests/http_requests.omg --build-input src/http_ipc/config_requests.omg --build-input src/http_ipc/process_requests.omg --build-input src/http_ipc/result_requests.omg --build-input src/http_ipc/plugin_requests.omg --build-input src/http_ipc/settings_requests.omg --build-input src/http_ipc/request_error.omg squalr-cli/request_tests.omg
 ```
 
 The native catalog tests run the project symbol decoder on its own pages.
@@ -224,7 +224,7 @@ a bad module field before a malformed token. They also check valid catalogs
 followed by invalid input.
 
 ```bash
-omega build --build-dir build/http-catalogs --build-input catalog_tests.omg --build-input tests/http_catalogs.omg --build-input src/http_ipc/config_requests.omg --build-input src/http_ipc/result_requests.omg --build-input src/http_ipc/plugin_requests.omg --build-input src/http_ipc/settings_requests.omg --build-input src/http_ipc/request_error.omg squalr-cli/catalog_tests.omg
+omega build --build-dir build/http-catalogs --build-input catalog_tests.omg --build-input tests/http_catalogs.omg --build-input src/http_ipc/config_requests.omg --build-input src/http_ipc/process_requests.omg --build-input src/http_ipc/result_requests.omg --build-input src/http_ipc/plugin_requests.omg --build-input src/http_ipc/settings_requests.omg --build-input src/http_ipc/request_error.omg squalr-cli/catalog_tests.omg
 ./build/http-catalogs/squalr_cli_http_catalogs
 ```
 
@@ -255,6 +255,11 @@ a missing colon or a malformed settings payload.
 They cover multiline and UTF-8 positions, escaped strings, signed zero,
 integer overflow, binary64 rounding and the switch to scientific notation.
 The order tests include a registered plugin after 65 unknown IDs.
+The process command tests cover escaped names, absent and empty filters,
+required flags, numeric bounds and a 132-ID icon request. The native
+entry checks complete replies for all four process commands, including
+an RGBA image and a missing icon. It verifies the response headers for
+success and error replies against the pinned HTTP server.
 The native entry registers two tasks and checks that cancellation removes
 only the exact ID. A 257-byte request leaves its 256-byte prefix registered.
 It compares complete error bodies for nested project modules, layout

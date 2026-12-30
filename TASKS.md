@@ -27,8 +27,9 @@ and upstream.json.
   Decode typed HTTP result requests for Freeze and SetProperty.
   Support result values wider than eight bytes in HTTP pages.
   Lift the registry's 256-byte limit on data type icon IDs.
-  Serialize the remaining HTTP results beyond the fixed response buffers
-  and carry the opened process icon in plugin replies.
+  Serialize the remaining memory, scan and pointer scan HTTP responses
+  beyond the fixed buffers. Preserve an icon supplied by an opened
+  process in Open, Close and plugin replies.
   Forward the remaining engine event families through `GET /events` and
   support asynchronous delivery beyond the session's 64-event queue.
   Lift the manager's 64-task limit and 256-byte registered ID limit.

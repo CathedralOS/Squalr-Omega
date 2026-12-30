@@ -3333,12 +3333,29 @@ the same project later by absolute path can then reorder those entries.
 
 ## HTTP command JSON
 
-The CLI decodes the pinned Rust `PrivilegedCommand` tags for registry
+The CLI decodes the pinned Rust `PrivilegedCommand` tags for process
+`Open`, `List`, `Icon` and `Close`, registry
 `GetMetadata` and `SetProjectSymbols`, plugin `List`, `SetEnabled` and
 `SetOrder`, trackable task `List` and `Cancel`, results `List`, `Query`, `Refresh` and `Delete`,
 and `List` and `Set` in the general, memory and scan settings scopes.
 These requests enter the engine as typed commands. The text command form
 remains a port extension.
+
+The [process commands](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/commands/process/process_command.rs)
+go directly to the engine. Open and List borrow the decoded search text
+through dispatch. Both require `match_case`. List also requires
+`require_windowed` and `fetch_icons`. Null and absent names both mean
+no filter, while an empty string is an explicit search. Icon validates
+each `process_ids` entry as a `u32` before reserving space for the exact
+count. The decoder preserves duplicates and order for the engine.
+
+The process reply includes the nested response record, the complete
+process or icon list and an explicit null registry catalog. Images use
+the pinned `bytes_rgba`, `width`, `height` field order. The writer reads
+each image from its own row in the engine response before the server
+releases that response. Open and Close share the opened-process writer
+with Plugins. The ordinary Open query disables icon fetching, as in
+the [pinned executor](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine/src/command_executors/process/open/process_open_request_executor.rs).
 
 For these commands the decoder checks each tag against the pinned enum
 before it looks for the colon. For example, `{"Results":{"Find" false}}`
@@ -3419,6 +3436,14 @@ Plugin requests have no separate ID size or count limit. Stored project
 lists, plugin metadata and inventory responses retain their own bounds.
 The text command extension accepts up to 512 bytes.
 
+The server uses the pure `network_http` package from
+[Network](https://github.com/CathedralOS/Network/tree/150881f24d5839712a8c386fa9d81b6411936fd6/protocols/http)
+to write HTTP/1.1 response headers. Squalr supplies the status, JSON
+content type, measured body length and connection policy. It keeps
+the pinned Rust request parser's compatibility rules. Network's strict
+request framer requires a Host header, rejects duplicate Content-Length
+fields and limits the number of fields.
+
 The HTTP server accepts request bodies up to 1,048,576 bytes, the pinned
 Rust limit. The request line and headers can span as many reads as needed.
 The reader uses the last case-insensitive `Content-Length`, treating a missing
@@ -3431,8 +3456,8 @@ Requests up to 8 KiB stay in the server buffer. If the headers are still
 incomplete, the reader doubles the space on pages and continues scanning
 at the previous boundary. Once it knows the length, it reserves enough
 space for the whole request and retains body bytes already read. When a
-plugin, task or result page body exceeds 8 KiB, the decoder also borrows
-page-backed space for IDs until dispatch finishes. The server releases
+process search, plugin, task or result page request exceeds 8 KiB, the
+decoder also borrows page-backed space for names and IDs through dispatch. The server releases
 both allocations before accepting another connection.
 
 The server rejects malformed updates before dispatch. For the tagged
@@ -3563,8 +3588,8 @@ It releases both the input and snapshot before writing to the socket.
 The 1 MiB HTTP body limit and project catalog limits still apply.
 
 The JSON writer measures escaped bytes before encoding. Replies of up to
-4 KiB use the CLI's existing body buffer. Larger registry, plugin and
-settings replies own pages until the socket write finishes. The server releases
+4 KiB use the CLI's existing body buffer. Larger process, registry, plugin
+and settings replies own pages until the socket write finishes. The server releases
 the mailbox after encoding and sends headers separately from the body,
 as in the pinned Rust `write_json`. A failed allocation or encoding returns
 HTTP 500 before sending a success header.
