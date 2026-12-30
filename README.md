@@ -1678,8 +1678,10 @@ scan results at the project root. To choose an existing folder, use
 `project-items add -s 0 5 --target-directory-path=project_items/Team`.
 If the target names an existing item file, the new items go in that
 file's folder. The numbers are global result indices. Filtering the table
-or switching pages leaves those indices unchanged. The command accepts up
-to 64 references and keeps the current scanner and Explorer selections.
+or switching pages leaves those indices unchanged. The CLI and Output
+accept batches larger than a scanner page. Output keeps the current
+scanner and Explorer selections. The project store still limits the
+number of items and the length of resolved file paths.
 
 With a project open, enter
 `project-items create -p project_items/Teams -n Work --is-directory`
@@ -2507,8 +2509,9 @@ omega build --profile desktop_code_check --build-dir build/desktop-code squalr/b
 On Linux and Windows, the project check saves a filtered range from the
 second page. It also submits Output commands with explicit result indices,
 then reopens the project to verify each item's folder, address and type.
-It checks that an empty request leaves the tree alone and that the parser
-accepts 64 references and rejects 65.
+It puts 64 stale references between two valid rows in one command and
+checks that both rows survive. It also checks that an empty request and
+an oversized folder path leave the tree alone.
 Run it in a fresh directory. It refuses to reuse `scan_project_check`.
 On Windows, run `build\desktop-scan-project\squalr.exe` from that directory
 using its full path.
