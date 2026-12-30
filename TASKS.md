@@ -19,7 +19,6 @@ and upstream.json.
   Lift the five-comparison and four-type limits on element scan requests
   and their per-type execution plans.
   Verify command-specific request construction against the pinned definitions.
-  Match the pinned scan result handlers' CLI formatting and log levels.
   Support concurrent HTTP clients and the pinned server's 30-second read
   timeout.
   Check serde_json error priority in the remaining HTTP command families

@@ -3452,16 +3452,23 @@ The CLI sizes refresh storage from the option value count. As in the
 `-r` and `--scan-result-refs` accept repeated decimal indices. The CLI
 and desktop Output prompt retain the decoded selection until dispatch
 returns, even if the expanded command text was released earlier.
-The Omega CLI still prints refreshed rows in its compact result format.
-The [Rust response handler](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-cli/src/response_handlers/scan_results/mod.rs)
-logs the entire refresh response at debug level. This formatting difference
-does not affect the typed response or its HTTP representation.
+
+The CLI follows the [pinned handlers](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-cli/src/response_handlers/scan_results/mod.rs).
+List logs each result at Info. An empty list produces no output.
+The [row formatter](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/structures/scan_results/scan_result.rs)
+uses the absolute address when the module is empty and the module name
+and offset otherwise. The module form ends in a comma and a space, even
+inside a vector. Query, Refresh, Freeze, SetProperty and Delete retain
+Rust's Debug level, response field order and `Unhandled` text.
+A long line spans UTF-8 history records with continuation flags.
+Stdout receives a single newline after the message and omits the
+timestamp, level and target prefix as elsewhere in the port.
+Allocation failures use Error because they have no Rust response value.
 
 Windows CLI and HTTP requests for `List`, `Query`, `Refresh` and `Delete`
 use the same result executors as the other hosts. Without a live reader,
 HTTP keeps the snapshot value and returns null for `recently_read_value`.
-The CLI prints `value=none` when there is no recent value. Windows
-still rejects `Freeze` and `SetProperty`. The native HTTP tests exercise
+Windows still rejects `Freeze` and `SetProperty`. The native HTTP tests exercise
 the stored result dispatcher with a supplied snapshot.
 
 The CLI sizes `Delete` storage from the argument count, including
