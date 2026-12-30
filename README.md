@@ -246,6 +246,9 @@ an empty response and a reply larger than the inline buffer.
 The native deletion test submits duplicate and out-of-range references
 against a supplied snapshot. It checks both response counts, the resulting
 row count and the single event delivered across two identical requests.
+The process event test opens, replaces and clears the selection before
+polling. It checks the original names, architectures and registry
+generations, the null selection on close and replay from a saved cursor.
 Other checks cover named and positional fields, omitted options, false and zero values,
 duplicate fields, overflow, escaped metadata and plugin ordering.
 The error checks compare full HTTP 400 bodies for missing or repeated
