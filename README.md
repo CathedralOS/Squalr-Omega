@@ -2688,6 +2688,15 @@ and new cursor positions. A star marks the range and `F` marks frozen
 rows. In a narrow pane, `#` precedes the global result index. Moving
 or pressing `y` copies the current value into the numeric draft.
 
+On Linux, type a decimal value and press Enter to apply it to the
+selected row or range. Ctrl+U resets the draft to `0`. Press `f` to
+freeze the selected values. If any selected row is already frozen,
+`f` unfreezes the whole selection. The terminal restores frozen values
+at the results read interval, including when you change pages. Rows
+at the same address share a freeze setting. Up to 64 distinct addresses
+can be frozen at once. Check the refreshed rows for partial changes.
+Unfreeze before deleting a row to stop restoring its value.
+
 On Linux and Windows, press `a` in **Scan Results** to save the selected
 row or range as address items in the open project. Select a folder in
 **Project Explorer** first to place the items there. Selecting a file
@@ -2714,7 +2723,7 @@ Shift+Tab switches back to Project Explorer and its item fields.
 
 With a type selected, `n` in **Element Scanner** resets the engine's
 scan and clears results, the draft and filters. It keeps the query
-you edited. The TUI cannot yet commit edits to result values.
+you edited. Reset also clears the freeze list.
 
 For a noninteractive check, run
 `omega build --profile scanner_check --build-dir build/tui-scanner squalr-tui/build.omg`
@@ -2733,8 +2742,10 @@ and deletion from the last page. It then scans eight supplied values,
 refines seven matches to zero and starts over after reset. The final
 scan produces 130 results from 65 bytes. It checks a 128-row page, a
 two-row final page, a refresh while one type is hidden and inspection of
-row 127. It grows the page and deletes the selected 128 results in one
-request. Expect exit code 0.
+row 127. It commits a value across a reversed 128-row selection, checks
+single and mixed freeze toggles, restores a changed value on a tick and
+deletes the selected 128 results in one request. It also checks that a
+target change stops old writes. Expect exit code 0.
 
 To test project insertion on Linux or Windows, build with
 `omega build --profile scanner_project_check --build-dir build/tui-scan-project squalr-tui/build.omg`.
