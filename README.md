@@ -438,12 +438,12 @@ Run without arguments to keep a session open. Enter
 `process open -n squalr_cli` and `process close` and check that both
 lines name the same process ID. Enter `exit` to quit.
 
-In an empty session, `results list -p 99` and
-`results query -p 0 --data-type-filter i32 u32` both report page 0 of 0
-and zero matches. `results refresh -r 0 3` returns without printing rows.
+In an empty session, `results list -p 99` prints nothing.
+`results query -p 0 --data-type-filter i32 u32` reports page zero and
+zero matches. `results refresh -r 0 3` reports an empty vector.
+`results delete -s 2` reports one requested deletion and zero deleted.
 These commands read the session snapshot. Windows still lacks live scans
-and fresh process values. `results delete -s 2` reports zero of one
-deleted and `scan reset` clears the scan.
+and fresh process values. Use `scan reset` to clear the scan.
 `pointer-scan summary` reports no active session,
 `pointer-scan expand -i 1` returns no children and `pointer-scan reset`
 clears the pointer scan.
@@ -514,6 +514,22 @@ total still describes the whole snapshot. The commands and their HTTP
 counterparts use the result page size in Scan settings, including sizes
 above 64. Page numbers start at zero. A request past the end returns
 the last page. The terminal and desktop use the same page size.
+
+The CLI logs one Info message per listed result, with an uppercase
+hex address or a module name and offset. Query, Refresh, Freeze,
+SetProperty and Delete log one Debug message per response. The
+`Unhandled scan results` text comes from the pinned Rust CLI and
+doesn't indicate a command failure. Use the typed HTTP replies when
+you need the actual values or result IDs.
+
+The `scan_result_logs` profile checks the session log after response
+release, including a 65-row page, duplicate rows in a refresh, module
+offsets and quoted type IDs.
+
+```bash
+omega build --profile scan_result_logs --build-dir build/scan-result-logs squalr-cli/build.omg
+./build/scan-result-logs/squalr_cli_scan_result_logs
+```
 
 On Linux and Windows, `results refresh -r 7 3 0 --scan-result-refs=7`
 looks up global indices in the requested order. Selections can span pages.
