@@ -30,9 +30,8 @@ and upstream.json.
   Serialize the remaining memory, scan and pointer scan HTTP responses
   beyond the fixed buffers. Preserve an icon supplied by an opened
   process in Open, Close and plugin replies and in process change events.
-  Forward debugger, log, project, project item and task events through
-  `GET /events` and support asynchronous delivery beyond the session's
-  64-event queue.
+  Support asynchronous HTTP event delivery beyond the session's 64-event
+  queue. Connect remaining privileged producers as they are ported.
   Lift the manager's 64-task limit and 256-byte registered ID limit.
 - **PROJECT-STORAGE.** Move the remaining large project and command
   temporaries off the native stack. Lift the path, request path count,

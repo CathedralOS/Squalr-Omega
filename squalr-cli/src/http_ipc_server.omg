@@ -71,13 +71,6 @@ public data HttpIpcServer {
 data RequestHandler {
     body_buf: [u8; 4096];
     cmd_buf: [u8; 512];
-    events: |event_store|::EventStore;
-}
-
-public machine http_ipc_server_init(
-    this: @mutable HttpIpcServer
-) {
-    this.handler.events.latest_event_id = 0;
 }
 
 data ParsedBindAddr [copy] {
@@ -1300,6 +1293,7 @@ machine write_http_json_response(
 
 machine handle_http_connection(
     this: @mutable HttpIpcServer,
+    history: @mutable |event_store|::EventStore,
     engine: @mutable |squalr_engine|::SqualrEngine,
     flow: @|net|::ConnectedFlow
 )
@@ -1313,14 +1307,15 @@ machine handle_http_connection(
     let message: |request_reader|::Request = blocks? |request_reader|::read(flow, @mutable this.request[..]);
     transition message {
         |request_reader|::Request::Inline { header_end, length } ->
-            blocks? route_request(@mutable this.handler, engine, flow, @this.request[..], header_end, length, @mutable this.decoded_ids[..]),
-        |request_reader|::Request::Large { buffer, header_end, length } -> blocks? route_large(this, engine, flow, move buffer, header_end, length),
+            blocks? route_request(@mutable this.handler, history, engine, flow, @this.request[..], header_end, length, @mutable this.decoded_ids[..]),
+        |request_reader|::Request::Large { buffer, header_end, length } -> blocks? route_large(this, history, engine, flow, move buffer, header_end, length),
         |request_reader|::Request::Closed -> {},
         |request_reader|::Request::Unavailable -> blocks? unavailable(flow)
     }
 
     machine route_large(
         this: @mutable HttpIpcServer,
+        history: @mutable |event_store|::EventStore,
         engine: @mutable |squalr_engine|::SqualrEngine,
         flow: @|net|::ConnectedFlow,
         buffer: |edit_buffer|::EditBuffer,
@@ -1332,7 +1327,7 @@ machine handle_http_connection(
         crashes? Abort
         crashes? Trap
     {
-        blocks? route_request(@mutable this.handler, engine, flow, |pages|::as_slice(@buffer.bytes), header_end, length, @mutable this.decoded_ids[..]);
+        blocks? route_request(@mutable this.handler, history, engine, flow, |pages|::as_slice(@buffer.bytes), header_end, length, @mutable this.decoded_ids[..]);
         |edit_buffer|::close(move buffer);
     }
 
@@ -1356,6 +1351,7 @@ machine handle_http_connection(
 
     machine route_request(
         this: @mutable RequestHandler,
+        history: @mutable |event_store|::EventStore,
         engine: @mutable |squalr_engine|::SqualrEngine,
         flow: @|net|::ConnectedFlow,
         bytes: @[u8],
@@ -1371,10 +1367,15 @@ machine handle_http_connection(
         match header_end <= length && length <= bytes.length {
             true -> {
                 let request: ParsedHttpRequest = parse_http_request(bytes, header_end);
+                // Each connection runs synchronously. Drain before dispatch
+                // so the first poll sees any pending events, including startup.
+                let state: @mutable |privileged|::EnginePrivilegedState = |squalr_engine|::squalr_engine_borrow_privileged_state_mut(engine);
+                let collected: bool8 = |event_store|::collect(history, @mutable state.pending_engine_events);
                 match {
+                    !collected -> blocks? unavailable(flow),
                     !request.ok -> {},
                     request.method_kind == 1 && request.route_kind == 1 -> blocks? serve_health(flow),
-                    request.method_kind == 1 && request.route_kind == 3 -> blocks? serve_events(this, flow, request.after_event_id),
+                    request.method_kind == 1 && request.route_kind == 3 -> blocks? serve_events(this, history, flow, request.after_event_id),
                     request.method_kind == 2 && request.route_kind == 2 -> blocks? parse_and_exec(this, engine, flow, @bytes[header_end..length], decoded_ids),
                     _ -> blocks? serve_not_found(flow)
                 };
@@ -1394,6 +1395,7 @@ machine handle_http_connection(
 
     machine serve_events(
         this: @mutable RequestHandler,
+        history: @|event_store|::EventStore,
         flow: @|net|::ConnectedFlow,
         after: u64
     )
@@ -1401,7 +1403,7 @@ machine handle_http_connection(
         crashes? Abort
         crashes? Trap
     {
-        let reply: |command_result|::Body = |command_result|::render_events(@this.events, after, @mutable this.body_buf[..]);
+        let reply: |command_result|::Body = |command_result|::render_events(history, after, @mutable this.body_buf[..]);
         blocks? send_reply(flow, 200, @this.body_buf[..], move reply)
     }
 
@@ -2006,6 +2008,7 @@ machine handle_http_connection(
 
 machine http_ipc_accept_loop(
     this: @mutable HttpIpcServer,
+    history: @mutable |event_store|::EventStore,
     engine: @mutable |squalr_engine|::SqualrEngine,
     listener: @|net|::ListenerSocket
 )
@@ -2018,13 +2021,14 @@ machine http_ipc_accept_loop(
 {
     let accepted: |net|::FlowOutcome = blocks? |net|::NetworkService::accept_flow(listener);
     transition accepted {
-        |net|::FlowOutcome::Ok { flow } -> blocks? http_ipc_serve_one(this, engine, listener, flow),
+        |net|::FlowOutcome::Ok { flow } -> blocks? http_ipc_serve_one(this, history, engine, listener, flow),
         |net|::FlowOutcome::Error { .. } -> {}
     }
 }
 
 machine http_ipc_serve_one(
     this: @mutable HttpIpcServer,
+    history: @mutable |event_store|::EventStore,
     engine: @mutable |squalr_engine|::SqualrEngine,
     listener: @|net|::ListenerSocket,
     flow: |net|::ConnectedFlow
@@ -2036,14 +2040,10 @@ machine http_ipc_serve_one(
     crashes? Abort
     crashes? Trap
 {
-    blocks? handle_http_connection(this, engine, @flow);
-    // This standalone server owns its session and executes one connection
-    // at a time. Drain after every request so polling never consumes history.
-    let state: @mutable |privileged|::EnginePrivilegedState = |squalr_engine|::squalr_engine_borrow_privileged_state_mut(engine);
-    |event_store|::collect(@mutable this.handler.events, @mutable state.pending_engine_events);
+    blocks? handle_http_connection(this, history, engine, @flow);
     _ = blocks? |net|::NetworkService::close_flow(flow);
     transition {
-        _ -> blocks? http_ipc_accept_loop(this, engine, listener)
+        _ -> blocks? http_ipc_accept_loop(this, history, engine, listener)
     }
 }
 
@@ -2142,9 +2142,18 @@ public machine http_ipc_server_run(
         crashes? Abort
         crashes? Trap
     {
-        |console|::Console::write_line("HTTP IPC server listening.");
-        blocks? http_ipc_accept_loop(this, engine, @listener);
+        let allocation: |pages|::ZeroedAllocation<u8> = |pages|::allocate_bytes(4096);
+        let served: bool8 = match allocation {
+            |pages|::ZeroedAllocation::<u8>::Ready { storage } -> {
+                mutable history: |event_store|::EventStore = |event_store|::open(move storage);
+                |console|::Console::write_line("HTTP IPC server listening.");
+                blocks? http_ipc_accept_loop(this, @mutable history, engine, @listener);
+                |event_store|::close(move history);
+                true
+            },
+            |pages|::ZeroedAllocation::<u8>::Failed -> false
+        };
         _ = blocks? |net|::NetworkService::close_listener(listener);
-        (true)
+        served
     }
 }

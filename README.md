@@ -280,8 +280,12 @@ storage and display counts, and tagged container and format values.
 It verifies that registry replies and a 9,739-byte plugin reply outlive
 their source pages and that a failed snapshot stops serialization.
 Event checks cover duplicate and invalid `after` values, replay, registry
-generations and eviction after 4,096 retained events. Header tests split the blank line across reads and check
-the 1 MiB request body limit, header name matching and repeated lengths.
+generations and eviction after 4,096 retained events. They compare complete
+poll responses for log records, task progress, project changes, project
+item paths and debugger notifications. They distinguish an absent project
+directory from an empty path and exercise single-precision JSON formatting
+at the limits of the type. Header tests split the blank line across reads
+and check the 1 MiB request body limit, header names and repeated lengths.
 A larger request crosses 8 KiB, overrides the length and splits the blank
 line at 16 KiB, with the first body bytes in the final read.
 

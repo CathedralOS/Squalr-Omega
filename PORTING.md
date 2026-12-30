@@ -3711,8 +3711,14 @@ reads session state and does not start a runtime instance.
 
 ## HTTP event polling
 
-`GET /events` returns registry, plugin, process and scan result changes
-in publication order. A successful open or replacement publishes
+`GET /events` returns privileged session events in publication order.
+Alongside registry, plugin, process and scan result changes, it forwards
+queued log records, task progress, project lifecycle and catalog changes,
+project item paths and debugger notifications. The stream covers events
+published to that session. Local view notifications and CLI output stay
+with their own subscribers.
+
+A successful open or replacement publishes
 `ProcessChanged` with the selected process in `process_info`. A successful
 close publishes `null` in that field. The close command itself still
 returns the previous process. Each event retains the process details and
@@ -3729,17 +3735,21 @@ and overflowing values select zero. A client behind the 4,096-event
 retention window receives all retained events. Even an empty poll
 includes the latest ID.
 
-The standalone CLI consumes the session queue after each connection.
-Rust runs a separate collector thread. Omega keeps the 4,096 notifications
-in the server's page-backed state. Larger polls use the same measured
-response pages as commands.
-Other event families are still omitted. The session queue can hold up to
-64 events between drains.
+The standalone CLI drains the session queue before dispatching each
+request. Rust runs a separate collector thread. The session queue holds
+64 events between drains, including at most two full project snapshots
+and eight debugger notifications. Existing bounds on the session's
+payloads still apply. The collector encodes each batch into page-backed
+storage and indexes each event's starting byte. Polls copy the requested
+suffix. When space runs out the collector drops the evicted prefix and
+reclaims its storage. A failed allocation leaves the queue intact for
+retry. Larger polls use the same measured response pages as commands.
 
 On Linux x86-64, 43 commands and 24 polls matched the pinned Rust
-status codes and response bytes. The native HTTP test also publishes
-4,099 events and checks both ends of the retained history in the
-578,388-byte reply.
+status codes and response bytes. The Windows x86-64 native HTTP test
+checks both ends of a 578,388-byte reply after 4,099 events. After
+mixed event batches and another full ring of changes, the test checks
+the 581,682-byte replay of IDs 4,118 through 8,213.
 
 ## Module root layouts
 
