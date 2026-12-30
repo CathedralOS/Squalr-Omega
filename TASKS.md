@@ -25,8 +25,8 @@ and upstream.json.
   including malformed command tags and nested settings commands.
   Lift the 64-reference limit on HTTP Refresh and Delete requests.
   Decode typed HTTP result requests for Freeze and SetProperty.
-  Support result values wider than eight bytes and type icon IDs
-  longer than 16 bytes in HTTP pages.
+  Support result values wider than eight bytes in HTTP pages.
+  Lift the registry's 256-byte limit on data type icon IDs.
   Serialize the remaining HTTP results beyond the fixed response buffers
   and carry the opened process icon in plugin replies.
   Forward the remaining engine event families through `GET /events` and
