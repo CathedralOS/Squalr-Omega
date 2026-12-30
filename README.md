@@ -250,6 +250,8 @@ Other checks cover named and positional fields, omitted options, false and zero 
 duplicate fields, overflow, escaped metadata and plugin ordering.
 The error checks compare full HTTP 400 bodies for missing or repeated
 fields, wrong types, unknown variants, malformed syntax and extra tags.
+They also check which error wins when an unknown command name precedes
+a missing colon or a malformed settings payload.
 They cover multiline and UTF-8 positions, escaped strings, signed zero,
 integer overflow, binary64 rounding and the switch to scientific notation.
 The order tests include a registered plugin after 65 unknown IDs.

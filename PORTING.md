@@ -3340,6 +3340,19 @@ and `List` and `Set` in the general, memory and scan settings scopes.
 These requests enter the engine as typed commands. The text command form
 remains a port extension.
 
+For these commands the decoder checks each tag against the pinned enum
+before it looks for the colon. For example, `{"Results":{"Find" false}}`
+reports the unknown name at the closing quote of `Find`. Replacing `Find`
+with `Query` moves the error to the first byte of `false`, where a colon
+was expected. This also applies to `List` and `Set` inside a settings scope.
+Malformed tags return HTTP 400. Raw command text and `{"command":"..."}`
+still use the CLI parser.
+
+A bare known name such as `{"Plugins":"List"}` lacks its request payload.
+Serde reports that error without a location at the outer two enum levels.
+Inside a settings record it supplies the position reached when closing
+the record.
+
 The decoder accepts objects in any field order and sequences in declaration
 order. It records field positions in the body, ignores unknown object
 fields and rejects repeated known fields and extra enum tags. Missing

@@ -32,6 +32,7 @@ use {squalr_engine_api}/src/utils/json_codec.omg as json;
 
 // Select typed commands before allocating any variable-size workspace.
 public data Domain [copy] {
+    case Invalid;
     case Other;
     case ResultsPage(list: bool8);
     case ResultsReferences(delete: bool8);
@@ -56,37 +57,75 @@ public data Query<'ids> {
 
 public machine domain(
     reader: @mutable |json|::JsonReader,
-    input: @[u8]
+    input: @[u8],
+    error: @mutable |errors|::Diagnostic
 ) -> Domain {
-    mutable key: [u8; 64];
-    let length: u64 = open_member(reader, input, @mutable key);
-    let selected: Domain = match {
-        length == 0 || length > 64 -> Domain::Other,
-        |json|::json_bytes_equal(@key[0..length], "Results") -> results_domain(reader, input),
-        |json|::json_bytes_equal(@key[0..length], "TrackableTasks") -> Domain::TrackableTasks,
-        |json|::json_bytes_equal(@key[0..length], "Registry") -> Domain::Registry,
-        |json|::json_bytes_equal(@key[0..length], "Plugins") -> Domain::Plugins,
-        |json|::json_bytes_equal(@key[0..length], "Settings") -> Domain::Settings,
+    // Keep raw CLI text on the text path. A JSON command with a broken
+    // outer tag must never be reinterpreted as text.
+    let first: u8 = |json|::json_reader_peek_byte(reader, input);
+    transition {
+        reader.cursor < input.length && first != 123 && first != 34 && first != 91 -> Domain::Other,
+        _ -> privileged(reader, input, error)
+    }
+}
+
+machine privileged(
+    reader: @mutable |json|::JsonReader,
+    input: @[u8],
+    error: @mutable |errors|::Diagnostic
+) -> Domain {
+    // Keep Rust's declaration order. Only the last entry belongs to
+    // the local text envelope, so it stays out of the diagnostic.
+    let names: [@[u8]; 13] = [
+        "Debugger",
+        "Memory",
+        "Patches",
+        "Plugins",
+        "Process",
+        "Registry",
+        "Results",
+        "Scan",
+        "PointerScan",
+        "StructScan",
+        "Settings",
+        "TrackableTasks",
+        "command"
+    ];
+    let index: u64 = open_member(
+        reader,
+        input,
+        @names[..],
+        "one of `Debugger`, `Memory`, `Patches`, `Plugins`, `Process`, `Registry`, `Results`, `Scan`, `PointerScan`, `StructScan`, `Settings`, `TrackableTasks`",
+        Shape::Privileged,
+        error
+    );
+    transition {
+        index >= names.length -> Domain::Invalid,
+        index == 3 -> Domain::Plugins,
+        index == 5 -> Domain::Registry,
+        index == 6 -> results_domain(reader, input, error),
+        index == 10 -> Domain::Settings,
+        index == 11 -> Domain::TrackableTasks,
         _ -> Domain::Other
-    };
-    selected
+    }
 }
 
 machine results_domain(
     reader: @mutable |json|::JsonReader,
-    input: @[u8]
+    input: @[u8],
+    error: @mutable |errors|::Diagnostic
 ) -> Domain {
-    mutable key: [u8; 64];
-    let length: u64 = open_member(reader, input, @mutable key);
-    let selected: Domain = match {
-        length > 64 -> Domain::Other,
-        |json|::json_bytes_equal(@key[0..length], "List") -> Domain::ResultsPage { list: true },
-        |json|::json_bytes_equal(@key[0..length], "Query") -> Domain::ResultsPage { list: false },
-        |json|::json_bytes_equal(@key[0..length], "Refresh") -> Domain::ResultsReferences { delete: false },
-        |json|::json_bytes_equal(@key[0..length], "Delete") -> Domain::ResultsReferences { delete: true },
-        _ -> Domain::Other
-    };
-    selected
+    let names: [@[u8]; 6] = ["List", "Query", "Refresh", "Freeze", "SetProperty", "Delete"];
+    let index: u64 = open_member(reader, input, @names[..], "one of `List`, `Query`, `Refresh`, `Freeze`, `SetProperty`, `Delete`", Shape::Command, error);
+    transition index {
+        0 -> Domain::ResultsPage { list: true },
+        1 -> Domain::ResultsPage { list: false },
+        2 -> Domain::ResultsReferences { delete: false },
+        3 -> Domain::Other,
+        4 -> Domain::Other,
+        5 -> Domain::ResultsReferences { delete: true },
+        _ -> Domain::Invalid
+    }
 }
 
 public machine decode<'ids>(
@@ -106,6 +145,7 @@ public machine decode<'ids>(
         Domain::Registry -> registry(reader, input, error, @mutable trailing),
         Domain::Plugins -> plugins(reader, input, storage, error, @mutable trailing),
         Domain::Settings -> settings(reader, input, error, @mutable trailing),
+        Domain::Invalid -> Query::Invalid { .. },
         Domain::Other -> Query::Invalid { .. }
     };
     let decoded: Query<'ids> = match finish_request(error, move trailing) && close(reader, input, error) {
@@ -156,22 +196,73 @@ machine finish_request(
     valid
 }
 
+data Shape [copy] {
+    case Privileged;
+    case Command;
+    case Nested(sequence: bool8);
+}
+
+// The first unrecognized name wins, even if the colon or payload is
+// missing. A failed lookup returns names.length.
 machine open_member(
     reader: @mutable |json|::JsonReader,
     input: @[u8],
-    key: @mutable [u8; 64]
+    names: @[@[u8]],
+    expected: @[u8],
+    shape: Shape,
+    error: @mutable |errors|::Diagnostic
 ) -> u64 {
-    let size: u64 = match |json|::json_reader_try_consume_byte(reader, input, 123) {
-        true -> {
-            let length: u64 = |json|::json_reader_read_string_into(reader, input, @mutable key[..]);
-            match |json|::json_reader_expect_byte(reader, input, 58) {
-                true -> length,
-                false -> 0
-            }
+    let tagged: bool8 = |json|::json_reader_try_consume_byte(reader, input, 123);
+    mutable tag: |errors|::Variant = |errors|::Variant { .. };
+    let valid: bool8 = |errors|::read_identifier(reader, input, tagged, @mutable tag, error);
+    let name: @[u8] = |errors|::variant_name(@tag);
+    let index: u64 = |fields|::index_of(names, name);
+    let selected: u64 = match {
+        !valid -> names.length,
+        index == names.length || (!tagged && shape in Shape::Privileged && |json|::json_bytes_equal(name, "command")) -> {
+            _ = |errors|::unknown_variant(input, @tag, expected, error);
+            names.length
         },
-        false -> 0
+        !tagged -> {
+            missing_payload(reader, input, shape, error);
+            names.length
+        },
+        |errors|::variant_colon(reader, input, error) -> index,
+        _ -> names.length
     };
-    size
+    selected
+}
+
+// A bare name asks for a unit variant. Serde adds a position to that
+// error only when a containing struct finishes visiting its fields.
+machine missing_payload(
+    reader: @mutable |json|::JsonReader,
+    input: @[u8],
+    shape: Shape,
+    error: @mutable |errors|::Diagnostic
+) {
+    let text: @[u8] = match shape in Shape::Privileged {
+        true -> "invalid type: unit variant, expected newtype variant",
+        false -> "invalid type: unit variant, expected struct variant"
+    };
+    match shape {
+        Shape::Nested { sequence } -> {
+            match sequence && |json|::json_reader_try_consume_byte(reader, input, 44) {
+                true -> |json|::json_reader_skip_ws(reader, input),
+                false -> {
+                    let end: u8 = match sequence {
+                        true -> 93,
+                        false -> 125
+                    };
+                    _ = |json|::json_reader_try_consume_byte(reader, input, end);
+                }
+            };
+        },
+        _ -> {
+            error.omit_location = true;
+        }
+    };
+    |errors|::message(error, reader.cursor, text);
 }
 
 machine reference_request<'ids>(
@@ -255,16 +346,14 @@ machine trackable_tasks<'ids>(
     error: @mutable |errors|::Diagnostic,
     trailing: @mutable |errors|::Diagnostic
 ) -> Query<'ids> {
-    let start: u64 = reader.cursor;
-    mutable key: [u8; 64];
-    let length: u64 = open_member(reader, input, @mutable key);
+    let names: [@[u8]; 2] = ["List", "Cancel"];
+    let index: u64 = open_member(reader, input, @names[..], "`List` or `Cancel`", Shape::Command, error);
     let query: Query<'ids> = match {
-        length > 64 -> Query::Invalid { .. },
-        |json|::json_bytes_equal(@key[0..length], "List") && list(reader, input, "trackable_tasks_list_request", "struct variant TrackableTasksCommand::List", "struct TrackableTasksListRequest", error) ->
+        index == 0 && list(reader, input, "trackable_tasks_list_request", "struct variant TrackableTasksCommand::List", "struct TrackableTasksListRequest", error) ->
             Query::TrackableTasks {
                 command: |tasks|::TrackableTasksCommand::List { request: |task_list|::trackable_tasks_list_request_new() }
             },
-        |json|::json_bytes_equal(@key[0..length], "Cancel") -> {
+        index == 1 -> {
             mutable payload: |json|::JsonReader = request(
                 reader,
                 input,
@@ -292,10 +381,7 @@ machine trackable_tasks<'ids>(
                     }
             }
         },
-        _ -> {
-            |errors|::unknown(error, input, start, "`List` or `Cancel`");
-            Query::Invalid { .. }
-        }
+        _ -> Query::Invalid { .. }
     };
     move query
 }
@@ -306,12 +392,10 @@ machine registry<'ids>(
     error: @mutable |errors|::Diagnostic,
     trailing: @mutable |errors|::Diagnostic
 ) -> Query<'ids> {
-    let start: u64 = reader.cursor;
-    mutable key: [u8; 64];
-    let length: u64 = open_member(reader, input, @mutable key);
+    let names: [@[u8]; 2] = ["GetMetadata", "SetProjectSymbols"];
+    let index: u64 = open_member(reader, input, @names[..], "`GetMetadata` or `SetProjectSymbols`", Shape::Command, error);
     let query: Query<'ids> = match {
-        length > 64 -> Query::Invalid { .. },
-        |json|::json_bytes_equal(@key[0..length], "SetProjectSymbols") -> {
+        index == 1 -> {
             mutable payload: |json|::JsonReader = request(
                 reader,
                 input,
@@ -336,16 +420,13 @@ machine registry<'ids>(
                 }
             }
         },
-        |json|::json_bytes_equal(@key[0..length], "GetMetadata") && list(reader, input, "registry_get_metadata_request", "struct variant RegistryCommand::GetMetadata", "struct RegistryGetMetadataRequest", error) ->
+        index == 0 && list(reader, input, "registry_get_metadata_request", "struct variant RegistryCommand::GetMetadata", "struct RegistryGetMetadataRequest", error) ->
             Query::Registry {
                 command: |registry_command|::RegistryCommand::GetMetadata {
                     registry_get_metadata_request: |metadata|::registry_get_metadata_request_new()
                 }
             },
-        _ -> {
-            |errors|::unknown(error, input, start, "`GetMetadata` or `SetProjectSymbols`");
-            Query::Invalid { .. }
-        }
+        _ -> Query::Invalid { .. }
     };
     move query
 }
@@ -356,12 +437,10 @@ machine settings<'ids>(
     error: @mutable |errors|::Diagnostic,
     trailing: @mutable |errors|::Diagnostic
 ) -> Query<'ids> {
-    let start: u64 = reader.cursor;
-    mutable key: [u8; 64];
-    let length: u64 = open_member(reader, input, @mutable key);
+    let names: [@[u8]; 3] = ["General", "Memory", "Scan"];
+    let index: u64 = open_member(reader, input, @names[..], "one of `General`, `Memory`, `Scan`", Shape::Command, error);
     let query: Query<'ids> = match {
-        length > 64 -> Query::Invalid { .. },
-        |json|::json_bytes_equal(@key[0..length], "General") -> {
+        index == 0 -> {
             let action: Action = scope(
                 reader,
                 input,
@@ -377,7 +456,7 @@ machine settings<'ids>(
             );
             general(input, action, error)
         },
-        |json|::json_bytes_equal(@key[0..length], "Memory") -> {
+        index == 1 -> {
             let action: Action = scope(
                 reader,
                 input,
@@ -393,7 +472,7 @@ machine settings<'ids>(
             );
             memory(input, action, error)
         },
-        |json|::json_bytes_equal(@key[0..length], "Scan") -> {
+        index == 2 -> {
             let action: Action = scope(
                 reader,
                 input,
@@ -409,10 +488,7 @@ machine settings<'ids>(
             );
             scan(input, action, error)
         },
-        _ -> {
-            |errors|::unknown(error, input, start, "one of `General`, `Memory`, `Scan`");
-            Query::Invalid { .. }
-        }
+        _ -> Query::Invalid { .. }
     };
     move query
 }
@@ -436,24 +512,20 @@ machine scope(
     error: @mutable |errors|::Diagnostic,
     trailing: @mutable |errors|::Diagnostic
 ) -> Action {
+    let sequence: bool8 = |json|::json_reader_peek_byte(reader, input) == 91;
     mutable command: |json|::JsonReader = request(reader, input, command_name, shape, trailing);
-    let start: u64 = command.cursor;
-    mutable key: [u8; 64];
-    let length: u64 = open_member(@mutable command, input, @mutable key);
+    let names: [@[u8]; 2] = ["List", "Set"];
+    let index: u64 = open_member(@mutable command, input, @names[..], "`List` or `Set`", Shape::Nested { sequence: sequence }, error);
     let action: Action = match {
-        command.failed || length > 64 -> Action::Invalid,
-        |json|::json_bytes_equal(@key[0..length], "List") && list(@mutable command, input, list_name, list_variant, list_shape, error) -> Action::List,
-        |json|::json_bytes_equal(@key[0..length], "Set") -> {
+        index == 0 && list(@mutable command, input, list_name, list_variant, list_shape, error) -> Action::List,
+        index == 1 -> {
             let payload: |json|::JsonReader = request(@mutable command, input, set_name, set_variant, trailing);
             match payload.failed {
                 true -> Action::Invalid,
                 false -> Action::Set { payload: payload }
             }
         },
-        _ -> {
-            |errors|::unknown(error, input, start, "`List` or `Set`");
-            Action::Invalid
-        }
+        _ -> Action::Invalid
     };
     action
 }
@@ -606,16 +678,14 @@ machine plugins<'ids>(
     error: @mutable |errors|::Diagnostic,
     trailing: @mutable |errors|::Diagnostic
 ) -> Query<'ids> {
-    let start: u64 = reader.cursor;
-    mutable key: [u8; 64];
-    let length: u64 = open_member(reader, input, @mutable key);
+    let names: [@[u8]; 3] = ["List", "SetEnabled", "SetOrder"];
+    let index: u64 = open_member(reader, input, @names[..], "one of `List`, `SetEnabled`, `SetOrder`", Shape::Command, error);
     let query: Query<'ids> = match {
-        length > 64 -> Query::Invalid { .. },
-        |json|::json_bytes_equal(@key[0..length], "List") && list(reader, input, "plugin_list_request", "struct variant PluginsCommand::List", "struct PluginListRequest", error) ->
+        index == 0 && list(reader, input, "plugin_list_request", "struct variant PluginsCommand::List", "struct PluginListRequest", error) ->
             Query::Plugins {
                 command: |plugins_command|::PluginsCommand::List { request: |plugin_list_request|::plugin_list_request_new() }
             },
-        |json|::json_bytes_equal(@key[0..length], "SetEnabled") -> {
+        index == 1 -> {
             mutable payload: |json|::JsonReader = request(reader, input, "plugin_set_enabled_request", "struct variant PluginsCommand::SetEnabled", trailing);
             mutable update: |plugin_requests|::Decoded = |plugin_requests|::Decoded { .. };
             let ok: bool8 = !payload.failed && |plugin_requests|::enabled(@mutable payload, input, storage, @mutable update, error);
@@ -630,7 +700,7 @@ machine plugins<'ids>(
                 false -> Query::Invalid { .. }
             }
         },
-        |json|::json_bytes_equal(@key[0..length], "SetOrder") -> {
+        index == 2 -> {
             mutable payload: |json|::JsonReader = request(reader, input, "plugin_set_order_request", "struct variant PluginsCommand::SetOrder", trailing);
             mutable update: |plugin_requests|::Decoded = |plugin_requests|::Decoded { .. };
             let ok: bool8 = !payload.failed && |plugin_requests|::order(@mutable payload, input, storage, @mutable update, error);
@@ -645,10 +715,7 @@ machine plugins<'ids>(
                 false -> Query::Invalid { .. }
             }
         },
-        _ -> {
-            |errors|::unknown(error, input, start, "one of `List`, `SetEnabled`, `SetOrder`");
-            Query::Invalid { .. }
-        }
+        _ -> Query::Invalid { .. }
     };
     move query
 }
