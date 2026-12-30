@@ -1,3 +1,7 @@
+use {system}/virtual_memory/pages.omg;
+use {system}/virtual_memory/virtual_memory.omg as vm;
+use {squalr_engine_api}/src/utils/page_rows.omg;
+use {squalr_engine_api}/src/structures/u64_bounds.omg;
 use {omega}/language/core/math/nat.omg;
 use {squalr_engine_api}/src/commands/scan_results/data_type_filters.omg as type_filters;
 use {omega}/language/core/authority/filesystem_authority.omg;
@@ -6,224 +10,240 @@ use {squalr_engine_api}/src/commands/scan_results/query/scan_results_query_respo
 use {squalr_engine_api}/src/commands/scan_results/list/scan_results_list_response.omg;
 use {squalr_engine_api}/src/structures/results/snapshot_region_scan_results.omg;
 use {squalr_engine_api}/src/structures/scan_results/scan_result.omg;
-use {squalr_engine_api}/src/structures/scan_results/scan_result_base.omg;
 use {squalr_engine_api}/src/structures/data_types/data_type_ref.omg;
-use {squalr_engine_api}/src/structures/scan_results/scan_result_enriched.omg;
-use {squalr_engine_api}/src/structures/scan_results/scan_result_valued.omg;
-use {squalr_engine_api}/src/structures/settings/scan_settings.omg;
 use {squalr_engine_api}/src/structures/snapshots/snapshot.omg;
 use {squalr_engine_api}/src/structures/snapshots/snapshot_region.omg;
 use src/command_executors/scan_results/scan_result_enricher.omg;
-use src/command_executors/scan_results/scan_result_memory_io.omg;
 use {squalr_engine_session}/src/engine_privileged_state.omg;
-use {squalr_engine_session}/src/os/supplied_memory_source.omg;
-use {squalr_engine_api}/src/structures/snapshots/element_window.omg;
 
-// Port of command_executors/scan_results/query/scan_results_query_request_executor.rs.
-// Both List and Query can read the snapshot without an open process.
-//
-// Per-result enrichment: the page's stored ScanResultValued is re-read through
-// the supplied memory source or live OS process memory (upstream memory_read
-// best-effort — a failed read leaves recently_read_value = None →
-// has_current_value = false here, the stored current value is NOT kept as fallback).
 public data ScanResultsQueryRequestExecutor {}
 
+// Compute the clamped page and its exact visible length before allocating.
+// A huge page setting with a short final page only needs the remaining rows.
+public data PagePlan {
+    filters: |snapshot_region|::DataTypeRefSet;
+    data_type_result_counts: |snapshot_region_scan_results|::DataTypeResultCounts;
+    page_index: u64;
+    last_page_index: u64;
+    page_size: u64;
+    result_count: u64;
+    total_size_in_bytes: u64;
+    skip: u64;
+    length: u64;
+}
+
 public machine scan_results_query_request_executor_execute<'ids>(
-    engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
-    scan_results_query_request: @|scan_results_query_request|::ScanResultsQueryRequest<'ids>
+    state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+    request: @|scan_results_query_request|::ScanResultsQueryRequest<'ids>
 ) -> |scan_results_query_response|::ScanResultsQueryResponse
+    reaches |vm|::OsPageMemory
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+    crashes? Trap
+{
+    let plan: PagePlan = plan_page(state, request, state.scan_settings.results_page_size);
+    let rows: |scan_results_list_response|::ResultRows = load_rows(state, @plan);
+    |scan_results_query_response|::ScanResultsQueryResponse {
+        scan_results: move rows,
+        data_type_result_counts: plan.data_type_result_counts,
+        page_index: plan.page_index,
+        last_page_index: plan.last_page_index,
+        page_size: plan.page_size,
+        result_count: plan.result_count,
+        total_size_in_bytes: plan.total_size_in_bytes
+    }
+}
+
+// Table state owns its storage. Use its capacity as the stride limit so
+// adjacent UI pages stay contiguous even with a larger command setting.
+public machine load_table<'ids>(
+    state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+    request: @|scan_results_query_request|::ScanResultsQueryRequest<'ids>,
+    page: @mutable |scan_results_list_response|::ScanResultPage
+) -> PagePlan
     reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
     terminates?
     crashes? Abort
 {
-    let settings: |scan_settings|::ScanSettings = |engine_privileged_state|::engine_privileged_state_get_scan_settings(engine_privileged_state);
-    let page_size: u64 = |scan_settings|::scan_settings_get_results_page_size(@settings);
-    transition {
-        _ -> sized(engine_privileged_state, scan_results_query_request, page_size)
+    let size: u64 = |u64_bounds|::u64_min(state.scan_settings.results_page_size, page.scan_results.length);
+    let plan: PagePlan = plan_page(state, request, size);
+    let count: u64 = fill(state, @plan, @mutable page.scan_results[..]);
+    page.count = count;
+    plan
+}
+
+public machine plan_page<'ids>(
+    state: @|engine_privileged_state|::EnginePrivilegedState,
+    request: @|scan_results_query_request|::ScanResultsQueryRequest<'ids>,
+    size: u64
+) -> PagePlan
+    crashes? Abort
+{
+    let page_size: u64 = |u64_bounds|::u64_max(size, 1);
+    let snapshot: @|snapshot|::Snapshot = @state.snapshot;
+    let counts: |snapshot_region_scan_results|::DataTypeResultCounts = |snapshot|::snapshot_get_result_counts_by_data_type(snapshot);
+    let selection: |type_filters|::DataTypeFilters<'ids> = request.data_type_filters;
+    mutable filters: |snapshot_region|::DataTypeRefSet = |snapshot_region|::data_type_ref_set_empty();
+    let all: bool8 = selection in |type_filters|::DataTypeFilters::All;
+    match all {
+        true -> {},
+        false -> select_types(selection, @counts, @mutable filters, 0)
+    };
+    // An empty set means all types to the snapshot. An explicit request
+    // with no matching types must stay empty.
+    let total: u64 = match !all && filters.count == 0 {
+        true -> 0,
+        false -> |snapshot|::snapshot_get_number_of_results_for_data_types(snapshot, @filters)
+    };
+    let last: u64 = (total -| 1) / page_size;
+    let index: u64 = |u64_bounds|::u64_min(request.page_index, last);
+    let skip: u64 = index *| page_size;
+    let length: u64 = |u64_bounds|::u64_min(total -| skip, page_size);
+    let bytes: u64 = |snapshot|::snapshot_get_collected_byte_count(snapshot);
+    PagePlan {
+        filters: filters,
+        data_type_result_counts: counts,
+        page_index: index,
+        last_page_index: last,
+        page_size: page_size,
+        result_count: total,
+        total_size_in_bytes: bytes,
+        skip: skip,
+        length: length
+    }
+}
+
+public machine load_rows(
+    state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+    plan: @PagePlan
+) -> |scan_results_list_response|::ResultRows
+    reaches |vm|::OsPageMemory
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+    crashes? Trap
+{
+    transition plan.length <= 64 {
+        true -> inline_rows(state, plan),
+        false -> allocate(state, plan)
     }
 
-    machine sized(
-        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
-        scan_results_query_request: @|scan_results_query_request|::ScanResultsQueryRequest<'ids>,
-        page_size: u64
-    ) -> |scan_results_query_response|::ScanResultsQueryResponse
+    machine inline_rows(
+        state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        plan: @PagePlan
+    ) -> |scan_results_list_response|::ResultRows
         terminates?
         crashes? Abort
     {
-        // The snapshot and response pages both hold 64 rows. Advance by
-        // the number that fits so a larger preference cannot skip matches.
-        transition {
-            page_size == 0 -> paged(engine_privileged_state, scan_results_query_request, 1),
-            page_size > 64 -> paged(engine_privileged_state, scan_results_query_request, 64),
-            _ -> paged(engine_privileged_state, scan_results_query_request, page_size)
+        mutable page: |scan_results_list_response|::ScanResultPage = |scan_results_list_response|::scan_result_page_empty();
+        let count: u64 = fill(state, plan, @mutable page.scan_results[..]);
+        page.count = count;
+        transition count == plan.length {
+            true -> |scan_results_list_response|::ResultRows::Inline { page: page },
+            false -> |scan_results_list_response|::ResultRows::Failed
         }
     }
 
-    machine paged(
-        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
-        scan_results_query_request: @|scan_results_query_request|::ScanResultsQueryRequest<'ids>,
-        bounded_page_size: u64
-    ) -> |scan_results_query_response|::ScanResultsQueryResponse
-        requires bounded_page_size > 0
+    machine allocate(
+        state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        plan: @PagePlan
+    ) -> |scan_results_list_response|::ResultRows
         terminates?
         crashes? Abort
+        crashes? Trap
     {
-        let snapshot: @|snapshot|::Snapshot = |engine_privileged_state|::engine_privileged_state_borrow_snapshot(engine_privileged_state);
-        let data_type_result_counts: |snapshot_region_scan_results|::DataTypeResultCounts = |snapshot|::snapshot_get_result_counts_by_data_type(snapshot);
-        let selection: |type_filters|::DataTypeFilters<'ids> = scan_results_query_request.data_type_filters;
-        mutable filters: |snapshot_region|::DataTypeRefSet = |snapshot_region|::data_type_ref_set_empty();
-        let all: bool8 = selection in |type_filters|::DataTypeFilters::All;
-        match all {
-            true -> {},
-            false -> select_types(selection, @data_type_result_counts, @mutable filters, 0)
-        };
-        // Snapshot paging uses an empty set for all types. An explicit
-        // selection without a match must yield zero rows instead.
-        let result_count: u64 = match !all && filters.count == 0 {
-            true -> 0,
-            false -> |snapshot|::snapshot_get_number_of_results_for_data_types(snapshot, @filters)
-        };
-        let last_page: u64 = (result_count -| 1) / bounded_page_size;
-        let total_size_in_bytes: u64 = |snapshot|::snapshot_get_collected_byte_count(snapshot);
-        let page: |snapshot_region_scan_results|::ScanResultsPage = match result_count > 0 {
-            true -> |snapshot|::snapshot_get_scan_results_page(snapshot, @filters, scan_results_query_request.page_index, bounded_page_size),
-            false -> |snapshot_region_scan_results|::ScanResultsPage { .. }
-        };
-        let results: |snapshot_region_scan_results|::ScanResultValuedList = page.results;
-        let effective_page_index: u64 = page.effective_page_index;
-        let initial: |scan_results_list_response|::ScanResultPage = |scan_results_list_response|::scan_result_page_empty();
-        transition {
-            _ ->
-                enrich(
-                    engine_privileged_state,
-                    results,
-                    effective_page_index,
-                    result_count,
-                    last_page,
-                    bounded_page_size,
-                    data_type_result_counts,
-                    total_size_in_bytes,
-                    initial,
-                    0
-                )
+        let allocation: |pages|::ZeroedAllocation<|scan_result|::ScanResult> = |pages|::allocate_zeroed::<|scan_result|::ScanResult>(plan.length);
+        transition allocation {
+            |pages|::ZeroedAllocation::<|scan_result|::ScanResult>::Ready { storage } -> collect(state, plan, move storage),
+            |pages|::ZeroedAllocation::<|scan_result|::ScanResult>::Failed -> |scan_results_list_response|::ResultRows::Failed
         }
     }
 
-    machine enrich(
-        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
-        results: @|snapshot_region_scan_results|::ScanResultValuedList,
-        effective_page_index: u64,
-        result_count: u64,
-        last_page: u64,
-        bounded_page_size: u64,
-        data_type_result_counts: |snapshot_region_scan_results|::DataTypeResultCounts,
-        total_size_in_bytes: u64,
-        scan_results: |scan_results_list_response|::ScanResultPage,
-        position: u64
-    ) -> |scan_results_query_response|::ScanResultsQueryResponse
+    machine collect(
+        state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        plan: @PagePlan,
+        storage: |pages|::PageBuffer<|scan_result|::ScanResult>
+    ) -> |scan_results_list_response|::ResultRows
         terminates?
         crashes? Abort
+        crashes? Trap
     {
-        let hoist1: u64 = |snapshot_region_scan_results|::scan_result_valued_list_get_result_count(results);
-        transition position < hoist1 && position < 64 {
+        mutable owned: |pages|::PageBuffer<|scan_result|::ScanResult> = move storage;
+        let output: @mutable [|scan_result|::ScanResult] = |pages|::as_mut_slice(@mutable owned);
+        let count: u64 = fill(state, plan, output);
+        transition count == plan.length && count <= owned.count {
             true ->
-                element(
-                    engine_privileged_state,
-                    results,
-                    effective_page_index,
-                    result_count,
-                    last_page,
-                    bounded_page_size,
-                    data_type_result_counts,
-                    total_size_in_bytes,
-                    scan_results,
-                    position
-                ),
-            false -> finish(effective_page_index, result_count, last_page, bounded_page_size, data_type_result_counts, total_size_in_bytes, scan_results),
-            _ -> finish(effective_page_index, result_count, last_page, bounded_page_size, data_type_result_counts, total_size_in_bytes, scan_results)
+                |scan_results_list_response|::ResultRows::Allocated {
+                    rows: |page_rows|::PageRows::<|scan_result|::ScanResult> { storage: move owned, count: count }
+                },
+            false -> fail(move owned)
         }
     }
 
-    machine element(
-        engine_privileged_state: @mutable |engine_privileged_state|::EnginePrivilegedState,
-        results: @|snapshot_region_scan_results|::ScanResultValuedList,
-        effective_page_index: u64,
-        result_count: u64,
-        last_page: u64,
-        bounded_page_size: u64,
-        data_type_result_counts: |snapshot_region_scan_results|::DataTypeResultCounts,
-        total_size_in_bytes: u64,
-        scan_results: |scan_results_list_response|::ScanResultPage,
+    machine fail(
+        storage: |pages|::PageBuffer<|scan_result|::ScanResult>
+    ) -> |scan_results_list_response|::ResultRows
+        crashes? Abort
+        crashes? Trap
+    {
+        |pages|::release_plain(move storage);
+        |scan_results_list_response|::ResultRows::Failed
+    }
+}
+
+machine fill(
+    state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+    plan: @PagePlan,
+    output: @mutable [|scan_result|::ScanResult]
+) -> u64
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+{
+    mutable cursor: |snapshot|::PageCursor = |snapshot|::page_cursor(plan.skip);
+    transition {
+        _ -> rows(state, plan, output, @mutable cursor, 0)
+    }
+
+    machine rows(
+        state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        plan: @PagePlan,
+        output: @mutable [|scan_result|::ScanResult],
+        cursor: @mutable |snapshot|::PageCursor,
         position: u64
-    ) -> |scan_results_query_response|::ScanResultsQueryResponse
-        requires position < 64
+    ) -> u64
         terminates?
         crashes? Abort
     {
-        let valued_result: |scan_result_valued|::ScanResultValued = |snapshot_region_scan_results|::scan_result_valued_list_get(results, position);
-        let base: |scan_result_base|::ScanResultBase = |scan_result_valued|::scan_result_valued_get_base_result(@valued_result);
-        let address: u64 = |scan_result_base|::scan_result_base_get_address(@base);
-        let width: u64 = |data_type_ref|::data_type_ref_get_unit_size_in_bytes(@base.data_type_ref);
-        let read: |supplied_memory_source|::ReadWindowResult = |scan_result_memory_io|::scan_result_memory_io_try_read_window(
-            engine_privileged_state,
-            address,
-            width
-        );
-        let has_current: bool8 = width > 0 && read.succeeded;
-        let current_value: u64 = |element_window|::element_window_get_element(@read.window, 0);
-        let has_previous: bool8 = valued_result.has_previous_value;
-        let previous_value: u64 = |scan_result_valued|::scan_result_valued_get_previous_value(@valued_result);
-        let valued: |scan_result_valued|::ScanResultValued = |scan_result_valued|::scan_result_valued_new(
-            base,
-            has_current,
-            current_value,
-            has_previous,
-            previous_value
-        );
-        // Upstream's module + freeze enrichment over the stored valued
-        // result (address_to_module + is_address_frozen -> ScanResult::new).
-        mutable enriched: |scan_result_enriched|::ScanResultEnriched = |scan_result_enricher|::scan_result_enricher_enrich(engine_privileged_state, valued);
-        enriched.has_snapshot_value = valued_result.has_current_value;
-        enriched.snapshot_value = valued_result.current_value;
-        mutable carried: |scan_results_list_response|::ScanResultPage = scan_results;
-        let scan_result: |scan_result|::ScanResult = |scan_result|::ScanResult::Valued { result: enriched };
-        let pushed: bool8 = |scan_results_list_response|::scan_result_page_push(@mutable carried, @scan_result);
-        transition {
-            _ ->
-                enrich(
-                    engine_privileged_state,
-                    results,
-                    effective_page_index,
-                    result_count,
-                    last_page,
-                    bounded_page_size,
-                    data_type_result_counts,
-                    total_size_in_bytes,
-                    carried,
-                    position + 1
-                )
+        transition position < plan.length && position < output.length {
+            true -> read(state, plan, output, cursor, position),
+            false -> position
         }
     }
 
-    machine finish(
-        effective_page_index: u64,
-        result_count: u64,
-        last_page: u64,
-        bounded_page_size: u64,
-        data_type_result_counts: |snapshot_region_scan_results|::DataTypeResultCounts,
-        total_size_in_bytes: u64,
-        scan_results: |scan_results_list_response|::ScanResultPage
-    ) -> |scan_results_query_response|::ScanResultsQueryResponse
+    machine read(
+        state: @mutable |engine_privileged_state|::EnginePrivilegedState,
+        plan: @PagePlan,
+        output: @mutable [|scan_result|::ScanResult],
+        cursor: @mutable |snapshot|::PageCursor,
+        position: u64
+    ) -> u64
+        requires position < output.length
+        terminates?
         crashes? Abort
     {
-        |scan_results_query_response|::ScanResultsQueryResponse {
-            scan_results: scan_results,
-            data_type_result_counts: data_type_result_counts,
-            page_index: effective_page_index,
-            last_page_index: last_page,
-            page_size: bounded_page_size,
-            result_count: result_count,
-            total_size_in_bytes: total_size_in_bytes
+        let candidate: |snapshot_region_scan_results|::StructuralResult = |snapshot|::next_page_result(@state.snapshot, @plan.filters, cursor);
+        let found: bool8 = match candidate {
+            |snapshot_region_scan_results|::StructuralResult::Found { valued_result } -> {
+                output[position] = |scan_result_enricher|::read_and_enrich(state, valued_result);
+                true
+            },
+            |snapshot_region_scan_results|::StructuralResult::Missing -> false
+        };
+        transition found {
+            true -> rows(state, plan, output, cursor, position + 1),
+            false -> position
         }
     }
 }

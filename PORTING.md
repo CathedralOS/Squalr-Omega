@@ -1581,10 +1581,12 @@ menu lists those shared formats in the pinned order.
 List and Query share the same scalar page reader. In Rust, Query can
 also read into a template cloned from the current value. Omega's scalar
 transport uses the primitive type width for both commands.
-The port's snapshot and response lists carry up to 64 rows each. Both
-commands use a stride of 1–64 even when settings request a larger page. The setting
-itself is preserved. The table displays primitive values through the existing
-codec and uses the address formatter for absolute and module-relative rows.
+Both commands use the configured page size with a minimum of one.
+The desktop and terminal tables still supply their own 64-row windows.
+For these callers the reader limits the stride to the window capacity
+without changing the setting. The desktop displays primitive values
+through the existing codec and uses the address formatter for absolute
+and module-relative rows.
 The [page selection](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/results/view_data/element_scanner_results_view_data.rs#L1021-L1096)
 stores an anchor and a moving end. Shift-click and Shift with Up or Down
 extend the range in either direction. The 64-pixel footer centers the current
@@ -2694,8 +2696,8 @@ Windows and macOS still lack a live memory provider.
 
 The [pinned results commands](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/app/command_dispatch_scan.rs)
 run synchronously against the standalone session. The TUI keeps one
-engine page and indexes its visible rows. The shared response currently
-limits a page to 64 results. Query filters intersect the scanner grid
+local page of up to 64 results and indexes its visible rows.
+Query filters intersect the scanner grid
 with the snapshot's type set so selecting more than four grid cells
 still includes every matching snapshot type. An empty filter set in a
 query returns no results. Locally it exposes the full loaded page.
@@ -3415,6 +3417,16 @@ distinct snapshot type against that list before paging. Repeating an ID
 does not duplicate rows, and unknown IDs do not consume scan type slots.
 New element scans still support up to four types with 32-byte IDs.
 
+The [pinned Query executor](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine/src/command_executors/scan_results/query/scan_results_query_request_executor.rs)
+uses the configured size with a minimum of one. List and Query clamp the
+requested index to the final filtered page before reserving storage.
+Up to 64 returned rows stay inline. Larger replies own a page buffer sized
+from the remaining visible rows and the requested size. A cursor retains
+the merge positions across rows, advancing the global ID for every
+candidate and consuming the skip count only for visible matches. Both
+HTTP serialization passes borrow the resulting rows. The command
+response owns them until the CLI or HTTP writer finishes.
+
 Results `Refresh` and `Delete` require `scan_result_refs`. Each reference supplies a
 `u64` `scan_result_global_index`. The request preserves order and duplicate
 indices. An empty list is valid. HTTP refreshes larger than one page
@@ -3460,7 +3472,7 @@ failed conversion leaves the corresponding display list empty.
 
 Stored values carry the collection's byte width and fixed array length,
 including one-element arrays. The recent read uses its own scalar width.
-The port still uses one eight-byte window per value and 64 rows per page.
+The port still uses one eight-byte window per value.
 A wider stored value is unavailable and serializes as null. Each result
 retains the complete icon ID from its type descriptor. Both use the
 registry's 256-byte buffer. Longer IDs are treated as absent to avoid

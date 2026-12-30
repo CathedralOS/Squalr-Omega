@@ -1205,9 +1205,104 @@ public machine snapshot_get_result_counts_by_data_type(
     }
 }
 
-// Upstream `get_scan_results_page`: one address-ascending page of results
-// across the whole snapshot — page_index clamps to the last real page,
-// skip/capacity walk each region's visible window in order.
+// The reader owns positions only. Borrow the snapshot for one result at
+// a time so enrichment can use the session between reads.
+public data PageCursor {
+    position: u64;
+    active: bool8;
+    region: |snapshot_region_scan_results|::RegionPageCursor;
+}
+
+public machine page_cursor(
+    skip: u64
+) -> PageCursor {
+    PageCursor {
+        position: 0,
+        active: false,
+        region: |snapshot_region_scan_results|::RegionPageCursor { skip: skip, .. }
+    }
+}
+
+public machine next_page_result(
+    this: @Snapshot,
+    types: @|snapshot_region|::DataTypeRefSet,
+    cursor: @mutable PageCursor
+) -> |snapshot_region_scan_results|::StructuralResult
+    crashes? Abort
+{
+    let position: u64 = cursor.position;
+    transition {
+        _ -> region(this, types, cursor, position)
+    }
+
+    machine region(
+        this: @Snapshot,
+        types: @|snapshot_region|::DataTypeRefSet,
+        cursor: @mutable PageCursor,
+        position: u64
+    ) -> |snapshot_region_scan_results|::StructuralResult
+        terminates by (position, 1u64) -> |nat|::Nat::BoundedDistance
+        crashes? Abort
+    {
+        transition position < this.region_count && position < 1 {
+            true -> read(this, types, cursor, position),
+            false -> |snapshot_region_scan_results|::StructuralResult::Missing
+        }
+    }
+
+    machine read(
+        this: @Snapshot,
+        types: @|snapshot_region|::DataTypeRefSet,
+        cursor: @mutable PageCursor,
+        position: u64
+    ) -> |snapshot_region_scan_results|::StructuralResult
+        requires position < 1
+        terminates by (position, 1u64) -> |nat|::Nat::BoundedDistance
+        crashes? Abort
+    {
+        let source: @|snapshot_region|::SnapshotRegion = @this.regions[position];
+        match !cursor.active {
+            true -> {
+                let base: u64 = cursor.region.global_index;
+                let skip: u64 = cursor.region.skip;
+                cursor.region = |snapshot_region_scan_results|::region_page_cursor(@source.scan_results, types, base, skip);
+                cursor.active = true;
+            },
+            false -> {}
+        };
+        let result: |snapshot_region_scan_results|::StructuralResult = |snapshot_region_scan_results|::next_region_result(
+            @source.scan_results,
+            source,
+            @this.deleted_indices,
+            @mutable cursor.region
+        );
+        transition result {
+            |snapshot_region_scan_results|::StructuralResult::Found { valued_result } ->
+                |snapshot_region_scan_results|::StructuralResult::Found { valued_result: valued_result },
+            |snapshot_region_scan_results|::StructuralResult::Missing -> advance(this, types, cursor, position)
+        }
+    }
+
+    machine advance(
+        this: @Snapshot,
+        types: @|snapshot_region|::DataTypeRefSet,
+        cursor: @mutable PageCursor,
+        position: u64
+    ) -> |snapshot_region_scan_results|::StructuralResult
+        requires position < 1
+        terminates by (position, 1u64) -> |nat|::Nat::BoundedDistance
+        crashes? Abort
+    {
+        cursor.position = position + 1;
+        cursor.active = false;
+        transition {
+            _ -> region(this, types, cursor, position + 1)
+        }
+    }
+}
+
+// Compatibility window for callers with an inline ScanResultValuedList.
+// Commands use the same reader directly with their configured page size.
 public machine snapshot_get_scan_results_page(
     this: @Snapshot,
     filtered_data_types: @|snapshot_region|::DataTypeRefSet,
@@ -1216,249 +1311,54 @@ public machine snapshot_get_scan_results_page(
 ) -> |snapshot_region_scan_results|::ScanResultsPage
     crashes? Abort
 {
-    let total_filtered: u64 = snapshot_get_number_of_results_for_data_types(this, filtered_data_types);
-    transition {
-        _ -> begin(this, filtered_data_types, page_index, page_size, total_filtered)
-    }
+    let total: u64 = snapshot_get_number_of_results_for_data_types(this, filtered_data_types);
+    let capacity: u64 = |u64_bounds|::u64_min(page_size, 64);
+    let stride: u64 = |u64_bounds|::u64_max(capacity, 1);
+    let last: u64 = (total -| 1) / stride;
+    let effective: u64 = |u64_bounds|::u64_min(page_index, last);
+    let skip: u64 = effective *| stride;
+    mutable cursor: PageCursor = page_cursor(skip);
+    mutable output: |snapshot_region_scan_results|::ScanResultValuedList = |snapshot_region_scan_results|::scan_result_valued_list_empty();
+    fill(this, filtered_data_types, @mutable cursor, @mutable output, stride);
+    |snapshot_region_scan_results|::ScanResultsPage { effective_page_index: effective, results: output }
 
-    machine begin(
+    machine fill(
         this: @Snapshot,
-        filtered_data_types: @|snapshot_region|::DataTypeRefSet,
-        page_index: u64,
-        page_size: u64,
-        total_filtered: u64
-    ) -> |snapshot_region_scan_results|::ScanResultsPage
-        crashes? Abort
-    {
-        let stride: u64 = |u64_bounds|::u64_max(page_size, 1);
-        transition total_filtered == 0 {
-            true -> return_empty_results_page(total_filtered),
-            false -> clamp(this, filtered_data_types, page_index, stride, total_filtered)
-        }
-    }
-
-    machine clamp(
-        this: @Snapshot,
-        filtered_data_types: @|snapshot_region|::DataTypeRefSet,
-        page_index: u64,
-        stride: u64,
-        total_filtered: u64
-    ) -> |snapshot_region_scan_results|::ScanResultsPage
-        requires stride >= 1
-        crashes? Abort
-    {
-        let last_page: u64 = ((total_filtered as u64 + |numeric_policy|::Saturating) - (1 as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating / stride;
-        let effective: u64 = |u64_bounds|::u64_min(page_index, last_page);
-        let skip: u64 = ((effective as u64 + |numeric_policy|::Saturating) * (stride as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
-        mutable collected_values: |snapshot_region_scan_results|::ScanResultValuedList = |snapshot_region_scan_results|::scan_result_valued_list_empty();
-        transition {
-            _ -> walk_regions(this, filtered_data_types, effective, skip, stride, @mutable collected_values, 0, 0)
-        }
-    }
-
-    machine walk_regions(
-        this: @Snapshot,
-        filtered_data_types: @|snapshot_region|::DataTypeRefSet,
-        effective: u64,
-        skip: u64,
-        capacity: u64,
-        collected_values: @mutable |snapshot_region_scan_results|::ScanResultValuedList,
-        position: u64,
-        region_base: u64
-    ) -> |snapshot_region_scan_results|::ScanResultsPage
-        terminates by (position, 1u64) -> |nat|::Nat::BoundedDistance
-        crashes? Abort
-    {
-        transition position < this.region_count && position < 1 && capacity > 0 {
-            true -> inspect(this, filtered_data_types, effective, skip, capacity, collected_values, position, region_base),
-            false -> finish_page(effective, collected_values)
-        }
-
-        machine finish_page(
-            effective: u64,
-            collected_values: @|snapshot_region_scan_results|::ScanResultValuedList
-        ) -> |snapshot_region_scan_results|::ScanResultsPage {
-            |snapshot_region_scan_results|::ScanResultsPage {
-                effective_page_index: effective,
-                results: |snapshot_region_scan_results|::scan_result_valued_list_clone(collected_values)
-            }
-        }
-    }
-
-    machine inspect(
-        this: @Snapshot,
-        filtered_data_types: @|snapshot_region|::DataTypeRefSet,
-        effective: u64,
-        skip: u64,
-        capacity: u64,
-        collected_values: @mutable |snapshot_region_scan_results|::ScanResultValuedList,
-        position: u64,
-        region_base: u64
-    ) -> |snapshot_region_scan_results|::ScanResultsPage
-        requires 0 <= position && position < 1
-        terminates by (position, 1u64) -> |nat|::Nat::BoundedDistance
-        crashes? Abort
-    {
-        let results: |snapshot_region_scan_results|::SnapshotRegionScanResults = |snapshot_region|::snapshot_region_get_scan_results(@this.regions[position]);
-        let structural: u64 = |snapshot_region_scan_results|::snapshot_region_scan_results_get_number_of_results(@results);
-        let region_visible: u64 = |snapshot_region_scan_results|::snapshot_region_scan_results_get_visible_result_count_for_data_types(
-            @results,
-            filtered_data_types,
-            region_base,
-            @this.deleted_indices
-        );
-        transition skip >= region_visible {
-            true -> pass(this, filtered_data_types, effective, skip, capacity, collected_values, position, region_base, structural, region_visible),
-            false -> take(this, filtered_data_types, effective, skip, capacity, collected_values, position, region_base, structural)
-        }
-    }
-
-    machine pass(
-        this: @Snapshot,
-        filtered_data_types: @|snapshot_region|::DataTypeRefSet,
-        effective: u64,
-        skip: u64,
-        capacity: u64,
-        collected_values: @mutable |snapshot_region_scan_results|::ScanResultValuedList,
-        position: u64,
-        region_base: u64,
-        structural: u64,
-        region_visible: u64
-    ) -> |snapshot_region_scan_results|::ScanResultsPage
-        requires 0 <= position && position < 1
-        terminates by (position, 1u64) -> |nat|::Nat::BoundedDistance
-        crashes? Abort
-    {
-        transition {
-            _ ->
-                walk_regions(
-                    this,
-                    filtered_data_types,
-                    effective,
-                    ((skip as u64 + |numeric_policy|::Saturating) - (region_visible as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating,
-                    capacity,
-                    collected_values,
-                    position + 1,
-                    ((region_base as u64 + |numeric_policy|::Saturating) + (structural as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating
-                )
-        }
-    }
-
-    machine take(
-        this: @Snapshot,
-        filtered_data_types: @|snapshot_region|::DataTypeRefSet,
-        effective: u64,
-        skip: u64,
-        capacity: u64,
-        collected_values: @mutable |snapshot_region_scan_results|::ScanResultValuedList,
-        position: u64,
-        region_base: u64,
-        structural: u64
-    ) -> |snapshot_region_scan_results|::ScanResultsPage
-        requires 0 <= position && position < 1
-        terminates by (position, 1u64) -> |nat|::Nat::BoundedDistance
-        crashes? Abort
-    {
-        let region: |snapshot_region|::SnapshotRegion = |snapshot_region|::snapshot_region_clone(@this.regions[position]);
-        let results: |snapshot_region_scan_results|::SnapshotRegionScanResults = |snapshot_region|::snapshot_region_get_scan_results(@region);
-        let region_page: |snapshot_region_scan_results|::ScanResultValuedList = |snapshot_region_scan_results|::snapshot_region_scan_results_get_scan_results_page(
-            @results,
-            @region,
-            filtered_data_types,
-            region_base,
-            skip,
-            capacity,
-            @this.deleted_indices
-        );
-        let emitted: u64 = |snapshot_region_scan_results|::scan_result_valued_list_get_result_count(@region_page);
-        append_scan_result_valued_list(collected_values, @region_page);
-        transition {
-            _ -> advance(this, filtered_data_types, effective, capacity, collected_values, position, region_base, structural, emitted)
-        }
-    }
-
-    machine advance(
-        this: @Snapshot,
-        filtered_data_types: @|snapshot_region|::DataTypeRefSet,
-        effective: u64,
-        capacity: u64,
-        collected_values: @mutable |snapshot_region_scan_results|::ScanResultValuedList,
-        position: u64,
-        region_base: u64,
-        structural: u64,
-        emitted: u64
-    ) -> |snapshot_region_scan_results|::ScanResultsPage
-        requires 0 <= position && position < 1
-        terminates by (position, 1u64) -> |nat|::Nat::BoundedDistance
-        crashes? Abort
-    {
-        transition {
-            _ ->
-                walk_regions(
-                    this,
-                    filtered_data_types,
-                    effective,
-                    0,
-                    ((capacity as u64 + |numeric_policy|::Saturating) - (emitted as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating,
-                    collected_values,
-                    position + 1,
-                    ((region_base as u64 + |numeric_policy|::Saturating) + (structural as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating
-                )
-        }
-    }
-
-    machine return_empty_results_page(
-        total_filtered: u64
-    ) -> |snapshot_region_scan_results|::ScanResultsPage
-        crashes? Abort
-    {
-        (|snapshot_region_scan_results|::ScanResultsPage { effective_page_index: 0, results: |snapshot_region_scan_results|::scan_result_valued_list_empty(), })
-    }
-}
-
-machine append_scan_result_valued_list(
-    collected_values: @mutable |snapshot_region_scan_results|::ScanResultValuedList,
-    merged: @|snapshot_region_scan_results|::ScanResultValuedList
-)
-    crashes? Abort
-{
-    transition {
-        _ -> step(collected_values, merged, 0)
-    }
-
-    machine step(
-        collected_values: @mutable |snapshot_region_scan_results|::ScanResultValuedList,
-        merged: @|snapshot_region_scan_results|::ScanResultValuedList,
-        element_position: u64
+        types: @|snapshot_region|::DataTypeRefSet,
+        cursor: @mutable PageCursor,
+        output: @mutable |snapshot_region_scan_results|::ScanResultValuedList,
+        remaining: u64
     )
-        terminates by (element_position, 64u64) -> |nat|::Nat::BoundedDistance
+        terminates by remaining
         crashes? Abort
     {
-        transition element_position < merged.result_count && element_position < 64 {
-            true -> push_one(collected_values, merged, element_position),
-            false -> done()
+        transition remaining > 0 {
+            true -> read(this, types, cursor, output, remaining),
+            false -> {}
         }
     }
 
-    machine push_one(
-        collected_values: @mutable |snapshot_region_scan_results|::ScanResultValuedList,
-        merged: @|snapshot_region_scan_results|::ScanResultValuedList,
-        element_position: u64
+    machine read(
+        this: @Snapshot,
+        types: @|snapshot_region|::DataTypeRefSet,
+        cursor: @mutable PageCursor,
+        output: @mutable |snapshot_region_scan_results|::ScanResultValuedList,
+        remaining: u64
     )
-        requires 0 <= element_position && element_position < 64
-        terminates by (element_position, 64u64) -> |nat|::Nat::BoundedDistance
+        requires remaining > 0
+        terminates by remaining
         crashes? Abort
     {
-        let valued: |scan_result_valued|::ScanResultValued = |snapshot_region_scan_results|::scan_result_valued_list_get(merged, element_position);
-        let pushed: bool8 = |snapshot_region_scan_results|::scan_result_valued_list_push(collected_values, @valued);
-        transition {
-            _ -> step(collected_values, merged, element_position + 1)
+        let next: |snapshot_region_scan_results|::StructuralResult = next_page_result(this, types, cursor);
+        let added: bool8 = match next {
+            |snapshot_region_scan_results|::StructuralResult::Found { valued_result } ->
+                |snapshot_region_scan_results|::scan_result_valued_list_push(output, @valued_result),
+            |snapshot_region_scan_results|::StructuralResult::Missing -> false
+        };
+        transition added {
+            true -> fill(this, types, cursor, output, remaining - 1),
+            false -> {}
         }
-    }
-
-    machine done()
-        crashes? Abort
-    {
     }
 }
 
