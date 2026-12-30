@@ -215,7 +215,7 @@ by giving Omega the Build entry, the tests and their HTTP modules. The
 entry imports the normal engine API package.
 
 ```bash
-omega build --compare-tests --build-dir build/http-requests --build-input request_tests.omg --build-input tests/http_requests.omg --build-input src/http_ipc/config_requests.omg --build-input src/http_ipc/process_requests.omg --build-input src/http_ipc/result_requests.omg --build-input src/http_ipc/plugin_requests.omg --build-input src/http_ipc/settings_requests.omg --build-input src/http_ipc/request_error.omg squalr-cli/request_tests.omg
+omega build --compare-tests --build-dir build/http-requests --build-input request_tests.omg --build-input tests/http_requests.omg --build-input src/http_ipc/config_requests.omg --build-input src/http_ipc/process_requests.omg --build-input src/http_ipc/result_requests.omg --build-input src/http_ipc/result_edit_requests.omg --build-input src/http_ipc/plugin_requests.omg --build-input src/http_ipc/settings_requests.omg --build-input src/http_ipc/request_error.omg squalr-cli/request_tests.omg
 ```
 
 The native catalog tests run the project symbol decoder on its own pages.
@@ -224,7 +224,7 @@ a bad module field before a malformed token. They also check valid catalogs
 followed by invalid input.
 
 ```bash
-omega build --build-dir build/http-catalogs --build-input catalog_tests.omg --build-input tests/http_catalogs.omg --build-input src/http_ipc/config_requests.omg --build-input src/http_ipc/process_requests.omg --build-input src/http_ipc/result_requests.omg --build-input src/http_ipc/plugin_requests.omg --build-input src/http_ipc/settings_requests.omg --build-input src/http_ipc/request_error.omg squalr-cli/catalog_tests.omg
+omega build --build-dir build/http-catalogs --build-input catalog_tests.omg --build-input tests/http_catalogs.omg --build-input src/http_ipc/config_requests.omg --build-input src/http_ipc/process_requests.omg --build-input src/http_ipc/result_requests.omg --build-input src/http_ipc/result_edit_requests.omg --build-input src/http_ipc/plugin_requests.omg --build-input src/http_ipc/settings_requests.omg --build-input src/http_ipc/request_error.omg squalr-cli/catalog_tests.omg
 ./build/http-catalogs/squalr_cli_http_catalogs
 ```
 
@@ -249,6 +249,11 @@ The native deletion test puts 64 stale references before the first valid
 ID in a 67-reference request against a supplied snapshot. It checks both
 response counts, the resulting row count and the single event delivered
 across two identical requests.
+The edit checks use supplied memory to apply a hexadecimal value through
+the last reference of a 67-entry request. They verify read-only address
+handling, freeze and unfreeze, and the order of failures beyond the 64th
+reference. They also check escaped text, tagged pointer arrays and
+diagnostics for invalid nested values.
 The process event test opens, replaces and clears the selection before
 polling. It checks the original names, architectures and registry
 generations, the null selection on close and replay from a saved cursor.
