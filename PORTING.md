@@ -1582,9 +1582,9 @@ List and Query share the same scalar page reader. In Rust, Query can
 also read into a template cloned from the current value. Omega's scalar
 transport uses the primitive type width for both commands.
 Both commands use the configured page size with a minimum of one.
-The desktop and terminal tables still supply their own 64-row windows.
-For these callers the reader limits the stride to the window capacity
-without changing the setting. The desktop displays primitive values
+The desktop table still supplies a 64-row window. Its stride is
+limited to that capacity without changing the setting.
+The desktop displays primitive values
 through the existing codec and uses the address formatter for absolute
 and module-relative rows.
 The [page selection](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/results/view_data/element_scanner_results_view_data.rs#L1021-L1096)
@@ -2695,8 +2695,14 @@ intact. The Linux provider and supplied data use the same request path.
 Windows and macOS still lack a live memory provider.
 
 The [pinned results commands](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/app/command_dispatch_scan.rs)
-run synchronously against the standalone session. The TUI keeps one
-local page of up to 64 results and indexes its visible rows.
+run synchronously against the standalone session. The TUI uses the same
+page plan as the CLI, including the configured stride on a short final page.
+It grows the result array and two index columns to fit the actual row count.
+The visible slots point into the full page. A parallel array holds their global
+handles in display order so Add and Delete can borrow a selection as a slice.
+A timer tick reuses the handle array for all loaded rows, refreshes them in
+place, then rebuilds the visible index. Reset and exit release all three arrays.
+
 Query filters intersect the scanner grid
 with the snapshot's type set so selecting more than four grid cells
 still includes every matching snapshot type. An empty filter set in a
@@ -3455,7 +3461,8 @@ The CLI sizes `Delete` storage from the argument count, including
 repeated `-s` and `--scan-result-refs` options. The HTTP decoder keeps
 up to 64 references inline. For larger requests it validates the complete
 array before allocating and decoding the IDs for synchronous dispatch.
-The terminal and desktop tables keep their page-sized requests inline.
+The terminal borrows the selected handles. The desktop still keeps its
+page-sized requests inline.
 The snapshot's range and filter limits still apply to the pending edits.
 
 `Delete` removes rows from the stored snapshot. Its `requested_result_count`
