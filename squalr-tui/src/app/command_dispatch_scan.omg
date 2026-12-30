@@ -1,3 +1,8 @@
+use {squalr_engine}/src/command_executors/scan_results/scan_result_edits.omg as edits;
+use {squalr_engine_api}/src/structures/data_values/anonymous_value_string.omg as anonymous;
+use {squalr_engine_api}/src/structures/data_values/anonymous_value_string_format.omg as format;
+use {squalr_engine_api}/src/structures/data_values/container_type.omg as container;
+use src/views/scan_input.omg as values;
 use {system}/virtual_memory/pages.omg;
 use {omega}/language/core/math/nat.omg;
 use {squalr_engine_api}/src/structures/scan_results/scan_result_ref.omg as reference;
@@ -116,6 +121,7 @@ machine submit(
     let completed: bool8 = status in |scanner|::Status::Scanned || status in |scanner|::Status::Collected;
     match completed && pane.has_scan_results {
         true -> {
+            bind_target(results, owner);
             let page_index: u64 = results.page_index;
             results.status = |results|::Status::Loaded;
             load_page(owner, pane, results, bytes, page_index);
@@ -282,6 +288,11 @@ public machine handle_page_key(
             };
             true
         },
+        byte == 102 || byte == 13 || byte == 10 -> {
+            let owner: @mutable |privileged|::EnginePrivilegedState = |engine|::squalr_engine_borrow_privileged_state_mut(engine);
+            edit_selected(owner, pane, bytes, byte == 102);
+            true
+        },
         byte == 120 || key in |input|::Key::Delete -> {
             let owner: @mutable |privileged|::EnginePrivilegedState = |engine|::squalr_engine_borrow_privileged_state_mut(engine);
             delete_selected(owner, scanner, pane, bytes);
@@ -291,6 +302,102 @@ public machine handle_page_key(
         _ -> |results|::handle_key(pane, bytes, key)
     };
     handled
+}
+
+// Keep results tied to the target that supplied the snapshot. Browsing a
+// different page of retained results must not redirect writes after attach.
+machine bind_target(
+    pane: @mutable |results|::ScanResultsPaneState,
+    owner: @|privileged|::EnginePrivilegedState
+) {
+    pane.target_bound = owner.has_opened_process;
+    pane.process_id = owner.opened_process.process_id;
+    pane.process_handle = owner.opened_process.handle;
+}
+
+public machine current_target(
+    pane: @|results|::ScanResultsPaneState,
+    owner: @|privileged|::EnginePrivilegedState
+) -> bool8 {
+    pane.target_bound && owner.has_opened_process && pane.process_id == owner.opened_process.process_id && pane.process_handle == owner.opened_process.handle
+}
+
+machine edit_selected(
+    owner: @mutable |privileged|::EnginePrivilegedState,
+    pane: @mutable |results|::ScanResultsPaneState,
+    bytes: @mutable [u8],
+    freeze: bool8
+)
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+{
+    let status: |results|::Status = submit_edit(owner, pane, bytes, freeze);
+    match status in |results|::Status::Refreshed || status in |results|::Status::FreezeFailed {
+        true -> refresh_page(owner, pane, bytes),
+        false -> {}
+    };
+    pane.status = status;
+
+    machine submit_edit(
+        owner: @mutable |privileged|::EnginePrivilegedState,
+        pane: @|results|::ScanResultsPaneState,
+        bytes: @[u8],
+        freeze: bool8
+    ) -> |results|::Status
+        terminates?
+        crashes? Abort
+    {
+        let selected: @[|reference|::ScanResultRef] = |results|::selected_scan_result_refs(pane);
+        let current: bool8 = current_target(pane, owner) && pane.results_revision == owner.scan_results_revision;
+        transition {
+            selected.length == 0 && freeze -> |results|::Status::NoFreezeSelection,
+            selected.length == 0 -> |results|::Status::NoEditSelection,
+            !current -> |results|::Status::TargetChanged,
+            freeze -> toggle(owner, pane, selected),
+            pane.pending.length > 4096 || pane.pending.length > bytes.length / 6 -> |results|::Status::ValueTooLong,
+            _ -> commit(owner, pane, selected, bytes)
+        }
+    }
+
+    machine toggle(
+        owner: @mutable |privileged|::EnginePrivilegedState,
+        pane: @|results|::ScanResultsPaneState,
+        selected: @[|reference|::ScanResultRef]
+    ) -> |results|::Status
+        terminates?
+        crashes? Abort
+    {
+        let frozen: bool8 = |results|::any_selected_result_frozen(pane);
+        let change: |edits|::PropertyEdit = |edits|::PropertyEdit::Frozen { enabled: !frozen };
+        let failed: u64 = |edits|::submit(owner, selected, @change);
+        transition failed > 0 {
+            true -> |results|::Status::FreezeFailed { count: failed },
+            false -> |results|::Status::Refreshed
+        }
+    }
+
+    machine commit(
+        owner: @mutable |privileged|::EnginePrivilegedState,
+        pane: @|results|::ScanResultsPaneState,
+        selected: @[|reference|::ScanResultRef],
+        bytes: @[u8]
+    ) -> |results|::Status
+        terminates?
+        crashes? Abort
+    {
+        // The terminal accepts only decimal characters. Ctrl+U and
+        // backspacing the final digit both leave the displayed zero.
+        let text: @[u8] = |values|::text(pane.pending, bytes);
+        let input: |anonymous|::AnonymousValueString = |anonymous|::anonymous_value_string_new(
+            text,
+            |format|::AnonymousValueStringFormat::Decimal,
+            |container|::ContainerType::None
+        );
+        let change: |edits|::PropertyEdit = |edits|::PropertyEdit::Value { input: move input };
+        _ = |edits|::submit(owner, selected, @change);
+        |results|::Status::Refreshed
+    }
 }
 
 machine delete_selected(
@@ -359,6 +466,10 @@ public machine load_page(
     crashes? Trap
 {
     let response: |query|::PagePlan = page_plan(owner, @scanner.selected, page_index);
+    match !pane.target_bound && pane.total == 0 && response.length > 0 {
+        true -> bind_target(pane, owner),
+        false -> {}
+    };
     // Capture both global IDs before replacing the page or its filtered index.
     let selected: u64 = |results|::global_index(pane, pane.selected);
     let anchor: u64 = |results|::global_index(pane, pane.anchor);

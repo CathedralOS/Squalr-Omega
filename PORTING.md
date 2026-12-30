@@ -2733,7 +2733,23 @@ The first nonempty page is eligible for an immediate refresh. Later
 refreshes use elapsed monotonic time since the previous automatic
 refresh completed. The interval follows the scan settings and is clamped
 to 50–5000 ms. The input loop can wait up to 100 ms between checks.
-Automatic updates keep the current status and any edited draft.
+Automatic updates keep any edited draft. Failed freeze writes show a warning.
+
+In Scan Results, `f` applies the [pinned selection rule](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/app/command_dispatch_scan.rs#L484-L556).
+If any visible row in the selection is frozen, the command unfreezes
+the entire selection. Enter sends the draft as a decimal scalar to the
+`value` field. As in the desktop, the shared executor submits every
+selected handle in page order in batches of up to 64. The terminal
+refreshes the whole page once after the last batch. The set-property
+response is empty, so a refresh does not guarantee every write succeeded.
+
+The standalone terminal runs the session's freeze task on the result-read
+clock before refreshing, even after switching pages or hiding a type.
+It checks the process ID and handle before editing or restoring values.
+A different target invalidates the old writes. The port rejects drafts
+over 4096 bytes and preserves the failed freeze count through the refresh.
+The current freeze registry can hold 64 addresses. It reports refused
+entries as failed toggles.
 
 Both `x` and Delete resolve the visible range in page order and send
 its stored global references to the deletion executor. As in Rust, a
@@ -2762,8 +2778,8 @@ without building a property list for every selected row.
 Result fields use the same renderer and format controls as project
 fields. They have their own format history for the five names. This
 keeps a pending project edit intact when switching sources. Clearing
-the result selection clears that history. Result fields are read-only
-until the TUI supports result property commits.
+the result selection clears that history. Result fields in Struct Viewer are still read-only. Use Scan Results
+to commit a decimal value or change the freeze setting.
 
 The port shortens help text and status messages on narrow terminals.
 Below 55 content columns, brackets around a type replace its checkbox

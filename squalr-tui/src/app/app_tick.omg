@@ -1,3 +1,4 @@
+use {squalr_engine_session}/src/tasks/snapshot_scan_result_freeze_task.omg as freezer;
 use {system}/virtual_memory/virtual_memory.omg as vm;
 use {omega}/language/core/authority/filesystem_authority.omg as fs;
 use {system}/time/time.omg as clock;
@@ -77,6 +78,8 @@ machine apply_process(
 public data RefreshTime {
     recorded: bool8;
     completed_ms: u64;
+    freeze_recorded: bool8;
+    freeze_ms: u64;
 }
 
 public data Update [copy] {
@@ -94,17 +97,65 @@ public machine next_update(
     interval_ms: u64,
     now_ms: u64
 ) -> Update {
-    let interval: u64 = match {
-        interval_ms < 50 -> 50,
-        interval_ms > 5000 -> 5000,
-        _ -> interval_ms
-    };
+    let interval: u64 = read_interval(interval_ms);
     transition {
         pane.results_revision != revision -> Update::Query,
         pane.page.count == 0 -> Update::None,
         !last.recorded || now_ms -| last.completed_ms >= interval -> Update::Refresh,
         _ -> Update::None
     }
+}
+
+machine read_interval(
+    interval_ms: u64
+) -> u64 {
+    transition {
+        interval_ms < 50 -> 50,
+        interval_ms > 5000 -> 5000,
+        _ -> interval_ms
+    }
+}
+
+// The session freeze task uses the result-read cadence, even when the
+// selected type or the current page no longer shows any frozen rows.
+machine maintain_frozen(
+    owner: @mutable |privileged|::EnginePrivilegedState,
+    pane: @mutable |results|::ScanResultsPaneState,
+    last: @mutable RefreshTime,
+    interval_ms: u64,
+    now: u64,
+    count: u64
+)
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+{
+    let current: bool8 = |scan|::current_target(pane, owner);
+    let interval: u64 = read_interval(interval_ms);
+    match {
+        count == 0 -> {
+            last.freeze_recorded = false;
+        },
+        !current -> {
+            |privileged|::engine_privileged_state_clear_freeze_list(owner);
+            last.freeze_recorded = false;
+        },
+        !last.freeze_recorded || now -| last.freeze_ms >= interval -> {
+            let written: u64 = |freezer|::snapshot_scan_result_freeze_task_freeze_values(owner);
+            last.freeze_ms = now;
+            last.freeze_recorded = true;
+            match {
+                written != count -> {
+                    pane.status = |results|::Status::RestoreFailed;
+                },
+                pane.status in |results|::Status::RestoreFailed -> {
+                    pane.status = |results|::Status::Ready;
+                },
+                _ -> {}
+            };
+        },
+        _ -> {}
+    };
 }
 
 public machine on_tick(
@@ -122,10 +173,14 @@ public machine on_tick(
     crashes? Trap
 {
     let revision: u64 = owner.scan_results_revision;
-    let now: u64 = match pane.page.count > 0 && pane.results_revision == revision && last.recorded {
+    let frozen: u64 = |privileged|::engine_privileged_state_get_freeze_list_count(owner);
+    let now: u64 = match frozen > 0 || (pane.page.count > 0 && pane.results_revision == revision && last.recorded) {
         true -> now_ms(),
         false -> 0
     };
+    let previous_warning: bool8 = pane.status in |results|::Status::RestoreFailed;
+    maintain_frozen(owner, pane, last, interval_ms, now, frozen);
+    let warning: bool8 = pane.status in |results|::Status::RestoreFailed;
     let update: Update = next_update(pane, revision, last, interval_ms, now);
     match update {
         Update::Query -> {
@@ -139,7 +194,7 @@ public machine on_tick(
         },
         Update::None -> {}
     };
-    !(update in Update::None)
+    previous_warning != warning || !(update in Update::None)
 }
 
 machine now_ms(
