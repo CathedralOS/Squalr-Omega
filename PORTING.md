@@ -2291,7 +2291,7 @@ saves the open project through the same executor as the CLI. The terminal
 uses shorter status messages for a saved change, a session-only change
 and a failed save so the outcome fits beside the plugin name. A failed
 save leaves the change active in memory. Local engine changes refresh
-the list on the next tick. Live plugin activation is pending.
+the list and process compatibility on the next tick.
 
 The terminal Output pane reads the session's 4096-record history in
 chronological order. It counts continuation records as part of the same
@@ -2623,8 +2623,8 @@ drains its own session queue before drawing. It applies the latest process
 selection and refreshes the plugin list once per batch. When the queue
 fills, the terminal rereads the session so a missed close cannot leave
 the old selection visible. Scan results use their revision and Output
-reads the log history independently. Live plugin activation and the
-memory and code viewer resets still need their runtime implementations.
+reads the log history independently. The memory and code viewer resets
+still need their runtime implementations.
 
 The pane reports a partial list if storage cannot grow or the window walk
 is incomplete. The shared process name owns up to 777 UTF-8 bytes. This
@@ -3623,6 +3623,23 @@ by `builtin.symbols.binary`. Both servers placed that plugin first.
 A non-string entry after the first 64 IDs still rejects the entire update.
 The terminal prints each plugin's capability labels in metadata order,
 joined with commas, for list, enablement and priority responses.
+
+## Plugin status for the selected process
+
+List, enablement and priority replies use the same
+[process activation rules](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-session/src/plugins/plugin_registry.rs#L190-L276).
+With no process selected, every row is idle. With a process selected,
+the registry asks the built-in packages which targets they support.
+An enabled compatible memory view takes precedence over a compatible
+debugger. The selection is independent of the order of those two rows.
+The current built-ins include one package of each kind.
+
+The selected package reports `Activating`. A compatible package that
+was not selected reports `Available`, even when disabled. An active
+plugin ID for the same process takes precedence and reports `Activated`.
+The session can read that ID from its debugger cache. There is no live
+memory view instance to supply an active ID yet. Listing plugins only
+reads session state and does not start a runtime instance.
 
 ## HTTP event polling
 
