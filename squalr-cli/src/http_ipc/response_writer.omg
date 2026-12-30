@@ -1,0 +1,156 @@
+use {omega}/language/core/collections/slice.omg as slices;
+use {system}/virtual_memory/pages.omg;
+use {system}/virtual_memory/virtual_memory.omg as vm;
+use {squalr_engine_api}/src/utils/edit_buffer.omg;
+use src/http_ipc/client_table.omg as clients;
+use src/http_ipc/response_headers.omg as headers;
+
+// Stage the reply until the command has released every borrow of its
+// request. Large bodies transfer their existing allocation into this slot.
+data Storage {
+    case Inline;
+    case Large(buffer: |edit_buffer|::EditBuffer);
+}
+
+public data Response [linear] {
+    status: u64;
+    length: u64;
+    small: [u8; 4096];
+    storage: Storage;
+}
+
+public machine empty(
+) -> Response
+    crashes? Abort
+    crashes? Trap
+{
+    Response { status: 0, length: 0, storage: Storage::Inline, .. }
+}
+
+public machine stage(
+    response: @mutable Response,
+    status: u64,
+    bytes: @[u8]
+) {
+    let copied: bool8 = |slices|::copy_bytes_range(bytes, @mutable response.small[..], 0, 0, bytes.length);
+    match copied {
+        true -> {
+            response.status = status;
+            response.length = bytes.length;
+        },
+        false -> {
+            response.length = 0;
+        }
+    };
+}
+
+public machine stage_large(
+    response: @mutable Response,
+    status: u64,
+    buffer: |edit_buffer|::EditBuffer,
+    length: u64
+)
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
+{
+    response.status = status;
+    response.length = length;
+    replace(@mutable response.storage, move buffer)
+
+    machine replace(
+        storage: @mutable Storage,
+        buffer: |edit_buffer|::EditBuffer
+    )
+        crashes? Abort
+        crashes? Trap
+    {
+        let prior: Storage = move $storage;
+        $storage = Storage::Large { buffer: move buffer };
+        match prior {
+            Storage::Inline -> {},
+            Storage::Large { buffer as previous } -> |edit_buffer|::close(move previous)
+        };
+    }
+}
+
+public machine queue(
+    table: @mutable |clients|::Table,
+    index: u64,
+    response: Response
+) -> bool8
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
+{
+    let { status, length, small, storage } = move response;
+    let queued: bool8 = match storage {
+        Storage::Inline -> store(table, index, status, @small[..], length),
+        Storage::Large { buffer } -> {
+            let bytes: @[u8] = |pages|::as_slice(@buffer.bytes);
+            let stored: bool8 = store(table, index, status, bytes, length);
+            |edit_buffer|::close(move buffer);
+            stored
+        }
+    };
+    queued
+
+    machine store(
+        table: @mutable |clients|::Table,
+        index: u64,
+        status: u64,
+        bytes: @[u8],
+        length: u64
+    ) -> bool8
+        crashes? Abort
+        crashes? Trap
+    {
+        mutable head: [u8; 256];
+        let written: u64 = |headers|::write(@mutable head[..], status, length);
+        transition length > 0 && length <= bytes.length && written > 0 && written <= 256 && written <= 18446744073709551615u64 - length {
+            true -> store_bytes(table, index, @head[0..written], @bytes[0..length], written + length),
+            false -> false
+        }
+    }
+
+    machine store_bytes(
+        table: @mutable |clients|::Table,
+        index: u64,
+        head: @[u8],
+        body: @[u8],
+        length: u64
+    ) -> bool8
+        crashes? Abort
+        crashes? Trap
+    {
+        let before: @mutable [|clients|::Client] = |pages|::as_mut_slice(@mutable table.clients);
+        match index < before.length {
+            true -> {
+                before[index].used = 0;
+            },
+            false -> {}
+        };
+        let ready: bool8 = |clients|::reserve(table, index, length);
+        let rows: @mutable [|clients|::Client] = |pages|::as_mut_slice(@mutable table.clients);
+        let destination: @mutable [u8] = |pages|::as_mut_slice(@mutable table.bytes);
+        let queued: bool8 = match ready && index < rows.length {
+            true -> {
+                let start: u64 = rows[index].offset;
+                let after_head: u64 = start +| head.length;
+                let complete: bool8 = |slices|::copy_bytes_range(head, destination, 0, start, head.length) && |slices|::copy_bytes_range(
+                    body,
+                    destination,
+                    0,
+                    after_head,
+                    body.length
+                );
+                rows[index].used = length;
+                rows[index].sent = 0;
+                rows[index].writing = true;
+                complete
+            },
+            false -> false
+        };
+        queued
+    }
+}

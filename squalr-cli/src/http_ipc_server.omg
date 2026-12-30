@@ -6,7 +6,11 @@ use {squalr_engine_api}/src/structures/scan_results/scan_result_ref.omg;
 use {squalr_engine_api}/src/commands/process/process_command.omg;
 use {squalr_engine_api}/src/commands/process/icon/process_icon_request.omg;
 use src/http_ipc/process_requests.omg;
-use src/http_ipc/response_headers.omg;
+use src/http_ipc/response_writer.omg as responses;
+use src/http_ipc/client_table.omg as clients;
+use src/http_ipc/connections.omg;
+use {system}/network/readiness.omg;
+use {system}/time/time_host.omg;
 use {system}/process_list/process_list.omg;
 use {omega}/language/core/authority/presentation_authority.omg as presentation;
 use {omega}/language/core/memory/unsafe.omg;
@@ -63,7 +67,6 @@ use {squalr_engine}/src/squalr_engine.omg;
 // (`NetworkService`). Serves `GET /health`, `POST /command`, and `GET /events`
 // over HTTP/1.1 TCP sockets.
 public data HttpIpcServer {
-    request: [u8; 8192];
     decoded_ids: [u8; 8192];
     handler: RequestHandler;
 }
@@ -1200,160 +1203,41 @@ machine encode_privileged_response_json(
     }
 }
 
-machine send_flow_once(
-    flow: @|net|::ConnectedFlow,
-    bytes: @[u8],
-    sent_byte_count: u64
-) -> u64
-    requires sent_byte_count < bytes.length
-    reaches |net_auth|::NetworkSend
-    blocks?
-    ensures result <= bytes.length - sent_byte_count
-{
-    let transfer_outcome: |net|::TransferOutcome = blocks? |net|::NetworkService::send_flow(flow, @bytes[sent_byte_count..bytes.length]);
-    transition transfer_outcome {
-        |net|::TransferOutcome::Ok { count } -> clamp_count(count, bytes.length - sent_byte_count),
-        |net|::TransferOutcome::Error { .. } -> (0)
-    }
-
-    machine clamp_count(
-        count: u64,
-        remaining_byte_count: u64
-    ) -> u64
-        ensures result <= remaining_byte_count
-    {
-        transition count <= remaining_byte_count {
-            true -> (count),
-            false -> (0)
-        }
-    }
-}
-
-machine send_all_flow_loop(
-    flow: @|net|::ConnectedFlow,
-    bytes: @[u8],
-    sent_byte_count: u64,
-    remaining_attempts: u64
-) -> bool8
-    requires sent_byte_count <= bytes.length
-    reaches |net_auth|::NetworkSend
-    blocks?
-    terminates by remaining_attempts
-{
-    transition sent_byte_count < bytes.length && remaining_attempts > 0 {
-        true -> blocks? send_all_flow_step(flow, bytes, sent_byte_count, remaining_attempts),
-        false -> (sent_byte_count == bytes.length)
-    }
-}
-
-machine send_all_flow_step(
-    flow: @|net|::ConnectedFlow,
-    bytes: @[u8],
-    sent_byte_count: u64,
-    remaining_attempts: u64
-) -> bool8
-    requires sent_byte_count < bytes.length && remaining_attempts > 0
-    reaches |net_auth|::NetworkSend
-    blocks?
-    terminates by remaining_attempts
-{
-    let bytes_sent_this_attempt: u64 = blocks? send_flow_once(flow, bytes, sent_byte_count);
-    transition bytes_sent_this_attempt > 0 {
-        true -> blocks? send_all_flow_loop(flow, bytes, sent_byte_count + bytes_sent_this_attempt, remaining_attempts - 1),
-        false -> (false)
-    }
-}
-
-machine send_all_flow(
-    flow: @|net|::ConnectedFlow,
-    bytes: @[u8]
-) -> bool8
-    reaches |net_auth|::NetworkSend
-    blocks?
-{
-    blocks? send_all_flow_loop(flow, bytes, 0, bytes.length)
-}
-
-machine write_http_json_response(
-    flow: @|net|::ConnectedFlow,
-    status_code: u64,
-    body: @[u8]
-) -> bool8
-    reaches |net_auth|::NetworkSend
-    blocks?
-{
-    mutable headers: [u8; 256];
-    let header_length: u64 = |response_headers|::write(@mutable headers[..], status_code, body.length);
-    let sent_headers: bool8 = header_length > 0 && blocks? send_all_flow(flow, @headers[0..header_length]);
-    transition sent_headers {
-        true -> blocks? send_all_flow(flow, body),
-        false -> false
-    }
-}
-
-machine handle_http_connection(
+machine handle_request(
     this: @mutable HttpIpcServer,
     history: @mutable |event_store|::EventStore,
     engine: @mutable |squalr_engine|::SqualrEngine,
-    flow: @|net|::ConnectedFlow
+    outgoing: @mutable |responses|::Response,
+    input: @[u8],
+    frame: |request_reader|::Request
 )
     reaches |process_authority|::ProcessArguments
-    reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation + |vm|::OsPageMemory + |wait_wake|::WaitWake + |process_list|::ProcessListHost + |presentation|::WindowManagement + |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation + |unsafe|::RawMemoryRead + |unsafe|::RawMemoryWrite
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation + |vm|::OsPageMemory + |wait_wake|::WaitWake + |process_list|::ProcessListHost + |presentation|::WindowManagement + |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation + |unsafe|::RawMemoryRead + |unsafe|::RawMemoryWrite
     blocks?
     terminates?
     crashes? Abort
     crashes? Trap
 {
-    let message: |request_reader|::Request = blocks? |request_reader|::read(flow, @mutable this.request[..]);
-    transition message {
-        |request_reader|::Request::Inline { header_end, length } ->
-            blocks? route_request(@mutable this.handler, history, engine, flow, @this.request[..], header_end, length, @mutable this.decoded_ids[..]),
-        |request_reader|::Request::Large { buffer, header_end, length } -> blocks? route_large(this, history, engine, flow, move buffer, header_end, length),
-        |request_reader|::Request::Closed -> {},
-        |request_reader|::Request::Unavailable -> blocks? unavailable(flow)
-    }
-
-    machine route_large(
-        this: @mutable HttpIpcServer,
-        history: @mutable |event_store|::EventStore,
-        engine: @mutable |squalr_engine|::SqualrEngine,
-        flow: @|net|::ConnectedFlow,
-        buffer: |edit_buffer|::EditBuffer,
-        header_end: u64,
-        length: u64
-    )
-        blocks?
-        terminates?
-        crashes? Abort
-        crashes? Trap
-    {
-        blocks? route_request(@mutable this.handler, history, engine, flow, |pages|::as_slice(@buffer.bytes), header_end, length, @mutable this.decoded_ids[..]);
-        |edit_buffer|::close(move buffer);
-    }
+    blocks? route_request(@mutable this.handler, history, engine, outgoing, input, frame.header_end, frame.length, @mutable this.decoded_ids[..])
 
     machine unavailable(
-        flow: @|net|::ConnectedFlow
-    )
-        blocks?
-    {
-        _ = blocks? write_http_json_response(flow, 500, "{\"success\":false,\"error\":\"Failed to allocate HTTP IPC request.\"}");
+        outgoing: @mutable |responses|::Response
+    ) {
+        |responses|::stage(outgoing, 500, "{\"success\":false,\"error\":\"Failed to allocate HTTP IPC request.\"}");
     }
 
     machine bad_request(
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         json: @[u8]
-    )
-        reaches |net_auth|::NetworkSend
-        blocks?
-    {
-        _ = blocks? write_http_json_response(flow, 400, json);
+    ) {
+        |responses|::stage(outgoing, 400, json);
     }
 
     machine route_request(
         this: @mutable RequestHandler,
         history: @mutable |event_store|::EventStore,
         engine: @mutable |squalr_engine|::SqualrEngine,
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         bytes: @[u8],
         header_end: u64,
         length: u64,
@@ -1367,17 +1251,18 @@ machine handle_http_connection(
         match header_end <= length && length <= bytes.length {
             true -> {
                 let request: ParsedHttpRequest = parse_http_request(bytes, header_end);
-                // Each connection runs synchronously. Drain before dispatch
-                // so the first poll sees any pending events, including startup.
+                // Dispatch commands one at a time. Each poll sees the events
+                // published by all commands dispatched before it.
                 let state: @mutable |privileged|::EnginePrivilegedState = |squalr_engine|::squalr_engine_borrow_privileged_state_mut(engine);
                 let collected: bool8 = |event_store|::collect(history, @mutable state.pending_engine_events);
                 match {
-                    !collected -> blocks? unavailable(flow),
+                    !collected -> unavailable(outgoing),
                     !request.ok -> {},
-                    request.method_kind == 1 && request.route_kind == 1 -> blocks? serve_health(flow),
-                    request.method_kind == 1 && request.route_kind == 3 -> blocks? serve_events(this, history, flow, request.after_event_id),
-                    request.method_kind == 2 && request.route_kind == 2 -> blocks? parse_and_exec(this, engine, flow, @bytes[header_end..length], decoded_ids),
-                    _ -> blocks? serve_not_found(flow)
+                    request.method_kind == 1 && request.route_kind == 1 -> serve_health(outgoing),
+                    request.method_kind == 1 && request.route_kind == 3 -> serve_events(this, history, outgoing, request.after_event_id),
+                    request.method_kind == 2 && request.route_kind == 2 ->
+                        blocks? parse_and_exec(this, engine, outgoing, @bytes[header_end..length], decoded_ids),
+                    _ -> serve_not_found(outgoing)
                 };
             },
             false -> {}
@@ -1385,41 +1270,34 @@ machine handle_http_connection(
     }
 
     machine serve_health(
-        flow: @|net|::ConnectedFlow
-    )
-        reaches |net_auth|::NetworkSend
-        blocks?
-    {
-        _ = blocks? write_http_json_response(flow, 200, "{\"success\":true,\"service\":\"squalr-http-ipc\"}");
+        outgoing: @mutable |responses|::Response
+    ) {
+        |responses|::stage(outgoing, 200, "{\"success\":true,\"service\":\"squalr-http-ipc\"}");
     }
 
     machine serve_events(
         this: @mutable RequestHandler,
         history: @|event_store|::EventStore,
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         after: u64
     )
-        blocks?
         crashes? Abort
         crashes? Trap
     {
         let reply: |command_result|::Body = |command_result|::render_events(history, after, @mutable this.body_buf[..]);
-        blocks? send_reply(flow, 200, @this.body_buf[..], move reply)
+        send_reply(outgoing, 200, @this.body_buf[..], move reply)
     }
 
     machine serve_not_found(
-        flow: @|net|::ConnectedFlow
-    )
-        reaches |net_auth|::NetworkSend
-        blocks?
-    {
-        _ = blocks? write_http_json_response(flow, 404, "{\"success\":false,\"error\":\"Unknown HTTP IPC endpoint.\"}");
+        outgoing: @mutable |responses|::Response
+    ) {
+        |responses|::stage(outgoing, 404, "{\"success\":false,\"error\":\"Unknown HTTP IPC endpoint.\"}");
     }
 
     machine parse_and_exec(
         this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         input: @[u8],
         decoded_ids: @mutable [u8]
     )
@@ -1434,18 +1312,18 @@ machine handle_http_connection(
         let needs_ids: bool8 = selected in |config_requests|::Domain::ProcessSelection || selected in |config_requests|::Domain::Plugins || selected in |config_requests|::Domain::TrackableTasks
             || selected in |config_requests|::Domain::ResultsPage;
         transition {
-            selected in |config_requests|::Domain::Invalid -> blocks? send_diagnostic(this, flow, input, @error),
-            selected in |config_requests|::Domain::Other -> blocks? parse_other(this, engine, flow, input),
+            selected in |config_requests|::Domain::Invalid -> send_diagnostic(this, outgoing, input, @error),
+            selected in |config_requests|::Domain::Other -> blocks? parse_other(this, engine, outgoing, input),
             needs_ids && input.length > decoded_ids.length && input.length <= |request_headers|::MAX_REQUEST_BODY_BYTES ->
-                blocks? allocate_ids(this, engine, flow, input, reader, selected),
-            _ -> blocks? parse_configuration(this, engine, flow, input, reader, selected, decoded_ids)
+                blocks? allocate_ids(this, engine, outgoing, input, reader, selected),
+            _ -> blocks? parse_configuration(this, engine, outgoing, input, reader, selected, decoded_ids)
         }
     }
 
     machine allocate_ids(
         this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         input: @[u8],
         reader: |json|::JsonReader,
         selected: |config_requests|::Domain
@@ -1458,15 +1336,15 @@ machine handle_http_connection(
         // Decoded IDs and separators fit in the input byte count.
         let allocation: |pages|::ZeroedAllocation<u8> = |pages|::allocate_bytes(|vm|::page_round_up_4k(input.length));
         transition allocation {
-            |pages|::ZeroedAllocation::<u8>::Ready { storage } -> blocks? with_ids(this, engine, flow, input, reader, selected, move storage),
-            |pages|::ZeroedAllocation::<u8>::Failed -> blocks? unavailable(flow)
+            |pages|::ZeroedAllocation::<u8>::Ready { storage } -> blocks? with_ids(this, engine, outgoing, input, reader, selected, move storage),
+            |pages|::ZeroedAllocation::<u8>::Failed -> unavailable(outgoing)
         }
     }
 
     machine with_ids(
         this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         input: @[u8],
         reader: |json|::JsonReader,
         selected: |config_requests|::Domain,
@@ -1478,14 +1356,14 @@ machine handle_http_connection(
         crashes? Trap
     {
         mutable ids: |edit_buffer|::EditBuffer = |edit_buffer|::open(move storage);
-        blocks? parse_configuration(this, engine, flow, input, reader, selected, |pages|::as_mut_slice(@mutable ids.bytes));
+        blocks? parse_configuration(this, engine, outgoing, input, reader, selected, |pages|::as_mut_slice(@mutable ids.bytes));
         |edit_buffer|::close(move ids);
     }
 
     machine parse_configuration<'ids>(
         this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         input: @[u8],
         start: |json|::JsonReader,
         selected: |config_requests|::Domain,
@@ -1500,32 +1378,32 @@ machine handle_http_connection(
         mutable error: |errors|::Diagnostic = |errors|::Diagnostic { .. };
         let query: |config_requests|::Query<'ids> = |config_requests|::decode(@mutable reader, input, selected, storage, @mutable error);
         transition query {
-            |config_requests|::Query::Invalid { catalog } -> blocks? reject_configuration(this, flow, input, move catalog, reader.cursor, @mutable error),
-            |config_requests|::Query::ProjectSymbols { payload } -> blocks? parse_symbols(this, engine, flow, input, payload, @mutable error),
+            |config_requests|::Query::Invalid { catalog } -> reject_configuration(this, outgoing, input, move catalog, reader.cursor, @mutable error),
+            |config_requests|::Query::ProjectSymbols { payload } -> parse_symbols(this, engine, outgoing, input, payload, @mutable error),
             |config_requests|::Query::Process { command } ->
-                blocks? dispatch_priv(this, engine, flow, |privileged_command|::PrivilegedCommand::Process { command: command }),
-            |config_requests|::Query::ProcessIcons { ids } -> blocks? process_icons(this, engine, flow, input, ids),
-            |config_requests|::Query::References { sequence, is_delete } -> blocks? allocate_references(this, engine, flow, input, is_delete, sequence),
+                blocks? dispatch_priv(this, engine, outgoing, |privileged_command|::PrivilegedCommand::Process { command: command }),
+            |config_requests|::Query::ProcessIcons { ids } -> blocks? process_icons(this, engine, outgoing, input, ids),
+            |config_requests|::Query::References { sequence, is_delete } -> blocks? allocate_references(this, engine, outgoing, input, is_delete, sequence),
             |config_requests|::Query::Results { command } ->
-                blocks? dispatch_priv(this, engine, flow, |privileged_command|::PrivilegedCommand::ScanResults { command: command }),
+                blocks? dispatch_priv(this, engine, outgoing, |privileged_command|::PrivilegedCommand::ScanResults { command: command }),
             |config_requests|::Query::Registry { command } ->
-                blocks? dispatch_priv(this, engine, flow, |privileged_command|::PrivilegedCommand::Registry { command: command }),
+                blocks? dispatch_priv(this, engine, outgoing, |privileged_command|::PrivilegedCommand::Registry { command: command }),
             |config_requests|::Query::TrackableTasks { command } ->
-                blocks? dispatch_priv(this, engine, flow, |privileged_command|::PrivilegedCommand::TrackableTasks { command: command }),
-            |config_requests|::Query::Plugins { command } -> blocks? dispatch_plugins(this, engine, flow, command),
+                blocks? dispatch_priv(this, engine, outgoing, |privileged_command|::PrivilegedCommand::TrackableTasks { command: command }),
+            |config_requests|::Query::Plugins { command } -> blocks? dispatch_plugins(this, engine, outgoing, command),
             |config_requests|::Query::General { command } ->
-                blocks? dispatch_settings(this, engine, flow, |settings_command|::SettingsCommand::General { command: command }),
+                blocks? dispatch_settings(this, engine, outgoing, |settings_command|::SettingsCommand::General { command: command }),
             |config_requests|::Query::Memory { command } ->
-                blocks? dispatch_settings(this, engine, flow, |settings_command|::SettingsCommand::Memory { command: command }),
+                blocks? dispatch_settings(this, engine, outgoing, |settings_command|::SettingsCommand::Memory { command: command }),
             |config_requests|::Query::Scan { command } ->
-                blocks? dispatch_settings(this, engine, flow, |settings_command|::SettingsCommand::Scan { command: command })
+                blocks? dispatch_settings(this, engine, outgoing, |settings_command|::SettingsCommand::Scan { command: command })
         }
     }
 
     machine process_icons(
         this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         input: @[u8],
         ids: |process_requests|::IconIds
     )
@@ -1536,15 +1414,15 @@ machine handle_http_connection(
     {
         mutable empty: [u32; 0];
         transition ids.count == 0 {
-            true -> blocks? dispatch_icons(this, engine, flow, @empty[..]),
-            false -> blocks? allocate_process_ids(this, engine, flow, input, ids)
+            true -> blocks? dispatch_icons(this, engine, outgoing, @empty[..]),
+            false -> blocks? allocate_process_ids(this, engine, outgoing, input, ids)
         }
     }
 
     machine allocate_process_ids(
         this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         input: @[u8],
         ids: |process_requests|::IconIds
     )
@@ -1555,15 +1433,15 @@ machine handle_http_connection(
     {
         let allocation: |pages|::ZeroedAllocation<u32> = |pages|::allocate_zeroed::<u32>(ids.count);
         transition allocation {
-            |pages|::ZeroedAllocation::<u32>::Ready { storage } -> blocks? with_process_ids(this, engine, flow, input, ids, move storage),
-            |pages|::ZeroedAllocation::<u32>::Failed -> blocks? unavailable(flow)
+            |pages|::ZeroedAllocation::<u32>::Ready { storage } -> blocks? with_process_ids(this, engine, outgoing, input, ids, move storage),
+            |pages|::ZeroedAllocation::<u32>::Failed -> unavailable(outgoing)
         }
     }
 
     machine with_process_ids(
         this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         input: @[u8],
         ids: |process_requests|::IconIds,
         storage: |pages|::PageBuffer<u32>
@@ -1577,8 +1455,8 @@ machine handle_http_connection(
         let values: @mutable [u32] = |pages|::as_mut_slice(@mutable owned);
         let ready: bool8 = ids.count <= values.length && |process_requests|::copy_ids(input, ids, @mutable values[0..ids.count]);
         match ready && ids.count <= values.length {
-            true -> blocks? dispatch_icons(this, engine, flow, @values[0..ids.count]),
-            false -> blocks? unavailable(flow)
+            true -> blocks? dispatch_icons(this, engine, outgoing, @values[0..ids.count]),
+            false -> unavailable(outgoing)
         };
         |pages|::release_plain(move owned);
     }
@@ -1586,7 +1464,7 @@ machine handle_http_connection(
     machine dispatch_icons<'ids>(
         this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         ids: @'ids [u32]
     )
         blocks?
@@ -1596,13 +1474,13 @@ machine handle_http_connection(
     {
         let request: |process_icon_request|::ProcessIconRequest<'ids> = |process_icon_request|::process_icon_request_new(ids);
         let command: |process_command|::ProcessCommand<'ids> = |process_command|::ProcessCommand::Icon { request: request };
-        blocks? dispatch_priv(this, engine, flow, |privileged_command|::PrivilegedCommand::Process { command: command })
+        blocks? dispatch_priv(this, engine, outgoing, |privileged_command|::PrivilegedCommand::Process { command: command })
     }
 
     machine allocate_references(
         this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         input: @[u8],
         is_delete: bool8,
         sequence: |result_requests|::ReferenceSequence
@@ -1615,15 +1493,15 @@ machine handle_http_connection(
         let allocation: |pages|::ZeroedAllocation<|scan_result_ref|::ScanResultRef> = |pages|::allocate_zeroed::<|scan_result_ref|::ScanResultRef>(sequence.count);
         transition allocation {
             |pages|::ZeroedAllocation::<|scan_result_ref|::ScanResultRef>::Ready { storage } ->
-                blocks? with_references(this, engine, flow, input, is_delete, sequence, move storage),
-            |pages|::ZeroedAllocation::<|scan_result_ref|::ScanResultRef>::Failed -> blocks? unavailable(flow)
+                blocks? with_references(this, engine, outgoing, input, is_delete, sequence, move storage),
+            |pages|::ZeroedAllocation::<|scan_result_ref|::ScanResultRef>::Failed -> unavailable(outgoing)
         }
     }
 
     machine with_references(
         this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         input: @[u8],
         is_delete: bool8,
         sequence: |result_requests|::ReferenceSequence,
@@ -1638,8 +1516,8 @@ machine handle_http_connection(
         let values: @mutable [|scan_result_ref|::ScanResultRef] = |pages|::as_mut_slice(@mutable owned);
         let ready: bool8 = sequence.count <= values.length && |result_requests|::copy_references(input, sequence, @mutable values[0..sequence.count]);
         match ready && sequence.count <= values.length {
-            true -> blocks? dispatch_references(this, engine, flow, is_delete, @values[0..sequence.count]),
-            false -> blocks? unavailable(flow)
+            true -> blocks? dispatch_references(this, engine, outgoing, is_delete, @values[0..sequence.count]),
+            false -> unavailable(outgoing)
         };
         |pages|::release_plain(move owned);
     }
@@ -1647,7 +1525,7 @@ machine handle_http_connection(
     machine dispatch_references<'ids>(
         this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         is_delete: bool8,
         refs: @'ids [|scan_result_ref|::ScanResultRef]
     )
@@ -1665,49 +1543,46 @@ machine handle_http_connection(
                     request: |refresh_request|::ScanResultsRefreshRequest::Borrowed { scan_result_refs: refs }
                 }
         };
-        blocks? dispatch_priv(this, engine, flow, |privileged_command|::PrivilegedCommand::ScanResults { command: command })
+        blocks? dispatch_priv(this, engine, outgoing, |privileged_command|::PrivilegedCommand::ScanResults { command: command })
     }
 
     machine reject_configuration(
         this: @mutable RequestHandler,
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         input: @[u8],
         catalog: |option|::Optional<|json|::JsonReader>,
         cursor: u64,
         error: @mutable |errors|::Diagnostic
     )
-        blocks?
         crashes? Abort
         crashes? Trap
     {
         |symbol_input|::diagnose_rejected(move catalog, input, error);
         |errors|::syntax(error, input, cursor);
-        blocks? send_diagnostic(this, flow, input, error)
+        send_diagnostic(this, outgoing, input, error)
     }
 
     machine send_diagnostic(
         this: @mutable RequestHandler,
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         input: @[u8],
         error: @|errors|::Diagnostic
     )
-        blocks?
         crashes? Abort
         crashes? Trap
     {
         let reply: |command_result|::Body = |command_result|::render_error(error, input, @mutable this.body_buf[..]);
-        blocks? send_reply(flow, 400, @this.body_buf[..], move reply)
+        send_reply(outgoing, 400, @this.body_buf[..], move reply)
     }
 
     machine parse_symbols(
         this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         input: @[u8],
         payload: |json|::JsonReader,
         error: @mutable |errors|::Diagnostic
     )
-        blocks?
         terminates?
         crashes? Abort
         crashes? Trap
@@ -1715,42 +1590,40 @@ machine handle_http_connection(
         mutable catalog: |json|::JsonReader = payload;
         let decoded: |symbol_input|::Decoded = |symbol_input|::decode(@mutable catalog, input, error);
         transition decoded {
-            |symbol_input|::Decoded::Ready { storage } -> blocks? apply_symbols(this, engine, flow, move storage),
-            |symbol_input|::Decoded::Invalid -> blocks? reject_symbols(this, flow, input, error),
-            |symbol_input|::Decoded::Unavailable -> blocks? failed_result(flow)
+            |symbol_input|::Decoded::Ready { storage } -> apply_symbols(this, engine, outgoing, move storage),
+            |symbol_input|::Decoded::Invalid -> reject_symbols(this, outgoing, input, error),
+            |symbol_input|::Decoded::Unavailable -> failed_result(outgoing)
         }
     }
 
     machine reject_symbols(
         this: @mutable RequestHandler,
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         input: @[u8],
         error: @|errors|::Diagnostic
     )
-        blocks?
         crashes? Abort
         crashes? Trap
     {
         transition error.kind in |errors|::Kind::None {
-            true -> blocks? bad_request(flow, "{\"success\":false,\"error\":\"Invalid registry request.\"}"),
-            false -> blocks? send_diagnostic(this, flow, input, error)
+            true -> bad_request(outgoing, "{\"success\":false,\"error\":\"Invalid registry request.\"}"),
+            false -> send_diagnostic(this, outgoing, input, error)
         }
     }
 
     machine apply_symbols(
         this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         symbols: |symbol_input|::Storage
     )
-        blocks?
         terminates?
         crashes? Abort
         crashes? Trap
     {
         let reply: |command_result|::Body = update_symbols(engine, |pages|::as_slice(@symbols), @mutable this.body_buf[..]);
         |symbol_input|::release(move symbols);
-        blocks? send_reply(flow, 200, @this.body_buf[..], move reply)
+        send_reply(outgoing, 200, @this.body_buf[..], move reply)
     }
 
     machine update_symbols<'catalog>(
@@ -1781,7 +1654,7 @@ machine handle_http_connection(
     machine dispatch_settings(
         this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         command: |settings_command|::SettingsCommand
     )
         blocks?
@@ -1789,13 +1662,13 @@ machine handle_http_connection(
         crashes? Abort
         crashes? Trap
     {
-        blocks? dispatch_priv(this, engine, flow, |privileged_command|::PrivilegedCommand::Settings { command: command })
+        blocks? dispatch_priv(this, engine, outgoing, |privileged_command|::PrivilegedCommand::Settings { command: command })
     }
 
     machine dispatch_plugins<'catalog>(
         this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         command: |plugins_command|::PluginsCommand<'catalog>
     )
         blocks?
@@ -1803,13 +1676,13 @@ machine handle_http_connection(
         crashes? Abort
         crashes? Trap
     {
-        blocks? dispatch_priv(this, engine, flow, |privileged_command|::PrivilegedCommand::Plugins { command: command })
+        blocks? dispatch_priv(this, engine, outgoing, |privileged_command|::PrivilegedCommand::Plugins { command: command })
     }
 
     machine parse_other(
         this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         input: @[u8]
     )
         blocks?
@@ -1827,12 +1700,12 @@ machine handle_http_connection(
                         blocks? dispatch_priv(
                             this,
                             engine,
-                            flow,
+                            outgoing,
                             |privileged_command|::PrivilegedCommand::Scan {
                                 command: |scan_command|::ScanCommand::ElementScan { request: request }
                             }
                         ),
-                    false -> blocks? bad_request(flow, "{\"success\":false,\"error\":\"Invalid element scan request.\"}")
+                    false -> bad_request(outgoing, "{\"success\":false,\"error\":\"Invalid element scan request.\"}")
                 };
             },
             false -> {
@@ -1846,15 +1719,15 @@ machine handle_http_connection(
                                 blocks? dispatch_priv(
                                     this,
                                     engine,
-                                    flow,
+                                    outgoing,
                                     |privileged_command|::PrivilegedCommand::Memory {
                                         command: |memory_command|::MemoryCommand::Write { request: request }
                                     }
                                 ),
-                            false -> blocks? bad_request(flow, "{\"success\":false,\"error\":\"Invalid memory write request.\"}")
+                            false -> bad_request(outgoing, "{\"success\":false,\"error\":\"Invalid memory write request.\"}")
                         };
                     },
-                    false -> blocks? parse_text_command(this, engine, flow, input)
+                    false -> blocks? parse_text_command(this, engine, outgoing, input)
                 };
             }
         };
@@ -1863,7 +1736,7 @@ machine handle_http_connection(
     machine parse_text_command(
         this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         input: @[u8]
     )
         blocks?
@@ -1873,15 +1746,15 @@ machine handle_http_connection(
     {
         let cmd_len: u64 = extract_command_text(input, @mutable this.cmd_buf);
         transition cmd_len > 0 && cmd_len <= 512 {
-            true -> blocks? exec_cmd(this, engine, flow, cmd_len),
-            false -> blocks? bad_request(flow, "{\"success\":false,\"error\":\"Missing or empty command in HTTP IPC body.\"}")
+            true -> blocks? exec_cmd(this, engine, outgoing, cmd_len),
+            false -> bad_request(outgoing, "{\"success\":false,\"error\":\"Missing or empty command in HTTP IPC body.\"}")
         }
     }
 
     machine exec_cmd(
         this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         cmd_len: u64
     )
         requires cmd_len <= 512
@@ -1893,15 +1766,15 @@ machine handle_http_connection(
         mutable references: [|scan_result_ref|::ScanResultRef; 256];
         mutable word: [u8; 512];
         match |command_line_parser|::command_line_parser_parse(@this.cmd_buf[0..cmd_len], @mutable word[..], @mutable references[..]) {
-            |command_line_parser|::CommandLineParse::Parsed { command } -> blocks? run_parsed(this, engine, flow, command),
-            _ -> blocks? bad_request(flow, "{\"success\":false,\"error\":\"Invalid command in HTTP IPC request.\"}")
+            |command_line_parser|::CommandLineParse::Parsed { command } -> blocks? run_parsed(this, engine, outgoing, command),
+            _ -> bad_request(outgoing, "{\"success\":false,\"error\":\"Invalid command in HTTP IPC request.\"}")
         };
     }
 
     machine run_parsed<'catalog>(
         this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         command: |command_line_command|::CommandLineCommand<'catalog>
     )
         blocks?
@@ -1910,15 +1783,15 @@ machine handle_http_connection(
         crashes? Trap
     {
         transition command {
-            |command_line_command|::CommandLineCommand::Privileged { command as priv_cmd } -> blocks? dispatch_priv(this, engine, flow, priv_cmd),
-            _ -> blocks? bad_request(flow, "{\"success\":false,\"error\":\"HTTP IPC /command requires a privileged command.\"}")
+            |command_line_command|::CommandLineCommand::Privileged { command as priv_cmd } -> blocks? dispatch_priv(this, engine, outgoing, priv_cmd),
+            _ -> bad_request(outgoing, "{\"success\":false,\"error\":\"HTTP IPC /command requires a privileged command.\"}")
         }
     }
 
     machine dispatch_priv<'catalog>(
         this: @mutable RequestHandler,
         engine: @mutable |squalr_engine|::SqualrEngine,
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         priv_cmd: |privileged_command|::PrivilegedCommand<'catalog>
     )
         blocks?
@@ -1930,67 +1803,48 @@ machine handle_http_connection(
         match delivery {
             |command_host|::Delivery::Handled { mailbox } -> {
                 let reply: |command_result|::Body = encode_and_release(move mailbox, @mutable this.body_buf);
-                blocks? send_reply(flow, 200, @this.body_buf[..], move reply)
+                send_reply(outgoing, 200, @this.body_buf[..], move reply)
             },
             |command_host|::Delivery::Unavailable -> {
-                _ = blocks? write_http_json_response(flow, 501, "{\"success\":false,\"error\":\"This command is unavailable on this platform.\"}");
+                |responses|::stage(outgoing, 501, "{\"success\":false,\"error\":\"This command is unavailable on this platform.\"}");
             }
         };
     }
 
     machine send_reply(
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         status: u64,
         inline_bytes: @[u8],
         reply: |command_result|::Body
     )
-        blocks?
         crashes? Abort
         crashes? Trap
     {
         transition reply {
-            |command_result|::Body::Inline { length } -> blocks? send_result(flow, status, inline_bytes, length),
-            |command_result|::Body::Large { buffer, length } -> blocks? send_large(flow, status, move buffer, length),
-            |command_result|::Body::Failed -> blocks? failed_result(flow)
+            |command_result|::Body::Inline { length } -> send_result(outgoing, status, inline_bytes, length),
+            |command_result|::Body::Large { buffer, length } -> |responses|::stage_large(outgoing, status, move buffer, length),
+            |command_result|::Body::Failed -> failed_result(outgoing)
         }
     }
 
-    machine send_large(
-        flow: @|net|::ConnectedFlow,
-        status: u64,
-        buffer: |edit_buffer|::EditBuffer,
-        length: u64
-    )
-        blocks?
-        crashes? Abort
-        crashes? Trap
-    {
-        blocks? send_result(flow, status, |pages|::as_slice(@buffer.bytes), length);
-        |edit_buffer|::close(move buffer);
-    }
-
     machine send_result(
-        flow: @|net|::ConnectedFlow,
+        outgoing: @mutable |responses|::Response,
         status: u64,
         body: @[u8],
         length: u64
-    )
-        blocks?
-    {
+    ) {
         match length > 0 && length <= body.length {
             true -> {
-                _ = blocks? write_http_json_response(flow, status, @body[0..length]);
+                |responses|::stage(outgoing, status, @body[0..length]);
             },
-            false -> blocks? failed_result(flow)
+            false -> failed_result(outgoing)
         };
     }
 
     machine failed_result(
-        flow: @|net|::ConnectedFlow
-    )
-        blocks?
-    {
-        _ = blocks? write_http_json_response(flow, 500, "{\"success\":false,\"error\":\"Failed to serialize HTTP IPC response.\"}");
+        outgoing: @mutable |responses|::Response
+    ) {
+        |responses|::stage(outgoing, 500, "{\"success\":false,\"error\":\"Failed to serialize HTTP IPC response.\"}");
     }
 
     machine encode_and_release(
@@ -2006,44 +1860,110 @@ machine handle_http_connection(
     }
 }
 
-machine http_ipc_accept_loop(
+machine service_clients(
     this: @mutable HttpIpcServer,
     history: @mutable |event_store|::EventStore,
     engine: @mutable |squalr_engine|::SqualrEngine,
+    table: @mutable |clients|::Table,
     listener: @|net|::ListenerSocket
 )
     reaches |process_authority|::ProcessArguments
-    reaches |net_auth|::NetworkServe + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation + |vm|::OsPageMemory + |wait_wake|::WaitWake + |process_list|::ProcessListHost + |presentation|::WindowManagement + |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation + |unsafe|::RawMemoryRead + |unsafe|::RawMemoryWrite
+    reaches |time_host|::TimeHost + |net_auth|::Network + |net_auth|::NetworkServe + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation + |vm|::OsPageMemory + |wait_wake|::WaitWake + |process_list|::ProcessListHost + |presentation|::WindowManagement + |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation + |unsafe|::RawMemoryRead + |unsafe|::RawMemoryWrite
     blocks?
     terminates?
     crashes? Abort
     crashes? Trap
 {
-    let accepted: |net|::FlowOutcome = blocks? |net|::NetworkService::accept_flow(listener);
-    transition accepted {
-        |net|::FlowOutcome::Ok { flow } -> blocks? http_ipc_serve_one(this, history, engine, listener, flow),
-        |net|::FlowOutcome::Error { .. } -> {}
+    let poll: |connections|::Poll = blocks? |connections|::wait(table, listener);
+    let keep_serving: bool8 = match poll {
+        |connections|::Poll::Ready { accepting } -> {
+            // Finish this poll before accepting. Growing the client table
+            // may replace the native readiness slots.
+            let count: u64 = table.count;
+            blocks? visit(this, history, engine, table, count);
+            match accepting {
+                true -> blocks? |connections|::accept(table, listener),
+                false -> {}
+            };
+            true
+        },
+        |connections|::Poll::Interrupted -> true,
+        |connections|::Poll::Failed -> false
+    };
+    transition keep_serving {
+        true -> blocks? service_clients(this, history, engine, table, listener),
+        false -> {}
     }
-}
 
-machine http_ipc_serve_one(
-    this: @mutable HttpIpcServer,
-    history: @mutable |event_store|::EventStore,
-    engine: @mutable |squalr_engine|::SqualrEngine,
-    listener: @|net|::ListenerSocket,
-    flow: |net|::ConnectedFlow
-)
-    reaches |process_authority|::ProcessArguments
-    reaches |net_auth|::NetworkServe + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation + |vm|::OsPageMemory + |wait_wake|::WaitWake + |process_list|::ProcessListHost + |presentation|::WindowManagement + |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation + |unsafe|::RawMemoryRead + |unsafe|::RawMemoryWrite
-    blocks?
-    terminates?
-    crashes? Abort
-    crashes? Trap
-{
-    blocks? handle_http_connection(this, history, engine, @flow);
-    _ = blocks? |net|::NetworkService::close_flow(flow);
-    transition {
-        _ -> blocks? http_ipc_accept_loop(this, history, engine, listener)
+    machine visit(
+        this: @mutable HttpIpcServer,
+        history: @mutable |event_store|::EventStore,
+        engine: @mutable |squalr_engine|::SqualrEngine,
+        table: @mutable |clients|::Table,
+        remaining: u64
+    )
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        match remaining > 0 {
+            true -> {
+                let index: u64 = remaining - 1;
+                let action: |connections|::Action = blocks? |connections|::advance(table, index);
+                let retain: bool8 = match action {
+                    |connections|::Action::Wait -> true,
+                    |connections|::Action::Close -> false,
+                    |connections|::Action::Dispatch -> blocks? dispatch(this, history, engine, table, index, true),
+                    |connections|::Action::Unavailable -> blocks? dispatch(this, history, engine, table, index, false)
+                };
+                match retain {
+                    true -> {},
+                    false -> blocks? |clients|::remove(table, index)
+                };
+            },
+            false -> {}
+        };
+        transition remaining > 0 {
+            true -> blocks? visit(this, history, engine, table, remaining - 1),
+            false -> {}
+        }
+    }
+
+    machine dispatch(
+        this: @mutable HttpIpcServer,
+        history: @mutable |event_store|::EventStore,
+        engine: @mutable |squalr_engine|::SqualrEngine,
+        table: @mutable |clients|::Table,
+        index: u64,
+        complete: bool8
+    ) -> bool8
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        mutable outgoing: |responses|::Response = |responses|::empty();
+        match complete {
+            true -> {
+                let rows: @[|clients|::Client] = |pages|::as_slice(@table.clients);
+                let bytes: @[u8] = |pages|::as_slice(@table.bytes);
+                match index < rows.length {
+                    true -> {
+                        let start: u64 = rows[index].offset;
+                        let end: u64 = start +| rows[index].used;
+                        let frame: |request_reader|::Request = rows[index].request;
+                        match start <= end && end <= bytes.length {
+                            true -> blocks? handle_request(this, history, engine, @mutable outgoing, @bytes[start..end], frame),
+                            false -> {}
+                        };
+                    },
+                    false -> {}
+                };
+            },
+            false -> |responses|::stage(@mutable outgoing, 500, "{\"success\":false,\"error\":\"Failed to allocate HTTP IPC request.\"}")
+        };
+        |responses|::queue(table, index, move outgoing)
     }
 }
 
@@ -2055,7 +1975,7 @@ public machine http_ipc_server_run(
     bind_addr: @[u8]
 ) -> bool8
     reaches |process_authority|::ProcessArguments
-    reaches |process_authority|::StandardOutput + |process_authority|::StandardError + |net_auth|::Network + |net_auth|::NetworkResolveName + |net_auth|::NetworkServe + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation + |vm|::OsPageMemory + |wait_wake|::WaitWake + |process_list|::ProcessListHost + |presentation|::WindowManagement + |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation + |unsafe|::RawMemoryRead + |unsafe|::RawMemoryWrite
+    reaches |process_authority|::StandardOutput + |process_authority|::StandardError + |time_host|::TimeHost + |net_auth|::Network + |net_auth|::NetworkResolveName + |net_auth|::NetworkServe + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataQuery + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::DirectoryEnumeration + |filesystem_authority|::FilesystemNamespaceMutation + |vm|::OsPageMemory + |wait_wake|::WaitWake + |process_list|::ProcessListHost + |presentation|::WindowManagement + |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation + |unsafe|::RawMemoryRead + |unsafe|::RawMemoryWrite
     blocks?
     terminates?
     crashes? Abort
@@ -2126,7 +2046,7 @@ public machine http_ipc_server_run(
     {
         let bound: |net|::ListenerOutcome = blocks? |net|::NetworkService::bind_listener(address, 16);
         transition bound {
-            |net|::ListenerOutcome::Ok { listener } -> blocks? serve_loop(this, engine, bind_addr, listener),
+            |net|::ListenerOutcome::Ok { listener } -> blocks? serve_loop(this, engine, listener),
             |net|::ListenerOutcome::Error { .. } -> fail_bind(bind_addr, "Failed to bind HTTP IPC server listener.")
         }
     }
@@ -2134,8 +2054,27 @@ public machine http_ipc_server_run(
     machine serve_loop(
         this: @mutable HttpIpcServer,
         engine: @mutable |squalr_engine|::SqualrEngine,
-        bind_addr: @[u8],
         listener: |net|::ListenerSocket
+    ) -> bool8
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        mutable listening: |net|::ListenerSocket = listener;
+        let enabled: bool8 = |readiness|::Readiness::set_nonblocking(@mutable listening.socket, true);
+        let served: bool8 = match enabled {
+            true -> blocks? with_history(this, engine, @listening),
+            false -> false
+        };
+        _ = blocks? |net|::NetworkService::close_listener(listening);
+        served
+    }
+
+    machine with_history(
+        this: @mutable HttpIpcServer,
+        engine: @mutable |squalr_engine|::SqualrEngine,
+        listener: @|net|::ListenerSocket
     ) -> bool8
         blocks?
         terminates?
@@ -2146,14 +2085,37 @@ public machine http_ipc_server_run(
         let served: bool8 = match allocation {
             |pages|::ZeroedAllocation::<u8>::Ready { storage } -> {
                 mutable history: |event_store|::EventStore = |event_store|::open(move storage);
-                |console|::Console::write_line("HTTP IPC server listening.");
-                blocks? http_ipc_accept_loop(this, @mutable history, engine, @listener);
+                let result: bool8 = blocks? start(this, @mutable history, engine, listener);
                 |event_store|::close(move history);
-                true
+                result
             },
             |pages|::ZeroedAllocation::<u8>::Failed -> false
         };
-        _ = blocks? |net|::NetworkService::close_listener(listener);
+        served
+    }
+
+    machine start(
+        this: @mutable HttpIpcServer,
+        history: @mutable |event_store|::EventStore,
+        engine: @mutable |squalr_engine|::SqualrEngine,
+        listener: @|net|::ListenerSocket
+    ) -> bool8
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        let allocation: |clients|::Allocation = |clients|::allocate(16);
+        let served: bool8 = match allocation {
+            |clients|::Allocation::Ready { table } -> {
+                mutable active: |clients|::Table = move table;
+                |console|::Console::write_line("HTTP IPC server listening.");
+                blocks? service_clients(this, history, engine, @mutable active, listener);
+                blocks? |clients|::close(move active);
+                true
+            },
+            |clients|::Allocation::Failed -> false
+        };
         served
     }
 }

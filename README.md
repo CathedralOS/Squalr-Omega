@@ -296,6 +296,33 @@ omega build --profile http_results --compare-tests --build-dir build/http-result
 
 On Windows run `build/http-results/squalr_cli_http_results.exe`.
 
+To test the listener, build the CLI and the native loopback client.
+Use an unused local port. Run the last command in a second terminal
+while the server is running.
+
+```bash
+omega build --build-dir build/http-server squalr-cli/build.omg
+omega build --build-dir build/http-client tools/verify-http/build.omg
+./build/http-server/squalr_cli --http-ipc 127.0.0.1:51883
+omega run --profile check --run-allow ProgramLaunch \
+  --run-directories-readonly ./build/http-client::/bin \
+  tools/verify-http/build.omg -- 51883
+```
+
+On Windows start `build/http-server/squalr_cli.exe`. Pass `SystemRoot` to
+the check so the native client can load Winsock providers in the launcher's
+cleared environment. In a second PowerShell window run
+
+```powershell
+omega run --profile check --run-allow ProgramLaunch --run-directories-readonly ./build/http-client::/bin tools/verify-http/build.omg -- 51883 "$env:SystemRoot"
+```
+
+The check launches the native client with a 75-second timeout. It starts
+21 health requests and completes them in reverse order. It then waits
+for one connection to time out while another sends a command in parts.
+Expect about 30 seconds for the timeout check. Stop the server after
+the test.
+
 The project property tests clone, rename, save and reload an item that
 contains a union and an empty struct. They also cover escaped Unicode
 names, missing and duplicate fields, and the 64-field limit. They load

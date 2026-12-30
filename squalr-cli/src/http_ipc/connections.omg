@@ -1,0 +1,316 @@
+use {omega}/language/core/authority/network_authority.omg as network;
+use {omega}/language/core/math/nat.omg;
+use {system}/network/network.omg as net;
+use {system}/network/readiness.omg;
+use {system}/time/time.omg;
+use {system}/time/time_host.omg;
+use {system}/virtual_memory/pages.omg;
+use {system}/virtual_memory/virtual_memory.omg as vm;
+use src/http_ipc/client_table.omg as clients;
+use src/http_ipc/request_reader.omg as reader;
+
+public data Poll {
+    case Ready(accepting: bool8);
+    case Interrupted;
+    case Failed;
+}
+
+public data Action [copy] {
+    case Wait;
+    case Dispatch;
+    case Close;
+    case Unavailable;
+}
+
+machine milliseconds(
+) -> u64
+    reaches |time_host|::TimeHost
+{
+    let now: |time|::Instant = |time|::instant_now();
+    let fraction: u64 = now.subsecond_nanoseconds as u64;
+    (now.seconds *| 1000) +| (fraction / 1000000)
+}
+
+public machine accept(
+    table: @mutable |clients|::Table,
+    listener: @|net|::ListenerSocket
+)
+    reaches |network|::NetworkServe + |network|::Network + |vm|::OsPageMemory + |time_host|::TimeHost
+    blocks?
+    crashes? Abort
+    crashes? Trap
+{
+    let accepted: |net|::FlowOutcome = blocks? |net|::NetworkService::accept_flow(listener);
+    match accepted {
+        |net|::FlowOutcome::Ok { flow } -> {
+            mutable client: |net|::ConnectedFlow = flow;
+            let ready: bool8 = |readiness|::Readiness::set_nonblocking(@mutable client.socket, true);
+            match ready {
+                true -> {
+                    let now: u64 = milliseconds();
+                    blocks? |clients|::insert(table, client, now);
+                },
+                false -> {
+                    _ = blocks? |net|::NetworkService::close_flow(client);
+                }
+            };
+        },
+        |net|::FlowOutcome::Error { .. } -> {}
+    };
+}
+
+public machine wait(
+    table: @mutable |clients|::Table,
+    listener: @|net|::ListenerSocket
+) -> Poll
+    reaches |network|::Network + |time_host|::TimeHost
+    blocks?
+{
+    let count: u64 = table.count;
+    let rows: @[|clients|::Client] = |pages|::as_slice(@table.clients);
+    let watches: @mutable [|readiness|::Slot] = |pages|::as_mut_slice(@mutable table.watches);
+    transition count < watches.length && count <= rows.length {
+        true -> blocks? prepare(listener, @rows[0..count], @mutable watches[0..count + 1]),
+        false -> Poll::Failed
+    }
+
+    machine prepare(
+        listener: @|net|::ListenerSocket,
+        rows: @[|clients|::Client],
+        watches: @mutable [|readiness|::Slot]
+    ) -> Poll
+        requires watches.length > 0
+        blocks?
+    {
+        let watching: bool8 = |readiness|::Readiness::watch(watches, 0, @listener.socket, true, false);
+        let now: u64 = milliseconds();
+        let timeout: u32 = register(rows, watches, now, 0, 2147483647);
+        transition watching && timeout <= 2147483647 {
+            true -> blocks? poll(watches, timeout),
+            false -> Poll::Failed
+        }
+    }
+
+    machine register(
+        rows: @[|clients|::Client],
+        watches: @mutable [|readiness|::Slot],
+        now: u64,
+        index: u64,
+        timeout: u32
+    ) -> u32
+        terminates by (index, rows.length) -> |nat|::Nat::BoundedDistance
+    {
+        let slot: u64 = index +| 1;
+        let next: u32 = match index < rows.length && slot < watches.length {
+            true -> {
+                let client: @|clients|::Client = @rows[index];
+                let active: bool8 = |readiness|::Readiness::watch(watches, slot, @client.flow.socket, !client.writing, client.writing);
+                let remaining: u32 = |reader|::remaining_ms(client.last_read, now);
+                match {
+                    !active -> 4294967295,
+                    !client.writing && remaining < timeout -> remaining,
+                    _ -> timeout
+                }
+            },
+            false -> timeout
+        };
+        transition index < rows.length && next <= 2147483647 {
+            true -> register(rows, watches, now, index + 1, next),
+            false -> next
+        }
+    }
+
+    machine poll(
+        watches: @mutable [|readiness|::Slot],
+        timeout: u32
+    ) -> Poll
+        requires watches.length > 0
+        blocks?
+    {
+        let result: |net|::TransferOutcome = blocks? |readiness|::Readiness::wait(watches, timeout);
+        let decision: Poll = match result {
+            |net|::TransferOutcome::Ok { .. } -> {
+                let listener: |readiness|::Events = |readiness|::Readiness::events(watches, 0);
+                match listener.failed || listener.closed {
+                    true -> Poll::Failed,
+                    false -> Poll::Ready { accepting: listener.readable }
+                }
+            },
+            |net|::TransferOutcome::Error { kind } -> {
+                match kind {
+                    |net|::NetworkErrorKind::Interrupted -> Poll::Interrupted,
+                    _ -> Poll::Failed
+                }
+            }
+        };
+        decision
+    }
+}
+
+public machine advance(
+    table: @mutable |clients|::Table,
+    index: u64
+) -> Action
+    reaches |network|::NetworkReceive + |network|::NetworkSend + |vm|::OsPageMemory + |time_host|::TimeHost
+    blocks?
+    crashes? Abort
+    crashes? Trap
+{
+    let slot: u64 = index +| 1;
+    let now: u64 = milliseconds();
+    let watches: @[|readiness|::Slot] = |pages|::as_slice(@table.watches);
+    let rows: @[|clients|::Client] = |pages|::as_slice(@table.clients);
+    let action: Action = match index < table.count && index < rows.length && slot < watches.length {
+        true -> {
+            let writing: bool8 = rows[index].writing;
+            let needed: u64 = rows[index].used +| 1;
+            let last_read: u64 = rows[index].last_read;
+            let remaining: u32 = |reader|::remaining_ms(last_read, now);
+            let flags: |readiness|::Events = |readiness|::Readiness::events(watches, slot);
+            match {
+                !writing && flags.readable -> blocks? receive(table, index, needed),
+                writing && flags.writable -> blocks? transmit(table, index),
+                flags.failed || flags.closed || (!writing && remaining == 0) -> Action::Close,
+                _ -> Action::Wait
+            }
+        },
+        false -> Action::Close
+    };
+    action
+}
+
+machine transfer_error(
+    kind: |net|::NetworkErrorKind
+) -> Action {
+    transition kind {
+        |net|::NetworkErrorKind::WouldBlock -> Action::Wait,
+        |net|::NetworkErrorKind::Interrupted -> Action::Wait,
+        _ -> Action::Close
+    }
+}
+
+// Each ready socket gets one transfer per turn. An incomplete message
+// or a full send buffer returns to the poll loop without blocking peers.
+machine transmit(
+    table: @mutable |clients|::Table,
+    index: u64
+) -> Action
+    reaches |network|::NetworkSend
+    blocks?
+{
+    let rows: @mutable [|clients|::Client] = |pages|::as_mut_slice(@mutable table.clients);
+    let bytes: @[u8] = |pages|::as_slice(@table.bytes);
+    transition index < rows.length {
+        true -> blocks? send(@mutable rows[index], bytes),
+        false -> Action::Close
+    }
+
+    machine send(
+        client: @mutable |clients|::Client,
+        bytes: @[u8]
+    ) -> Action
+        blocks?
+    {
+        let start: u64 = client.offset +| client.sent;
+        let end: u64 = client.offset +| client.used;
+        let action: Action = match start < end && end <= bytes.length {
+            true -> {
+                let result: |net|::TransferOutcome = blocks? |net|::NetworkService::send_flow(@client.flow, @bytes[start..end]);
+                match result {
+                    |net|::TransferOutcome::Ok { count } -> {
+                        client.sent = client.sent +| count;
+                        match count > 0 && client.sent < client.used {
+                            true -> Action::Wait,
+                            false -> Action::Close
+                        }
+                    },
+                    |net|::TransferOutcome::Error { kind } -> transfer_error(kind)
+                }
+            },
+            false -> Action::Close
+        };
+        action
+    }
+}
+
+machine receive(
+    table: @mutable |clients|::Table,
+    index: u64,
+    needed: u64
+) -> Action
+    reaches |network|::NetworkReceive + |vm|::OsPageMemory + |time_host|::TimeHost
+    blocks?
+    crashes? Abort
+    crashes? Trap
+{
+    let available: bool8 = |clients|::reserve(table, index, needed);
+    let rows: @mutable [|clients|::Client] = |pages|::as_mut_slice(@mutable table.clients);
+    let bytes: @mutable [u8] = |pages|::as_mut_slice(@mutable table.bytes);
+    transition available && index < rows.length {
+        true -> blocks? read(@mutable rows[index], bytes),
+        false -> Action::Unavailable
+    }
+
+    machine read(
+        client: @mutable |clients|::Client,
+        bytes: @mutable [u8]
+    ) -> Action
+        blocks?
+    {
+        let start: u64 = client.offset;
+        let capacity: u64 = client.capacity;
+        let length: u64 = client.request.length;
+        let limit: u64 = match length > 0 && length < capacity {
+            true -> length,
+            false -> capacity
+        };
+        transition start <= bytes.length && limit <= bytes.length - start && client.used < limit {
+            true -> blocks? fill(client, @mutable bytes[start..start + limit]),
+            false -> Action::Close
+        }
+    }
+
+    machine fill(
+        client: @mutable |clients|::Client,
+        bytes: @mutable [u8]
+    ) -> Action
+        blocks?
+    {
+        let used: u64 = client.used;
+        let action: Action = match used < bytes.length {
+            true -> {
+                let end: u64 = bytes.length;
+                let available: u64 = end - used;
+                let result: |net|::TransferOutcome = blocks? |net|::NetworkService::receive_flow(@client.flow, @mutable bytes[used..end], available);
+                match result {
+                    |net|::TransferOutcome::Ok { count } -> {
+                        match count > 0 && count <= bytes.length - used {
+                            true -> inspect(client, @bytes[0..used + count], used),
+                            false -> Action::Close
+                        }
+                    },
+                    |net|::TransferOutcome::Error { kind } -> transfer_error(kind)
+                }
+            },
+            false -> Action::Close
+        };
+        action
+    }
+
+    machine inspect(
+        client: @mutable |clients|::Client,
+        bytes: @[u8],
+        previous: u64
+    ) -> Action
+        requires previous <= bytes.length
+    {
+        client.last_read = milliseconds();
+        client.used = bytes.length;
+        let progress: |reader|::Progress = |reader|::advance(@mutable client.request, bytes, previous);
+        transition progress {
+            |reader|::Progress::Complete -> Action::Dispatch,
+            |reader|::Progress::Pending -> Action::Wait,
+            |reader|::Progress::Rejected -> Action::Close
+        }
+    }
+}
