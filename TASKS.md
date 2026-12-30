@@ -15,8 +15,7 @@ and upstream.json.
 - **CLI-INPUT-PARITY.** Preserve OS error details on stdin read failures,
   HTTP name resolution and listener bind failures. Lift remaining
   command-specific token limits, symbolic struct bounds and field error
-  length limits. Remove the 64-reference and 512-byte target path limits
-  from project item add requests.
+  length limits.
   Lift the five-comparison and four-type limits on element scan requests
   and their per-type execution plans.
   Verify command-specific request construction against the pinned definitions.

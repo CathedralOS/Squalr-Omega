@@ -1609,10 +1609,15 @@ item types take precedence over filename extensions. An out-of-project
 selection falls back to the item root. The port rejects parent components
 inside the item path to avoid walking outside that root during creation.
 
-The shared parser consumes the expanded flags to the end of the line.
-The Omega request holds 64 references and 512 bytes of target path.
-Exceeding either bound rejects the whole command. Rust uses a vector and
-an optional path without those fixed limits.
+The [Rust request](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/commands/project_items/add/project_items_add_request.rs)
+owns a vector and an optional path. Omega borrows both for synchronous
+dispatch. The CLI and Output size reference storage from the argument
+count and keep the decoded path in the command's word buffer. Output
+retains the submitted line in history until dispatch. Scanner and TUI
+actions borrow their selected rows directly. The project store still has
+a 256-item limit and 512-byte path buffers. The command can carry longer
+paths, but a destination that cannot fit in the project store fails
+before any items are written.
 
 The [value editor](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/results/element_scanner_results_action_bar_view.rs#L209-L279)
 has a separate draft and numeric format. It validates against the visible
