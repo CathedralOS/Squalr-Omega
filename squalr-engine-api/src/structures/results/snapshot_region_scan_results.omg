@@ -659,8 +659,7 @@ public machine page_element_of(
     }
 }
 
-// Page results buffer — bounded at 64 (the CLI page surface is 22; extra
-// results on the final page drop off, a named deviation from Vec growth).
+// Inline structural probes and small page windows.
 public data PageElementList {
     page_elements: [PageElement; 64];
     element_count: u64;
@@ -817,9 +816,9 @@ public machine snapshot_region_scan_results_probe_cursor(
     ) -> CursorProbe
         requires 0 <= collection_index && collection_index < 4
     {
-        let collection: |snapshot_region_filter_collection|::SnapshotRegionFilterCollection = |snapshot_region_filter_collection|::snapshot_region_filter_collection_clone(@this.snapshot_region_filter_collections[collection_index]);
+        let collection: @|snapshot_region_filter_collection|::SnapshotRegionFilterCollection = @this.snapshot_region_filter_collections[collection_index];
         transition cursor.filter_index < collection.filter_count && cursor.filter_index < 64 {
-            true -> locate(this, @collection, cursor.filter_index, cursor.element_index, collection_index),
+            true -> locate(this, collection, cursor.filter_index, cursor.element_index, collection_index),
             false -> (cursor_probe_inactive())
         }
     }
@@ -888,9 +887,9 @@ machine snapshot_region_scan_results_advance_cursor(
         crashes? Abort
     {
         let cursor: ResultCursor = merge_cursors_get_cursor(cursors, owner);
-        let collection: |snapshot_region_filter_collection|::SnapshotRegionFilterCollection = |snapshot_region_filter_collection|::snapshot_region_filter_collection_clone(@this.snapshot_region_filter_collections[owner]);
+        let collection: @|snapshot_region_filter_collection|::SnapshotRegionFilterCollection = @this.snapshot_region_filter_collections[owner];
         transition cursor.filter_index < collection.filter_count && cursor.filter_index < 64 {
-            true -> within(this, @collection, cursors, owner, cursor),
+            true -> within(this, collection, cursors, owner, cursor),
             false -> finish(this, cursors, owner, cursor)
         }
     }
@@ -1920,8 +1919,7 @@ public data StructuralResult {
     case Missing;
 }
 
-// Bounded valued-result carrier for the materialization paths — same 64-slot
-// bound as PageElementList (named deviation; the CLI page surface is 22).
+// Local window for snapshot consumers that use an inline page.
 public data ScanResultValuedList {
     valued_results: [|scan_result_valued|::ScanResultValued; 64];
     result_count: u64;
@@ -2204,11 +2202,155 @@ public machine snapshot_region_scan_results_get_structural_scan_result(
     }
 }
 
-// Upstream `get_scan_results_page` — BOTH upstream branches share this
-// merge: every non-empty collection seeds a flagged cursor, each merged
-// element consumes one global result index regardless of selection, and
-// only selected+untombstoned elements emit. With an empty tombstone set
-// this reduces to upstream's structural path verbatim.
+// A page read owns one cursor per type. Keep it alive across emitted rows
+// so a large page traverses the merged stream only once. Global indices
+// advance for every candidate, whereas the offset counts visible rows.
+public data RegionPageCursor {
+    merge: MergeCursors;
+    global_index: u64;
+    remaining: u64;
+    skip: u64;
+}
+
+public machine region_page_cursor(
+    this: @SnapshotRegionScanResults,
+    types: @|snapshot_region|::DataTypeRefSet,
+    base: u64,
+    skip: u64
+) -> RegionPageCursor
+    crashes? Abort
+{
+    mutable merge: MergeCursors = merge_cursors_unfinished();
+    seed(this, types, @mutable merge, 0);
+    let count: u64 = snapshot_region_scan_results_get_number_of_results(this);
+    RegionPageCursor {
+        merge: merge,
+        global_index: base,
+        remaining: count,
+        skip: skip
+    }
+
+    machine seed(
+        this: @SnapshotRegionScanResults,
+        types: @|snapshot_region|::DataTypeRefSet,
+        merge: @mutable MergeCursors,
+        position: u64
+    )
+        requires position <= 4
+        terminates by 4u64 - position
+    {
+        match position < this.collection_count && position < 4 {
+            true -> {
+                let selected: bool8 = snapshot_region_scan_results_is_data_type_in_set(@this.snapshot_region_filter_collections[position].data_type_ref, types);
+                merge.cursors[position].selected = selected;
+            },
+            false -> {}
+        };
+        transition position < this.collection_count && position < 4 {
+            true -> seed(this, types, merge, position + 1),
+            false -> {}
+        }
+    }
+}
+
+public machine next_region_result(
+    this: @SnapshotRegionScanResults,
+    region: @|snapshot_region|::SnapshotRegion,
+    deleted: @|deleted_scan_result_index_set|::DeletedScanResultIndexSet,
+    reader: @mutable RegionPageCursor
+) -> StructuralResult
+    crashes? Abort
+{
+    let remaining: u64 = reader.remaining;
+    transition {
+        _ -> step(this, region, deleted, reader, remaining)
+    }
+
+    machine step(
+        this: @SnapshotRegionScanResults,
+        region: @|snapshot_region|::SnapshotRegion,
+        deleted: @|deleted_scan_result_index_set|::DeletedScanResultIndexSet,
+        reader: @mutable RegionPageCursor,
+        remaining: u64
+    ) -> StructuralResult
+        terminates by remaining
+        crashes? Abort
+    {
+        transition remaining > 0 {
+            true -> probe(this, region, deleted, reader, remaining),
+            false -> StructuralResult::Missing
+        }
+    }
+
+    machine probe(
+        this: @SnapshotRegionScanResults,
+        region: @|snapshot_region|::SnapshotRegion,
+        deleted: @|deleted_scan_result_index_set|::DeletedScanResultIndexSet,
+        reader: @mutable RegionPageCursor,
+        remaining: u64
+    ) -> StructuralResult
+        requires remaining > 0
+        terminates by remaining
+        crashes? Abort
+    {
+        let best: CursorProbe = next_merged_candidate(this, @reader.merge);
+        transition best.active && best.owner < 4 {
+            true -> consume(this, region, deleted, reader, remaining, best.owner, best.address),
+            false -> StructuralResult::Missing
+        }
+    }
+
+    machine consume(
+        this: @SnapshotRegionScanResults,
+        region: @|snapshot_region|::SnapshotRegion,
+        deleted: @|deleted_scan_result_index_set|::DeletedScanResultIndexSet,
+        reader: @mutable RegionPageCursor,
+        remaining: u64,
+        owner: u64,
+        address: u64
+    ) -> StructuralResult
+        requires remaining > 0 && owner < 4
+        terminates by remaining
+        crashes? Abort
+    {
+        let cursor: ResultCursor = merge_cursors_get_cursor(@reader.merge, owner);
+        let index: u64 = reader.global_index;
+        let visible: bool8 = cursor.selected && !|deleted_scan_result_index_set|::deleted_scan_result_index_set_contains(deleted, index);
+        let emit: bool8 = visible && reader.skip == 0;
+        match visible && reader.skip > 0 {
+            true -> {
+                reader.skip = reader.skip - 1;
+            },
+            false -> {}
+        };
+        reader.remaining = remaining - 1;
+        reader.global_index = index +| 1;
+        snapshot_region_scan_results_advance_cursor(this, @mutable reader.merge, owner);
+        transition emit {
+            true -> materialize(this, region, owner, address, index, cursor),
+            false -> step(this, region, deleted, reader, remaining - 1)
+        }
+    }
+
+    machine materialize(
+        this: @SnapshotRegionScanResults,
+        region: @|snapshot_region|::SnapshotRegion,
+        owner: u64,
+        address: u64,
+        index: u64,
+        cursor: ResultCursor
+    ) -> StructuralResult
+        requires owner < 4
+        crashes? Abort
+    {
+        let data_type: |data_type_ref|::DataTypeRef = |data_type_ref|::data_type_ref_clone(@this.snapshot_region_filter_collections[owner].data_type_ref);
+        let element: PageElement = page_element_of(address, owner, cursor.filter_index, cursor.element_index, data_type);
+        let valued: |scan_result_valued|::ScanResultValued = snapshot_region_scan_results_build_scan_result(this, region, index, @element);
+        StructuralResult::Found { valued_result: valued }
+    }
+}
+
+// Inline adapter for consumers that supply a fixed row window.
 public machine snapshot_region_scan_results_get_scan_results_page(
     this: @SnapshotRegionScanResults,
     snapshot_region: @|snapshot_region|::SnapshotRegion,
@@ -2220,591 +2362,48 @@ public machine snapshot_region_scan_results_get_scan_results_page(
 ) -> ScanResultValuedList
     crashes? Abort
 {
-    mutable page_results: ScanResultValuedList = scan_result_valued_list_empty();
-    mutable cursors: MergeCursors = merge_cursors_unfinished();
-    transition page_size > 0 {
-        true ->
-            seed(
-                this,
-                0,
-                @mutable cursors,
-                snapshot_region,
-                filtered_data_types,
-                region_global_scan_result_index_base,
-                filtered_scan_result_index_offset,
-                page_size,
-                deleted_scan_result_indices,
-                @mutable page_results
-            ),
-        false -> (scan_result_valued_list_empty())
-    }
+    mutable reader: RegionPageCursor = region_page_cursor(this, filtered_data_types, region_global_scan_result_index_base, filtered_scan_result_index_offset);
+    mutable output: ScanResultValuedList = scan_result_valued_list_empty();
+    fill(this, snapshot_region, deleted_scan_result_indices, @mutable reader, @mutable output, page_size);
+    output
 
-    machine seed(
+    machine fill(
         this: @SnapshotRegionScanResults,
-        position: u64,
-        cursors: @mutable MergeCursors,
-        snapshot_region: @|snapshot_region|::SnapshotRegion,
-        filtered_data_types: @|snapshot_region|::DataTypeRefSet,
-        next_global_result_index: u64,
-        visible_results_to_skip: u64,
-        remaining_page_capacity: u64,
-        deleted_scan_result_indices: @|deleted_scan_result_index_set|::DeletedScanResultIndexSet,
-        page_results: @mutable ScanResultValuedList
-    ) -> ScanResultValuedList
-        terminates by (position, 4u64) -> |nat|::Nat::BoundedDistance
+        region: @|snapshot_region|::SnapshotRegion,
+        deleted: @|deleted_scan_result_index_set|::DeletedScanResultIndexSet,
+        reader: @mutable RegionPageCursor,
+        output: @mutable ScanResultValuedList,
+        capacity: u64
+    )
+        terminates by capacity
         crashes? Abort
     {
-        transition position < this.collection_count && position < 4 {
-            true ->
-                seed_one(
-                    this,
-                    position,
-                    cursors,
-                    snapshot_region,
-                    filtered_data_types,
-                    next_global_result_index,
-                    visible_results_to_skip,
-                    remaining_page_capacity,
-                    deleted_scan_result_indices,
-                    page_results
-                ),
-            false ->
-                begin_merge(
-                    this,
-                    cursors,
-                    snapshot_region,
-                    filtered_data_types,
-                    next_global_result_index,
-                    visible_results_to_skip,
-                    remaining_page_capacity,
-                    deleted_scan_result_indices,
-                    page_results
-                )
+        transition capacity > 0 && output.result_count < 64 {
+            true -> read(this, region, deleted, reader, output, capacity),
+            false -> {}
         }
     }
 
-    machine begin_merge(
+    machine read(
         this: @SnapshotRegionScanResults,
-        cursors: @mutable MergeCursors,
-        snapshot_region: @|snapshot_region|::SnapshotRegion,
-        filtered_data_types: @|snapshot_region|::DataTypeRefSet,
-        next_global_result_index: u64,
-        visible_results_to_skip: u64,
-        remaining_page_capacity: u64,
-        deleted_scan_result_indices: @|deleted_scan_result_index_set|::DeletedScanResultIndexSet,
-        page_results: @mutable ScanResultValuedList
-    ) -> ScanResultValuedList
+        region: @|snapshot_region|::SnapshotRegion,
+        deleted: @|deleted_scan_result_index_set|::DeletedScanResultIndexSet,
+        reader: @mutable RegionPageCursor,
+        output: @mutable ScanResultValuedList,
+        capacity: u64
+    )
+        requires capacity > 0
+        terminates by capacity
         crashes? Abort
     {
-        let remaining: u64 = snapshot_region_scan_results_get_number_of_results(this);
-        step(
-            this,
-            cursors,
-            snapshot_region,
-            filtered_data_types,
-            next_global_result_index,
-            visible_results_to_skip,
-            remaining_page_capacity,
-            remaining,
-            deleted_scan_result_indices,
-            page_results
-        )
-    }
-
-    machine seed_one(
-        this: @SnapshotRegionScanResults,
-        position: u64,
-        cursors: @mutable MergeCursors,
-        snapshot_region: @|snapshot_region|::SnapshotRegion,
-        filtered_data_types: @|snapshot_region|::DataTypeRefSet,
-        next_global_result_index: u64,
-        visible_results_to_skip: u64,
-        remaining_page_capacity: u64,
-        deleted_scan_result_indices: @|deleted_scan_result_index_set|::DeletedScanResultIndexSet,
-        page_results: @mutable ScanResultValuedList
-    ) -> ScanResultValuedList
-        requires 0 <= position && position < 4
-        terminates by (position, 4u64) -> |nat|::Nat::BoundedDistance
-        crashes? Abort
-    {
-        let collection: |snapshot_region_filter_collection|::SnapshotRegionFilterCollection = |snapshot_region_filter_collection|::snapshot_region_filter_collection_clone(@this.snapshot_region_filter_collections[position]);
-        let selected: bool8 = snapshot_region_scan_results_is_data_type_in_set(@collection.data_type_ref, filtered_data_types);
-        transition collection.filter_count > 0 {
-            true ->
-                plant(
-                    this,
-                    position,
-                    selected,
-                    cursors,
-                    snapshot_region,
-                    filtered_data_types,
-                    next_global_result_index,
-                    visible_results_to_skip,
-                    remaining_page_capacity,
-                    deleted_scan_result_indices,
-                    page_results
-                ),
-            false ->
-                seed(
-                    this,
-                    position + 1,
-                    cursors,
-                    snapshot_region,
-                    filtered_data_types,
-                    next_global_result_index,
-                    visible_results_to_skip,
-                    remaining_page_capacity,
-                    deleted_scan_result_indices,
-                    page_results
-                )
-        }
-    }
-
-    machine plant(
-        this: @SnapshotRegionScanResults,
-        position: u64,
-        selected: bool8,
-        cursors: @mutable MergeCursors,
-        snapshot_region: @|snapshot_region|::SnapshotRegion,
-        filtered_data_types: @|snapshot_region|::DataTypeRefSet,
-        next_global_result_index: u64,
-        visible_results_to_skip: u64,
-        remaining_page_capacity: u64,
-        deleted_scan_result_indices: @|deleted_scan_result_index_set|::DeletedScanResultIndexSet,
-        page_results: @mutable ScanResultValuedList
-    ) -> ScanResultValuedList
-        requires 0 <= position && position < 4
-        terminates by (position, 4u64) -> |nat|::Nat::BoundedDistance
-        crashes? Abort
-    {
-        let cursor: ResultCursor = result_cursor_active(position, selected);
-        merge_cursors_set_cursor(cursors, position, @cursor);
-        transition {
-            _ ->
-                seed(
-                    this,
-                    position + 1,
-                    cursors,
-                    snapshot_region,
-                    filtered_data_types,
-                    next_global_result_index,
-                    visible_results_to_skip,
-                    remaining_page_capacity,
-                    deleted_scan_result_indices,
-                    page_results
-                )
-        }
-    }
-
-    machine step(
-        this: @SnapshotRegionScanResults,
-        cursors: @mutable MergeCursors,
-        snapshot_region: @|snapshot_region|::SnapshotRegion,
-        filtered_data_types: @|snapshot_region|::DataTypeRefSet,
-        next_global_result_index: u64,
-        visible_results_to_skip: u64,
-        remaining_page_capacity: u64,
-        remaining: u64,
-        deleted_scan_result_indices: @|deleted_scan_result_index_set|::DeletedScanResultIndexSet,
-        page_results: @mutable ScanResultValuedList
-    ) -> ScanResultValuedList
-        terminates by remaining
-        crashes? Abort
-    {
-        transition remaining_page_capacity > 0 && remaining > 0 {
-            true ->
-                probe(
-                    this,
-                    cursors,
-                    snapshot_region,
-                    filtered_data_types,
-                    next_global_result_index,
-                    visible_results_to_skip,
-                    remaining_page_capacity,
-                    remaining,
-                    deleted_scan_result_indices,
-                    page_results
-                ),
-            false -> (scan_result_valued_list_clone(page_results))
-        }
-    }
-
-    machine probe(
-        this: @SnapshotRegionScanResults,
-        cursors: @mutable MergeCursors,
-        snapshot_region: @|snapshot_region|::SnapshotRegion,
-        filtered_data_types: @|snapshot_region|::DataTypeRefSet,
-        next_global_result_index: u64,
-        visible_results_to_skip: u64,
-        remaining_page_capacity: u64,
-        remaining: u64,
-        deleted_scan_result_indices: @|deleted_scan_result_index_set|::DeletedScanResultIndexSet,
-        page_results: @mutable ScanResultValuedList
-    ) -> ScanResultValuedList
-        requires remaining > 0
-        terminates by remaining
-        crashes? Abort
-    {
-        let best: CursorProbe = next_merged_candidate(this, cursors);
-        transition best.active {
-            true ->
-                merged(
-                    this,
-                    best,
-                    cursors,
-                    snapshot_region,
-                    filtered_data_types,
-                    next_global_result_index,
-                    visible_results_to_skip,
-                    remaining_page_capacity,
-                    remaining,
-                    deleted_scan_result_indices,
-                    page_results
-                ),
-            false -> (scan_result_valued_list_clone(page_results))
-        }
-    }
-
-    machine merged(
-        this: @SnapshotRegionScanResults,
-        best: CursorProbe,
-        cursors: @mutable MergeCursors,
-        snapshot_region: @|snapshot_region|::SnapshotRegion,
-        filtered_data_types: @|snapshot_region|::DataTypeRefSet,
-        next_global_result_index: u64,
-        visible_results_to_skip: u64,
-        remaining_page_capacity: u64,
-        remaining: u64,
-        deleted_scan_result_indices: @|deleted_scan_result_index_set|::DeletedScanResultIndexSet,
-        page_results: @mutable ScanResultValuedList
-    ) -> ScanResultValuedList
-        requires remaining > 0
-        terminates by remaining
-        crashes? Abort
-    {
-        let cursor: ResultCursor = merge_cursors_get_cursor(cursors, best.owner);
-        transition cursor.selected {
-            true ->
-                selected(
-                    this,
-                    best,
-                    cursors,
-                    snapshot_region,
-                    filtered_data_types,
-                    next_global_result_index,
-                    visible_results_to_skip,
-                    remaining_page_capacity,
-                    remaining,
-                    deleted_scan_result_indices,
-                    page_results
-                ),
-            false ->
-                pass(
-                    this,
-                    best,
-                    cursors,
-                    snapshot_region,
-                    filtered_data_types,
-                    next_global_result_index,
-                    visible_results_to_skip,
-                    remaining_page_capacity,
-                    remaining,
-                    deleted_scan_result_indices,
-                    page_results
-                )
-        }
-    }
-
-    // Unselected collections still consume global result-index space —
-    // upstream advances them by the consecutive batch; the port steps one
-    // element at a time to the same merged order.
-    machine pass(
-        this: @SnapshotRegionScanResults,
-        best: CursorProbe,
-        cursors: @mutable MergeCursors,
-        snapshot_region: @|snapshot_region|::SnapshotRegion,
-        filtered_data_types: @|snapshot_region|::DataTypeRefSet,
-        next_global_result_index: u64,
-        visible_results_to_skip: u64,
-        remaining_page_capacity: u64,
-        remaining: u64,
-        deleted_scan_result_indices: @|deleted_scan_result_index_set|::DeletedScanResultIndexSet,
-        page_results: @mutable ScanResultValuedList
-    ) -> ScanResultValuedList
-        requires remaining > 0
-        terminates by remaining
-        crashes? Abort
-    {
-        snapshot_region_scan_results_advance_cursor(this, cursors, best.owner);
-        transition {
-            _ ->
-                step(
-                    this,
-                    cursors,
-                    snapshot_region,
-                    filtered_data_types,
-                    ((next_global_result_index as u64 + |numeric_policy|::Saturating) + (1 as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating,
-                    visible_results_to_skip,
-                    remaining_page_capacity,
-                    remaining - 1,
-                    deleted_scan_result_indices,
-                    page_results
-                )
-        }
-    }
-
-    machine selected(
-        this: @SnapshotRegionScanResults,
-        best: CursorProbe,
-        cursors: @mutable MergeCursors,
-        snapshot_region: @|snapshot_region|::SnapshotRegion,
-        filtered_data_types: @|snapshot_region|::DataTypeRefSet,
-        next_global_result_index: u64,
-        visible_results_to_skip: u64,
-        remaining_page_capacity: u64,
-        remaining: u64,
-        deleted_scan_result_indices: @|deleted_scan_result_index_set|::DeletedScanResultIndexSet,
-        page_results: @mutable ScanResultValuedList
-    ) -> ScanResultValuedList
-        requires remaining > 0
-        terminates by remaining
-        crashes? Abort
-    {
-        let tombstoned: bool8 = |deleted_scan_result_index_set|::deleted_scan_result_index_set_contains(deleted_scan_result_indices, next_global_result_index);
-        transition tombstoned {
-            true ->
-                skip_tombstoned(
-                    this,
-                    best,
-                    cursors,
-                    snapshot_region,
-                    filtered_data_types,
-                    next_global_result_index,
-                    visible_results_to_skip,
-                    remaining_page_capacity,
-                    remaining,
-                    deleted_scan_result_indices,
-                    page_results
-                ),
-            false ->
-                visible(
-                    this,
-                    best,
-                    cursors,
-                    snapshot_region,
-                    filtered_data_types,
-                    next_global_result_index,
-                    visible_results_to_skip,
-                    remaining_page_capacity,
-                    remaining,
-                    deleted_scan_result_indices,
-                    page_results
-                )
-        }
-    }
-
-    machine skip_tombstoned(
-        this: @SnapshotRegionScanResults,
-        best: CursorProbe,
-        cursors: @mutable MergeCursors,
-        snapshot_region: @|snapshot_region|::SnapshotRegion,
-        filtered_data_types: @|snapshot_region|::DataTypeRefSet,
-        next_global_result_index: u64,
-        visible_results_to_skip: u64,
-        remaining_page_capacity: u64,
-        remaining: u64,
-        deleted_scan_result_indices: @|deleted_scan_result_index_set|::DeletedScanResultIndexSet,
-        page_results: @mutable ScanResultValuedList
-    ) -> ScanResultValuedList
-        requires remaining > 0
-        terminates by remaining
-        crashes? Abort
-    {
-        snapshot_region_scan_results_advance_cursor(this, cursors, best.owner);
-        transition {
-            _ ->
-                step(
-                    this,
-                    cursors,
-                    snapshot_region,
-                    filtered_data_types,
-                    ((next_global_result_index as u64 + |numeric_policy|::Saturating) + (1 as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating,
-                    visible_results_to_skip,
-                    remaining_page_capacity,
-                    remaining - 1,
-                    deleted_scan_result_indices,
-                    page_results
-                )
-        }
-    }
-
-    machine visible(
-        this: @SnapshotRegionScanResults,
-        best: CursorProbe,
-        cursors: @mutable MergeCursors,
-        snapshot_region: @|snapshot_region|::SnapshotRegion,
-        filtered_data_types: @|snapshot_region|::DataTypeRefSet,
-        next_global_result_index: u64,
-        visible_results_to_skip: u64,
-        remaining_page_capacity: u64,
-        remaining: u64,
-        deleted_scan_result_indices: @|deleted_scan_result_index_set|::DeletedScanResultIndexSet,
-        page_results: @mutable ScanResultValuedList
-    ) -> ScanResultValuedList
-        requires remaining > 0
-        terminates by remaining
-        crashes? Abort
-    {
-        transition visible_results_to_skip > 0 {
-            true ->
-                skip_visible(
-                    this,
-                    best,
-                    cursors,
-                    snapshot_region,
-                    filtered_data_types,
-                    next_global_result_index,
-                    visible_results_to_skip,
-                    remaining_page_capacity,
-                    remaining,
-                    deleted_scan_result_indices,
-                    page_results
-                ),
-            false ->
-                emit(
-                    this,
-                    best,
-                    cursors,
-                    snapshot_region,
-                    filtered_data_types,
-                    next_global_result_index,
-                    remaining_page_capacity,
-                    remaining,
-                    deleted_scan_result_indices,
-                    page_results
-                )
-        }
-    }
-
-    machine skip_visible(
-        this: @SnapshotRegionScanResults,
-        best: CursorProbe,
-        cursors: @mutable MergeCursors,
-        snapshot_region: @|snapshot_region|::SnapshotRegion,
-        filtered_data_types: @|snapshot_region|::DataTypeRefSet,
-        next_global_result_index: u64,
-        visible_results_to_skip: u64,
-        remaining_page_capacity: u64,
-        remaining: u64,
-        deleted_scan_result_indices: @|deleted_scan_result_index_set|::DeletedScanResultIndexSet,
-        page_results: @mutable ScanResultValuedList
-    ) -> ScanResultValuedList
-        requires remaining > 0
-        terminates by remaining
-        crashes? Abort
-    {
-        snapshot_region_scan_results_advance_cursor(this, cursors, best.owner);
-        transition {
-            _ ->
-                step(
-                    this,
-                    cursors,
-                    snapshot_region,
-                    filtered_data_types,
-                    ((next_global_result_index as u64 + |numeric_policy|::Saturating) + (1 as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating,
-                    ((visible_results_to_skip as u64 + |numeric_policy|::Wrapping) - (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping,
-                    remaining_page_capacity,
-                    remaining - 1,
-                    deleted_scan_result_indices,
-                    page_results
-                )
-        }
-    }
-
-    machine emit(
-        this: @SnapshotRegionScanResults,
-        best: CursorProbe,
-        cursors: @mutable MergeCursors,
-        snapshot_region: @|snapshot_region|::SnapshotRegion,
-        filtered_data_types: @|snapshot_region|::DataTypeRefSet,
-        next_global_result_index: u64,
-        remaining_page_capacity: u64,
-        remaining: u64,
-        deleted_scan_result_indices: @|deleted_scan_result_index_set|::DeletedScanResultIndexSet,
-        page_results: @mutable ScanResultValuedList
-    ) -> ScanResultValuedList
-        requires remaining > 0
-        terminates by remaining
-        crashes? Abort
-    {
-        transition best.owner < this.collection_count && best.owner < 4 {
-            true ->
-                emit_element(
-                    this,
-                    best,
-                    best.owner,
-                    cursors,
-                    snapshot_region,
-                    filtered_data_types,
-                    next_global_result_index,
-                    remaining_page_capacity,
-                    remaining,
-                    deleted_scan_result_indices,
-                    page_results
-                ),
-            false -> (scan_result_valued_list_clone(page_results))
-        }
-    }
-
-    machine emit_element(
-        this: @SnapshotRegionScanResults,
-        best: CursorProbe,
-        owner: u64,
-        cursors: @mutable MergeCursors,
-        snapshot_region: @|snapshot_region|::SnapshotRegion,
-        filtered_data_types: @|snapshot_region|::DataTypeRefSet,
-        next_global_result_index: u64,
-        remaining_page_capacity: u64,
-        remaining: u64,
-        deleted_scan_result_indices: @|deleted_scan_result_index_set|::DeletedScanResultIndexSet,
-        page_results: @mutable ScanResultValuedList
-    ) -> ScanResultValuedList
-        requires 0 <= owner && owner < 4 && remaining > 0
-        terminates by remaining
-        crashes? Abort
-    {
-        let collection: |snapshot_region_filter_collection|::SnapshotRegionFilterCollection = |snapshot_region_filter_collection|::snapshot_region_filter_collection_clone(@this.snapshot_region_filter_collections[owner]);
-        let cursor: ResultCursor = merge_cursors_get_cursor(cursors, owner);
-        let element: PageElement = page_element_of(
-            best.address,
-            owner,
-            cursor.filter_index,
-            cursor.element_index,
-            |data_type_ref|::data_type_ref_clone(@collection.data_type_ref)
-        );
-        let valued: |scan_result_valued|::ScanResultValued = snapshot_region_scan_results_build_scan_result(
-            this,
-            snapshot_region,
-            next_global_result_index,
-            @element
-        );
-        let pushed: bool8 = scan_result_valued_list_push(page_results, @valued);
-        snapshot_region_scan_results_advance_cursor(this, cursors, owner);
-        transition pushed {
-            true ->
-                step(
-                    this,
-                    cursors,
-                    snapshot_region,
-                    filtered_data_types,
-                    ((next_global_result_index as u64 + |numeric_policy|::Saturating) + (1 as u64 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating,
-                    0,
-                    ((remaining_page_capacity as u64 + |numeric_policy|::Wrapping) - (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping,
-                    remaining - 1,
-                    deleted_scan_result_indices,
-                    page_results
-                ),
-            _ -> (scan_result_valued_list_clone(page_results))
+        let next: StructuralResult = next_region_result(this, region, deleted, reader);
+        let added: bool8 = match next {
+            StructuralResult::Found { valued_result } -> scan_result_valued_list_push(output, @valued_result),
+            StructuralResult::Missing -> false
+        };
+        transition added {
+            true -> fill(this, region, deleted, reader, output, capacity - 1),
+            false -> {}
         }
     }
 }

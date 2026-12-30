@@ -506,7 +506,11 @@ build/cli-check/squalr_cli results list -p 0 --data-type-filter i32 u32
 Both `results list` and `results query` accept multiple type IDs after
 `--data-type-filter`. You can repeat the option. Omit it to include all
 types. Filtering changes the displayed rows and page count while the byte
-total still describes the whole snapshot.
+total still describes the whole snapshot. The commands and their HTTP
+counterparts use the result page size in Scan settings, including sizes
+above 64. Page numbers start at zero. A request past the end returns
+the last page. The desktop and terminal tables still show up to 64 rows
+at a time.
 
 On Linux, `results refresh -r 7 3 0 --scan-result-refs=7` rereads global
 indices in the requested order. Selections can span pages, repeated
