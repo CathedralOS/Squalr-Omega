@@ -21,8 +21,8 @@ and upstream.json.
   Verify command-specific request construction against the pinned definitions.
   Support concurrent HTTP clients and the pinned server's 30-second read
   timeout.
-  Match serde_json error priority for remaining multiply invalid inputs,
-  including malformed command tags and nested settings commands.
+  Check serde_json error priority in the remaining HTTP command families
+  as they move from text translation to typed decoding.
   Lift the 64-reference limit on HTTP Refresh and Delete requests.
   Decode typed HTTP result requests for Freeze and SetProperty.
   Support result values wider than eight bytes in HTTP pages.
