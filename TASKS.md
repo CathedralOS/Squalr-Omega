@@ -63,7 +63,7 @@ and upstream.json.
   Port remaining filesystem operations to `WindowsFilesystemHost`.
   Complete non-Linux live OS process/memory target providers (`macos_*`,
   `windows_*`) and run native host verification across hosted targets.
-- **TUI.** Add IPC launch and engine event refresh. Complete pane commands,
+- **TUI.** Add IPC launch and refresh from remote engine events. Complete pane commands,
   summaries and entry lists beyond Plugins, Settings, Process Selector,
   Output and Project Explorer. Add freeze toggling and value commits for the
   selected result rows.
@@ -72,7 +72,8 @@ and upstream.json.
   memory and code viewer commands for items and symbols.
   Connect live item previews to virtual snapshots. Port activation to
   Windows and the project store to macOS.
-  Connect plugin changes to process activation.
+  Connect the plugin list to live process activation. Clear memory and code
+  viewer state on process changes as those panes come online.
   Verify interactive terminal modes and resize events on macOS and
   ARM64 hosts.
 - **GUI.** Finish Output dispatch for the remaining commands, including

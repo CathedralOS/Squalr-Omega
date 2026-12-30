@@ -2608,6 +2608,15 @@ the snapshot fits, then marks the owners of visible top-level windows.
 It applies the request filters before the row limit. The TUI filters the
 returned rows locally as the search changes.
 
+The [pinned terminal tick](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/app/app_tick.rs#L12-L38)
+coalesces process and plugin notifications. The standalone Omega terminal
+drains its own session queue before drawing. It applies the latest process
+selection and refreshes the plugin list once per batch. When the queue
+fills, the terminal rereads the session so a missed close cannot leave
+the old selection visible. Scan results use their revision and Output
+reads the log history independently. Live plugin activation and the
+memory and code viewer resets still need their runtime implementations.
+
 The pane reports a partial list if storage cannot grow or the window walk
 is incomplete. The shared process name owns up to 777 UTF-8 bytes. This
 covers the complete name returned by [Omega's Tool Help reader](https://github.com/CathedralOS/Omega/blob/799ac123573216703fc4532da125b09b985d8a79/source/library/system/process_list/platforms/windows/tool_help.omg).

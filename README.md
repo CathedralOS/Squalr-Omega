@@ -2567,6 +2567,10 @@ changes every 100 ms. It lays out the workspace panes below a seven-row
 header. Labels clip at whole graphemes, including combining accents and
 joined emoji. Wide symbols need two free columns.
 
+The terminal updates the process selector and plugin list on engine
+notifications. Closing a process restores the selector in the project
+workspace without switching away from another workspace.
+
 Press Tab or Shift+Tab to focus **Output** on any workspace. The pane
 shows the latest session messages with their log levels. Press `r` to
 refresh and see the line count. Press `+` or `=` to raise the limit by 25
@@ -2636,6 +2640,9 @@ you edited. The TUI cannot yet commit edits to result values.
 For a noninteractive check, run
 `omega build --profile scanner_check --build-dir build/tui-scanner squalr-tui/build.omg`
 and launch `build/tui-scanner/squalr_tui` (add `.exe` on Windows).
+The check first changes the process selection and plugin list through
+the engine and verifies that a close still reaches the terminal after
+the event queue fills.
 Expect five constraints with the last row selected, active filters
 `f64,i32` and an edit value of `7`. The check then shows the first
 three of eight supplied results, with `88` selected and `87` as its
