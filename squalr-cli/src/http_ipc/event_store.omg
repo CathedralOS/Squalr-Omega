@@ -1,49 +1,287 @@
 use {omega}/language/core/math/nat.omg;
+use {system}/virtual_memory/pages.omg;
+use {system}/virtual_memory/virtual_memory.omg as vm;
 use {squalr_engine_api}/src/commands/command_line/args_utils.omg as args;
+use {squalr_engine_api}/src/utils/edit_buffer.omg;
 use {squalr_engine_api}/src/utils/json_codec.omg as json;
 use {squalr_engine_session}/src/pending_engine_events.omg as pending;
-use src/http_ipc/process_json.omg;
+use src/http_ipc/event_json.omg;
 
-// Rust's MAX_RETAINED_EVENTS. The server lives in the CLI's page-backed
-// application state. Event IDs start at one and determine the ring slot.
-public data EventStore {
-    entries: [|pending|::EventNotice; 4096];
+// The last 4096 IDs index complete, comma-separated JSON objects. Keep
+// their offsets in a ring so a poll can copy the requested suffix in one
+// pass. Retain only encoded bytes, never an array of full project catalogs.
+public data EventStore [linear] {
+    buffer: |edit_buffer|::EditBuffer;
+    offsets: [u64; 4096];
+    end: u64;
     latest_event_id: u64;
 }
 
+public machine open(
+    storage: |pages|::PageBuffer<u8>
+) -> EventStore
+    crashes? Abort
+    crashes? Trap
+{
+    let buffer: |edit_buffer|::EditBuffer = |edit_buffer|::open(move storage);
+    EventStore { buffer: move buffer, end: 0, latest_event_id: 0, .. }
+}
+
+public machine close(
+    store: EventStore
+)
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
+{
+    |edit_buffer|::close(move store.buffer);
+}
+
+machine oldest_cursor(
+    latest: u64
+) -> u64 {
+    transition latest > 4096 {
+        true -> latest - 4096,
+        false -> 0
+    }
+}
+
+// Commit a whole session batch together. An allocation or encoding failure
+// leaves the old IDs readable and the queue intact for the next attempt.
 public machine collect(
     store: @mutable EventStore,
     queue: @mutable |pending|::PendingEngineEvents
-) {
+) -> bool8
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
+{
     let count: u64 = |pending|::pending_engine_events_get_count(queue);
-    append(store, queue, count, 0);
-    |pending|::pending_engine_events_clear(queue);
+    let previous: u64 = store.latest_event_id;
+    transition {
+        count == 0 -> true,
+        count > 64 || count > 18446744073709551615u64 - previous -> false,
+        _ -> append(store, queue, previous, count)
+    }
 
     machine append(
         store: @mutable EventStore,
+        queue: @mutable |pending|::PendingEngineEvents,
+        previous: u64,
+        count: u64
+    ) -> bool8
+        requires count <= 64 && count <= 18446744073709551615u64 - previous
+        crashes? Abort
+        crashes? Trap
+    {
+        mutable empty: [u8; 1];
+        mutable offsets: [u64; 64];
+        mutable measure: |json|::JsonWriter = |json|::json_writer_measure(false);
+        encode(queue, previous, count, 0, @mutable offsets[..], @mutable measure, @mutable empty[..]);
+        let length: u64 = measure.cursor;
+        let ready: bool8 = !measure.overflowed && length > 0 && reserve(store, length);
+        let start: u64 = store.end;
+        let output: @mutable [u8] = |pages|::as_mut_slice(@mutable store.buffer.bytes);
+        let written: bool8 = match ready && start <= output.length && length <= output.length - start {
+            true -> {
+                mutable writer: |json|::JsonWriter = |json|::json_writer_new(false);
+                encode(queue, previous, count, 0, @mutable offsets[..], @mutable writer, @mutable output[start..start + length]);
+                !writer.overflowed && writer.cursor == length
+            },
+            false -> false
+        };
+        match written {
+            true -> {
+                commit(store, @offsets[..], start, previous, count, 0);
+                store.end = start +| length;
+                store.latest_event_id = previous + count;
+                |pending|::pending_engine_events_clear(queue);
+            },
+            false -> {}
+        };
+        written
+    }
+
+    machine encode(
         queue: @|pending|::PendingEngineEvents,
+        previous: u64,
+        count: u64,
+        index: u64,
+        offsets: @mutable [u64],
+        writer: @mutable |json|::JsonWriter,
+        out: @mutable [u8]
+    )
+        terminates by (index, count) -> |nat|::Nat::BoundedDistance
+    {
+        match index < count && index < 64 && index < offsets.length {
+            true -> {
+                match previous != 0 || index != 0 {
+                    true -> |json|::json_writer_write_byte(writer, out, 44),
+                    false -> {}
+                };
+                offsets[index] = writer.cursor;
+                let id: u64 = previous +| index +| 1;
+                |event_json|::write(queue, index, id, writer, out);
+            },
+            false -> {}
+        };
+        transition index < count && !writer.overflowed {
+            true -> encode(queue, previous, count, index + 1, offsets, writer, out),
+            false -> {}
+        }
+    }
+
+    machine commit(
+        store: @mutable EventStore,
+        offsets: @[u64],
+        start: u64,
+        previous: u64,
         count: u64,
         index: u64
     )
         terminates by (index, count) -> |nat|::Nat::BoundedDistance
     {
-        match index < count {
+        match index < count && index < offsets.length {
             true -> {
-                let notice: |pending|::EventNotice = |pending|::event_notice(queue, index);
-                let previous: u64 = store.latest_event_id;
-                match {
-                    notice in |pending|::EventNotice::Other -> {},
-                    previous < 18446744073709551615u64 -> {
-                        store.entries[previous % 4096] = notice;
-                        store.latest_event_id = previous + 1;
-                    },
-                    _ -> {}
-                };
+                store.offsets[(previous +| index) % 4096] = start +| offsets[index];
             },
             false -> {}
         };
         transition index < count {
-            true -> append(store, queue, count, index + 1),
+            true -> commit(store, offsets, start, previous, count, index + 1),
+            false -> {}
+        }
+    }
+}
+
+// Reclaim the evicted prefix only when the tail runs out of room.
+// Leave headroom after compaction to avoid sliding on each append.
+machine reserve(
+    store: @mutable EventStore,
+    length: u64
+) -> bool8
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
+{
+    let capacity: u64 = store.buffer.bytes.count;
+    let oldest: u64 = oldest_cursor(store.latest_event_id);
+    let first: u64 = store.offsets[oldest % 4096];
+    let required: u64 = (store.end -| first) +| length;
+    transition {
+        store.end <= capacity && length <= capacity - store.end -> true,
+        first > store.end || store.end > capacity || required > 9223372036854773760u64 -> false,
+        _ -> expand(store, first, required)
+    }
+
+    machine expand(
+        store: @mutable EventStore,
+        first: u64,
+        required: u64
+    ) -> bool8
+        requires required <= 9223372036854773760u64
+        crashes? Abort
+        crashes? Trap
+    {
+        let size: u64 = |vm|::page_round_up_4k(required * 2);
+        let allocation: |pages|::ZeroedAllocation<u8> = |pages|::allocate_bytes(size);
+        transition allocation {
+            |pages|::ZeroedAllocation::<u8>::Ready { storage } -> compact(store, first, move storage),
+            |pages|::ZeroedAllocation::<u8>::Failed -> false
+        }
+    }
+
+    machine compact(
+        store: @mutable EventStore,
+        first: u64,
+        storage: |pages|::PageBuffer<u8>
+    ) -> bool8
+        crashes? Abort
+        crashes? Trap
+    {
+        mutable next: |edit_buffer|::EditBuffer = |edit_buffer|::open(move storage);
+        let input: @[u8] = |pages|::as_slice(@store.buffer.bytes);
+        let output: @mutable [u8] = |pages|::as_mut_slice(@mutable next.bytes);
+        let end: u64 = store.end;
+        let copied: bool8 = copy_retained(input, output, first, end);
+        transition copied {
+            true -> replace(store, first, move next),
+            false -> discard(move next)
+        }
+    }
+
+    machine copy_retained(
+        input: @[u8],
+        output: @mutable [u8],
+        first: u64,
+        end: u64
+    ) -> bool8 {
+        mutable writer: |json|::JsonWriter = |json|::json_writer_new(false);
+        match first <= end && end <= input.length {
+            true -> |json|::json_writer_write_raw(@mutable writer, output, @input[first..end]),
+            false -> {
+                writer.overflowed = true;
+            }
+        };
+        !writer.overflowed
+    }
+
+    machine discard(
+        next: |edit_buffer|::EditBuffer
+    ) -> bool8
+        crashes? Abort
+        crashes? Trap
+    {
+        |edit_buffer|::close(move next);
+        false
+    }
+
+    machine replace(
+        store: @mutable EventStore,
+        first: u64,
+        next: |edit_buffer|::EditBuffer
+    ) -> bool8
+        crashes? Abort
+        crashes? Trap
+    {
+        swap_buffer(@mutable store.buffer, move next);
+        match first > 0 {
+            true -> {
+                rebase(@mutable store.offsets[..], first, 0);
+                store.end = store.end -| first;
+            },
+            false -> {}
+        };
+        true
+    }
+
+    machine swap_buffer(
+        buffer: @mutable |edit_buffer|::EditBuffer,
+        next: |edit_buffer|::EditBuffer
+    )
+        crashes? Abort
+        crashes? Trap
+    {
+        let previous: |edit_buffer|::EditBuffer = move $buffer;
+        $buffer = move next;
+        |edit_buffer|::close(move previous);
+    }
+
+    machine rebase(
+        offsets: @mutable [u64],
+        first: u64,
+        index: u64
+    )
+        terminates by (index, offsets.length) -> |nat|::Nat::BoundedDistance
+    {
+        match index < offsets.length {
+            true -> {
+                offsets[index] = offsets[index] -| first;
+            },
+            false -> {}
+        };
+        transition index < offsets.length {
+            true -> rebase(offsets, first, index + 1),
             false -> {}
         }
     }
@@ -101,91 +339,27 @@ public machine write(
     out: @mutable [u8]
 ) {
     let latest: u64 = store.latest_event_id;
-    let discarded: u64 = match latest > 4096 {
-        true -> latest - 4096,
-        false -> 0
-    };
+    let discarded: u64 = oldest_cursor(latest);
     let start: u64 = match cursor > discarded {
         true -> cursor,
         false -> discarded
     };
     |json|::json_writer_write_raw(writer, out, "{\"success\":true,\"events\":[");
     match start < latest {
-        true -> entries(store, start, latest, true, writer, out),
+        true -> {
+            let bytes: @[u8] = |pages|::as_slice(@store.buffer.bytes);
+            let begin: u64 = store.offsets[start % 4096];
+            let end: u64 = store.end;
+            match begin < end && end <= bytes.length {
+                true -> |json|::json_writer_write_raw(writer, out, @bytes[begin..end]),
+                false -> {
+                    writer.overflowed = true;
+                }
+            };
+        },
         false -> {}
     };
     |json|::json_writer_write_raw(writer, out, "],\"latest_event_id\":");
     |json|::json_writer_write_u64(writer, out, latest);
     |json|::json_writer_write_raw(writer, out, "}");
-
-    machine entries(
-        store: @EventStore,
-        position: u64,
-        latest: u64,
-        first: bool8,
-        writer: @mutable |json|::JsonWriter,
-        out: @mutable [u8]
-    )
-        terminates by (position, latest) -> |nat|::Nat::BoundedDistance
-    {
-        let available: bool8 = position < latest && |json|::json_writer_ok(writer);
-        match position < latest && available {
-            true -> {
-                match first {
-                    true -> {},
-                    false -> |json|::json_writer_write_raw(writer, out, ",")
-                };
-                |json|::json_writer_write_raw(writer, out, "{\"event_id\":");
-                |json|::json_writer_write_u64(writer, out, position + 1);
-                |json|::json_writer_write_raw(writer, out, ",\"event\":{\"registry_generation\":");
-                write_notice(@store.entries[position % 4096], writer, out);
-            },
-            false -> {}
-        };
-        transition position < latest && available {
-            true -> entries(store, position + 1, latest, false, writer, out),
-            false -> {}
-        }
-    }
-}
-
-machine write_notice(
-    notice: @|pending|::EventNotice,
-    writer: @mutable |json|::JsonWriter,
-    out: @mutable [u8]
-) {
-    match notice {
-        |pending|::EventNotice::RegistryChanged { generation } -> {
-            |json|::json_writer_write_u64(writer, out, generation);
-            |json|::json_writer_write_raw(writer, out, ",\"engine_event\":{\"Registry\":{\"Changed\":{\"registry_changed_event\":{\"generation\":");
-            |json|::json_writer_write_u64(writer, out, generation);
-            |json|::json_writer_write_raw(writer, out, "}}}}}}");
-        },
-        |pending|::EventNotice::PluginsChanged { generation } -> {
-            |json|::json_writer_write_u64(writer, out, generation);
-            |json|::json_writer_write_raw(writer, out, ",\"engine_event\":{\"Plugins\":{\"PluginsChanged\":{\"plugins_changed_event\":{}}}}}}");
-        },
-        |pending|::EventNotice::ProcessChanged { generation, has_process_info, process_info } -> {
-            |json|::json_writer_write_u64(writer, out, generation);
-            |json|::json_writer_write_raw(writer, out, ",\"engine_event\":{\"Process\":{\"ProcessChanged\":{\"process_changed_event\":{\"process_info\":");
-            match has_process_info {
-                true -> |process_json|::write_opened(@process_info, writer, out),
-                false -> |json|::json_writer_write_null(writer, out)
-            };
-            |json|::json_writer_write_raw(writer, out, "}}}}}}");
-        },
-        |pending|::EventNotice::ScanResultsUpdated { generation, is_new_scan } -> {
-            |json|::json_writer_write_u64(writer, out, generation);
-            |json|::json_writer_write_raw(
-                writer,
-                out,
-                ",\"engine_event\":{\"ScanResults\":{\"ScanResultsUpdated\":{\"scan_results_updated_event\":{\"is_new_scan\":"
-            );
-            |json|::json_writer_write_bool(writer, out, is_new_scan);
-            |json|::json_writer_write_raw(writer, out, "}}}}}}");
-        },
-        |pending|::EventNotice::Other -> {
-            writer.overflowed = true;
-        }
-    };
 }
