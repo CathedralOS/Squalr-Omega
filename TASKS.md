@@ -65,9 +65,8 @@ and upstream.json.
 - **TUI.** Add IPC launch and refresh from remote engine events. Complete pane commands,
   summaries and entry lists beyond Plugins, Settings, Process Selector,
   Output and Project Explorer.
-  Support property commits for single results and ranges in Struct
-  Viewer, remaining field types and live value updates. Add
-  memory and code viewer commands for items and symbols.
+  Support remaining field types and live value updates in Struct
+  Viewer. Add memory and code viewer commands for items and symbols.
   Connect live item previews to virtual snapshots. Port activation to
   Windows and the project store to macOS.
   Clear memory and code viewer state on process changes as those

@@ -2715,11 +2715,18 @@ preserves an edited draft.
 Press `v` on a result or range to inspect it in **Struct Viewer**.
 The five fields show the first selected row in page order. The header
 gives the selection count and that row's global index. Up and Down
-move between fields, `[` and `]` cycle display formats, and `r` reloads
-the selection from the current results page. The inspected fields also
-follow automatic refreshes. These fields are read-only.
-Esc returns to Scan Results with the range and numeric draft intact.
-Shift+Tab switches back to Project Explorer and its item fields.
+move between fields. Use `[` and `]` to cycle display formats.
+
+On `value` or `is_frozen`, press Ctrl+U to clear the field, type a
+replacement and press Enter to apply it to the whole selection.
+Enter numbers in decimal even when viewing hexadecimal or binary.
+Use `true` or `false` to set the freeze state. Address, module, module
+offset and missing values are read-only.
+
+Automatic refreshes keep an unfinished edit on the same selection.
+Esc cancels the edit. With no pending edit, `r` reloads the selection
+and Esc returns to Scan Results with the range and numeric draft
+intact. Shift+Tab switches back to Project Explorer and its item fields.
 
 With a type selected, `n` in **Element Scanner** resets the engine's
 scan and clears results, the draft and filters. It keeps the query
@@ -2742,9 +2749,11 @@ and deletion from the last page. It then scans eight supplied values,
 refines seven matches to zero and starts over after reset. The final
 scan produces 130 results from 65 bytes. It checks a 128-row page, a
 two-row final page, a refresh while one type is hidden and inspection of
-row 127. It commits a value across a reversed 128-row selection, checks
-single and mixed freeze toggles, restores a changed value on a tick and
-deletes the selected 128 results in one request. It also checks that a
+row 127. It edits a reversed 128-row selection from both Struct Viewer
+and Scan Results. It checks invalid input, explicit freeze states,
+single and mixed freeze toggles, a change of selection during an edit
+and restoration of a frozen value on a tick. It then deletes the 128
+selected results in one request. It also checks that a
 target change stops old writes. Expect exit code 0.
 
 To test project insertion on Linux or Windows, build with

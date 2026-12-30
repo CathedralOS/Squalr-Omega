@@ -2778,8 +2778,22 @@ without building a property list for every selected row.
 Result fields use the same renderer and format controls as project
 fields. They have their own format history for the five names. This
 keeps a pending project edit intact when switching sources. Clearing
-the result selection clears that history. Result fields in Struct Viewer are still read-only. Use Scan Results
-to commit a decimal value or change the freeze setting.
+the result selection clears that history.
+
+The [pinned commit path](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/app/command_dispatch.rs#L341-L485)
+parses the trimmed draft in the field type's default format. Even with
+a hexadecimal display, numeric edits use decimal. The terminal sends
+the resulting value through SetProperty or sets an explicit Boolean
+through Freeze. Both commands borrow the selected global handles in
+page order, refresh once after all batches and refocus the first field.
+SetProperty has no per-row success count. Freeze reports the number
+of failed references.
+
+The port keeps unfinished edits through automatic value refreshes and
+checks the process, result revision and visible range before submitting.
+While editing, `r` is text so that users can enter `true`. Esc cancels
+a draft before it can return to Scan Results. The results pane keeps
+its own numeric draft throughout.
 
 The port shortens help text and status messages on narrow terminals.
 Below 55 content columns, brackets around a type replace its checkbox
