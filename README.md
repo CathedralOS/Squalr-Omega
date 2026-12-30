@@ -618,7 +618,7 @@ workspaces, package-local aliases, dependency diamonds and independent roots.
 | `squalr-engine-scanning` | Scalar/SIMD scans, result encoding and parallel partitioning |
 | `squalr-engine-targets`, `squalr-engine-targets-native` | Target contracts and operating-system access |
 | `squalr-engine-session`, `squalr-engine`, `squalr-engine-projects` | Sessions, command execution and project data |
-| `plugins/*` | Existing headless plugin package boundaries; implementation unported |
+| `plugins/*` | Built-in metadata, instruction codecs and process compatibility checks |
 | `squalr-cli`, `squalr-tests` | CLI application and headless acceptance application |
 | `squalr-tui` | Terminal workspaces, project list and item tree, Settings and Plugins |
 | `squalr` | Windows and Linux desktop docking, software drawing, project list and item tree, Output log and prompt, Plugins and Settings. macOS cross-builds share the desktop. |
@@ -1877,6 +1877,11 @@ Scroll over the details or drag their scrollbar to read the full
 description, status and plugin ID. The list keeps its place. Selecting
 another plugin starts at the top of its details.
 
+The activation label reflects the selected process. **Available** means
+the plugin supports this process. **Activating** means the engine has
+selected the package. **Activated** requires a matching active instance.
+With no process selected, the labels return to **Idle**.
+
 The list updates when you switch processes or change plugins through
 Output. The refresh icon reads the list from the engine. Without an open project
 the toolbar warns that changes last only for the session. Open a project
@@ -2550,7 +2555,7 @@ work=$(mktemp -d) && (cd "$work" && "$program")
 
 General, Memory and Scan settings are saved beside the executable.
 Keyboard edits to settings save after each change. Slider drags save on
-mouse release. Plugin activation remains open.
+mouse release.
 
 ### Terminal navigation
 
@@ -2645,8 +2650,9 @@ For a noninteractive check, run
 `omega build --profile scanner_check --build-dir build/tui-scanner squalr-tui/build.omg`
 and launch `build/tui-scanner/squalr_tui` (add `.exe` on Windows).
 The check first changes the process selection and plugin list through
-the engine and verifies that a close still reaches the terminal after
-the event queue fills.
+the engine. It verifies compatibility and selection across priority and
+enablement changes, then checks that a close clears the activation
+labels even after the event queue fills.
 Expect five constraints with the last row selected, active filters
 `f64,i32` and an edit value of `7`. The check then shows the first
 three of eight supplied results, with `88` selected and `87` as its

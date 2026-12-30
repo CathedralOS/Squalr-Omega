@@ -72,8 +72,8 @@ and upstream.json.
   memory and code viewer commands for items and symbols.
   Connect live item previews to virtual snapshots. Port activation to
   Windows and the project store to macOS.
-  Connect the plugin list to live process activation. Clear memory and code
-  viewer state on process changes as those panes come online.
+  Clear memory and code viewer state on process changes as those
+  panes come online.
   Verify interactive terminal modes and resize events on macOS and
   ARM64 hosts.
 - **GUI.** Finish Output dispatch for the remaining commands, including
@@ -114,7 +114,7 @@ and upstream.json.
   Extend x86 instruction coverage and supply address-aware ARM, Thumb
   and PowerPC block disassembly with branch targets.
   Implement Debugger Trace and Pointer Scanner.
-  Show live plugin activation for the selected process.
+  Connect live memory view instances to the session's active plugin ID.
   Support keyboard navigation in the remaining panes,
   IME composition and Linux, macOS and Windows ARM64 presentation.
   Run the full desktop and `desktop_render` checks on Windows ARM64.
