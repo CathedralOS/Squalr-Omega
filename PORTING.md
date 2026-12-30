@@ -1667,9 +1667,21 @@ button with the type column.
 The engine can delete from a retained snapshot after the process closes.
 The desktop discards its queued actions when the process changes. Duplicate
 and stale handles do not count twice or emit extra update events. The
-snapshot retains up to 64 deleted indices until the next refinement
-commits them to the filter ranges or a reset clears the scan. An empty
-type contributes no address to the union of remaining ranges.
+snapshot coalesces adjacent global indices into half-open ranges. The
+next refinement commits the ranges to the filters. A reset clears them.
+A single collection uses clipped local offsets directly. For interleaved
+types, one forward merge records the offsets at each range boundary.
+Counts and filter rebuilding use those same offsets. An empty type
+contributes no address to the union of remaining ranges.
+
+The [pinned snapshot](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/structures/snapshots/snapshot.rs)
+uses a growable set. Omega retains up to 64 disjoint ranges, each of
+which may span multiple pages. At capacity a new isolated range is
+declined, but extending or joining existing ranges still works. Near
+the 64-filter limit per collection the engine checks a trial rebuild.
+If it would lose any surviving rows, the pending set stays unchanged
+and the selection reports zero new deletions.
+
 The snapshot retains the byte stride of its decoded elements while
 trimming both current and previous values and recollecting pages.
 Supplied pages in a merged region share one stride. This storage
@@ -3424,8 +3436,8 @@ The Windows command host still returns HTTP 501 for `Refresh` while
 result reads are unavailable. The native Windows tests use a supplied
 snapshot to exercise the decoder, engine and serializer directly.
 CLI and HTTP `Delete` still accept at most 64 references. HTTP returns
-400 for longer lists. The snapshot tracks at most 64 deleted indices
-between scans.
+400 for longer lists. Consecutive requests can hide more than 64 rows
+before the next scan.
 
 `Delete` removes rows from the stored snapshot. Its `requested_result_count`
 includes duplicate and stale references. Only newly removed rows contribute

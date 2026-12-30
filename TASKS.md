@@ -103,7 +103,8 @@ and upstream.json.
   Add Struct Viewer runtime properties.
   Supply runtime scalar values to Symbol Tree resolvers.
   Lift the 64-address freeze limit.
-  Lift the snapshot's 64-index pending deletion limit.
+  Lift the snapshot's limit of 64 disjoint deletion ranges and the
+  64-filter limit on the surviving spans of each type.
   Lift the 64-row engine page limit and support variable-width values.
   Move scans, result refreshes and freeze updates off the desktop event thread.
   Enable scans on Windows and macOS when

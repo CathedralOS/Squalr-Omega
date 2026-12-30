@@ -2458,9 +2458,10 @@ first if you want the changes to stick.
 Press Delete with the table focused or click the red trash button below
 the table to remove the selected rows from the scan. Delete only changes
 the snapshot. If deleting every row on the last page makes it
-disappear, the table moves back to the new last page. The engine currently
-tracks up to 64 pending deletions per snapshot. The footer warns if some
-rows could not be removed.
+disappear, the table moves back to the new last page. You can delete
+several consecutive pages. Adjacent result IDs share one of 64 pending
+ranges. The footer warns if a selection exceeds the range limit or would
+leave more than 64 separate spans in a type's result filters.
 
 The type icon above the result rows opens a list of types with matches.
 Click a checkbox or drag through the list to choose which results to show.
