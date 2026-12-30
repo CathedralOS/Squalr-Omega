@@ -1609,9 +1609,9 @@ remains available. Changes to the process, page, range or handles
 invalidate the selection. Value edits use the first row's type and
 default format to send text to the existing set-property command.
 The Boolean field uses the same freeze command as the table.
-Both editors send value and freeze changes in batches of up to 64
-references and refresh the page once after the final batch. The freeze
-registry still holds at most 64 addresses.
+Both editors lend all selected references to the engine in one call
+and refresh the page once. The freeze registry still holds at most
+64 addresses.
 
 The [pinned Add actions](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/results/view_data/element_scanner_results_view_data.rs#L1150-L1184)
 send the page's scan result references to the project item executor.
@@ -2738,9 +2738,9 @@ Automatic updates keep any edited draft. Failed freeze writes show a warning.
 In Scan Results, `f` applies the [pinned selection rule](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/app/command_dispatch_scan.rs#L484-L556).
 If any visible row in the selection is frozen, the command unfreezes
 the entire selection. Enter sends the draft as a decimal scalar to the
-`value` field. As in the desktop, the shared executor submits every
-selected handle in page order in batches of up to 64. The terminal
-refreshes the whole page once after the last batch. The set-property
+`value` field. As on the desktop, the shared executor borrows all
+selected handles in page order. The terminal refreshes the whole
+page once after the command. The set-property
 response is empty, so a refresh does not guarantee every write succeeded.
 
 The standalone terminal runs the session's freeze task on the result-read
@@ -2785,7 +2785,7 @@ parses the trimmed draft in the field type's default format. Even with
 a hexadecimal display, numeric edits use decimal. The terminal sends
 the resulting value through SetProperty or sets an explicit Boolean
 through Freeze. Both commands borrow the selected global handles in
-page order, refresh once after all batches and refocus the first field.
+page order, refresh once after dispatch and refocus the first field.
 SetProperty has no per-row success count. Freeze reports the number
 of failed references.
 
@@ -3411,7 +3411,8 @@ the same project later by absolute path can then reorder those entries.
 The CLI decodes the pinned Rust `PrivilegedCommand` tags for process
 `Open`, `List`, `Icon` and `Close`, registry
 `GetMetadata` and `SetProjectSymbols`, plugin `List`, `SetEnabled` and
-`SetOrder`, trackable task `List` and `Cancel`, results `List`, `Query`, `Refresh` and `Delete`,
+`SetOrder`, trackable task `List` and `Cancel`, results `List`, `Query`,
+`Refresh`, `Freeze`, `SetProperty` and `Delete`,
 and `List` and `Set` in the general, memory and scan settings scopes.
 These requests enter the engine as typed commands. The text command form
 remains a port extension.
@@ -3470,8 +3471,9 @@ candidate and consuming the skip count only for visible matches. Both
 HTTP serialization passes borrow the resulting rows. The command
 response owns them until the CLI or HTTP writer finishes.
 
-Results `Refresh` and `Delete` require `scan_result_refs`. Each reference supplies a
-`u64` `scan_result_global_index`. The request preserves order and duplicate
+Results `Refresh`, `Freeze`, `SetProperty` and `Delete` require
+`scan_result_refs`. Each reference supplies a `u64`
+`scan_result_global_index`. The request preserves order and duplicate
 indices. An empty list is valid. HTTP refreshes larger than one page
 borrow a request-sized array for a single command. The engine skips
 missing and deleted indices and retains each resolved row through both
@@ -3498,8 +3500,9 @@ Allocation failures use Error because they have no Rust response value.
 Windows CLI and HTTP requests for `List`, `Query`, `Refresh` and `Delete`
 use the same result executors as the other hosts. Without a live reader,
 HTTP keeps the snapshot value and returns null for `recently_read_value`.
-Windows still rejects `Freeze` and `SetProperty`. The native HTTP tests exercise
-the stored result dispatcher with a supplied snapshot.
+Windows CLI and HTTP still reject target edits at dispatch. The native
+HTTP tests use a supplied snapshot for the stored result dispatcher
+and supplied memory for the shared edit executors.
 
 The CLI sizes `Delete` storage from the argument count, including
 repeated `-s` and `--scan-result-refs` options. The HTTP decoder keeps
@@ -3512,9 +3515,20 @@ The snapshot's range and filter limits still apply to the pending edits.
 includes duplicate and stale references. Only newly removed rows contribute
 to `deleted_result_count`. A nonzero deletion count emits one
 `ScanResultsUpdated` event with `is_new_scan` set to `false`.
-The results writer also preserves the ordered failure references in
-`Freeze` replies and the empty response object in `SetProperty` replies.
-Typed HTTP input for those two commands remains unfinished.
+
+The [pinned Freeze request](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/commands/scan_results/freeze/scan_results_freeze_request.rs)
+also requires the Boolean `is_frozen`. Failed references keep request
+order and duplicates. For a large request the executor reserves space
+for every possible failure before it changes the registry. The reply
+owns the populated prefix through both JSON passes.
+
+The [pinned SetProperty request](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/commands/scan_results/set_property/scan_results_set_property_request.rs)
+also requires `field_namespace` and a nested `anonymous_value_string`.
+The latter contains the text, `anonymous_value_string_format` and
+`container_type`. HTTP accepts the Rust enum tags and positional struct
+forms. The port rejects namespaces over 64 bytes and decoded text over
+4,096 bytes. SetProperty returns an empty response object, including
+for unsupported or read-only fields.
 
 Replies use the resolved page index and preserve the snapshot value
 independently of the optional recent read. The engine captures the type
