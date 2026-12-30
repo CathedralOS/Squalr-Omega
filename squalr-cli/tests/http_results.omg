@@ -1,4 +1,7 @@
 use {omega}/language/core/concurrency/wait_wake.omg;
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {squalr_engine}/src/command_executors/scan_results/list/scan_results_list_request_executor.omg as list_executor;
+use {squalr_engine}/src/command_executors/scan_results/query/scan_results_query_request_executor.omg as query_executor;
 use {squalr_engine_session}/src/engine_privileged_state.omg as session;
 use src/http_ipc/event_store.omg;
 use src/http_ipc/request_headers.omg as headers;
@@ -146,44 +149,44 @@ machine extended_request_headers()
             crash Trap;
         }
     };
+}
 
-    machine write(
-        bytes: @mutable [u8],
-        offset: u64,
-        text: @[u8],
-        index: u64
-    )
-        terminates by (index, text.length) -> |nat|::Nat::BoundedDistance
-    {
-        match index < text.length && offset < bytes.length {
-            true -> {
-                bytes[offset] = text[index];
-            },
-            false -> {}
-        };
-        transition index < text.length && offset < bytes.length {
-            true -> write(bytes, offset + 1, text, index + 1),
-            false -> {}
-        }
+machine write(
+    bytes: @mutable [u8],
+    offset: u64,
+    text: @[u8],
+    index: u64
+)
+    terminates by (index, text.length) -> |nat|::Nat::BoundedDistance
+{
+    match index < text.length && offset < bytes.length {
+        true -> {
+            bytes[offset] = text[index];
+        },
+        false -> {}
+    };
+    transition index < text.length && offset < bytes.length {
+        true -> write(bytes, offset + 1, text, index + 1),
+        false -> {}
     }
+}
 
-    machine pad(
-        bytes: @mutable [u8],
-        index: u64,
-        end: u64
-    )
-        terminates by (index, end) -> |nat|::Nat::BoundedDistance
-    {
-        match index < end && index < bytes.length {
-            true -> {
-                bytes[index] = 120;
-            },
-            false -> {}
-        };
-        transition index < end && index < bytes.length {
-            true -> pad(bytes, index + 1, end),
-            false -> {}
-        }
+machine pad(
+    bytes: @mutable [u8],
+    index: u64,
+    end: u64
+)
+    terminates by (index, end) -> |nat|::Nat::BoundedDistance
+{
+    match index < end && index < bytes.length {
+        true -> {
+            bytes[index] = 120;
+        },
+        false -> {}
+    };
+    transition index < end && index < bytes.length {
+        true -> pad(bytes, index + 1, end),
+        false -> {}
     }
 }
 
@@ -758,12 +761,70 @@ machine row_matches(
     added && valid
 }
 
+// Resolve membership against the real snapshot before deleting its row.
+// Duplicate and unknown IDs must not hide or replicate a later match.
+machine check_selection<'ids>(
+    state: @mutable |session|::EnginePrivilegedState,
+    input: @[u8],
+    storage: @'ids mutable [u8],
+    expected: u64
+) -> bool8
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+{
+    let query: |requests|::Query<'ids> = |http_requests|::decode(input, storage);
+    let valid: bool8 = match query {
+        |requests|::Query::Results { command } -> {
+            match command {
+                |result_commands|::ScanResultsCommand::List { request } -> {
+                    let listed: |result_list|::ScanResultsListResponse = |list_executor|::scan_results_list_request_executor_execute(state, @request);
+                    listed.result_count == expected && listed.scan_results.count == expected && listed.page_index == 0 && listed.data_type_result_counts.count == 1
+                        && listed.data_type_result_counts.counts[0].count == 1
+                },
+                |result_commands|::ScanResultsCommand::Query { request } -> {
+                    let queried: |result_query|::ScanResultsQueryResponse = |query_executor|::scan_results_query_request_executor_execute(state, @request);
+                    queried.result_count == expected && queried.scan_results.count == expected && queried.page_index == 0 && queried.data_type_result_counts.count == 1
+                        && queried.data_type_result_counts.counts[0].count == 1
+                },
+                _ -> false
+            }
+        },
+        _ -> false
+    };
+    valid
+}
+
+// The matching ID follows an unknown name larger than the server's
+// inline buffer. Both the message and its decoded IDs need extra space.
+machine large_result_filter(
+    state: @mutable |session|::EnginePrivilegedState
+) -> bool8
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+    crashes? Trap
+{
+    mutable input: [u8; 9000];
+    mutable ids: [u8; 9000];
+    let prefix: @[u8] = "{\"Results\":{\"Query\":[[0,[[\"";
+    let suffix: @[u8] = "\"],[\"i32\"]]]]}}";
+    expect(suffix.length < 256);
+    let end: u64 = 9000 - suffix.length;
+    write(@mutable input[..], 0, prefix, 0);
+    pad(@mutable input[..], prefix.length, end);
+    write(@mutable input[..], end, suffix, 0);
+    check_selection(state, @input[..], @mutable ids[..], 1)
+}
+
 // One stored row, a duplicate reference and an out-of-range reference.
 // Retrying the request must leave both the snapshot and event cursor alone.
 machine check_deletion(
     state: @mutable |session|::EnginePrivilegedState
 ) -> bool8
     reaches |vm|::OsPageMemory
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    terminates?
     crashes? Abort
     crashes? Trap
 {
@@ -771,6 +832,28 @@ machine check_deletion(
     let populated: bool8 = populate_region(@mutable region, 4, 1, |container|::ContainerType::None);
     let stored: bool8 = |snapshot|::snapshot_push_region(@mutable state.snapshot, region);
     let before: u64 = |snapshot|::snapshot_get_number_of_results(@state.snapshot);
+    mutable ids: [u8; 256];
+    let matches: bool8 = large_result_filter(state) && check_selection(
+        state,
+        "{\"Results\":{\"List\":[[23,[[\"01234567890123456789012345678901Ω\"],[\"u32\"],[\"u16\"],[\"\"],[\"u16\"],[\"i32\"],[\"i32\"]]]]}}",
+        @mutable ids[..],
+        1
+    ) && check_selection(
+        state,
+        "{\"Results\":{\"Query\":[[23,[[\"u32\"],[\"i32\\u0000\"],[\"u16\"],[\"01234567890123456789012345678901Ω\"],[\"i32\"]]]]}}",
+        @mutable ids[..],
+        1
+    ) && check_selection(
+        state,
+        "{\"Results\":{\"List\":[[23,[[\"i32\\u0000\"],[\"u64\"],[\"i16\"],[\"01234567890123456789012345678901Ω\"],[\"u16\"]]]]}}",
+        @mutable ids[..],
+        0
+    ) && check_selection(state, "{\"Results\":{\"Query\":[[23,[]]]}}", @mutable ids[..], 0) && check_selection(
+        state,
+        "{\"Results\":{\"List\":[[23,null]]}}",
+        @mutable ids[..],
+        1
+    );
     mutable history: |event_store|::EventStore;
     history.latest_event_id = 0;
     mutable storage: [u8; 1];
@@ -796,7 +879,7 @@ machine check_deletion(
     );
     |event_store|::collect(@mutable history, @mutable state.pending_engine_events);
     let unchanged: bool8 = |http_events|::poll(@history, 1, "{\"success\":true,\"events\":[],\"latest_event_id\":1}");
-    populated && stored && before == 1 && first && after == 0 && changed && retry && unchanged
+    populated && stored && before == 1 && matches && first && after == 0 && changed && retry && unchanged
 
     machine execute<'ids>(
         state: @mutable |session|::EnginePrivilegedState,
@@ -852,6 +935,8 @@ data Storage = |pages|::PageBuffer<|session|::EnginePrivilegedState>;
 machine check_session(
 ) -> bool8
     reaches |vm|::OsPageMemory + |wait_wake|::WaitWake
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    terminates?
     crashes? Abort
     crashes? Trap
 {
@@ -869,6 +954,7 @@ machine check_session(
     machine exercise(
         states: @mutable [|session|::EnginePrivilegedState]
     ) -> bool8
+        terminates?
         crashes? Abort
         crashes? Trap
     {
@@ -891,6 +977,8 @@ machine check_session(
 // available after the command response has been released.
 public machine check_all()
     reaches |vm|::OsPageMemory + |wait_wake|::WaitWake
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    terminates?
     crashes? Abort
     crashes? Trap
 {

@@ -3342,9 +3342,11 @@ updates. Result page size must fit Rust's `u32`.
 Results `List` and `Query` require a `u64` page index. An omitted or null
 `data_type_filters` selects all types. An empty array selects no rows.
 Counts by type and total collected bytes describe the whole snapshot in
-either case. Rust accepts growable vectors and strings. The engine's
-current bounds are four filter entries and 32 UTF-8 bytes per identifier.
-The HTTP decoder rejects larger inputs with a 400 error.
+either case. HTTP and CLI requests keep the full UTF-8 identifiers in
+request storage until dispatch finishes. The engine compares each
+distinct snapshot type against that list before paging. Repeating an ID
+does not duplicate rows, and unknown IDs do not consume scan type slots.
+New element scans still support up to four types with 32-byte IDs.
 
 Results `Refresh` and `Delete` require `scan_result_refs`. Each reference supplies a
 `u64` `scan_result_global_index`. The request preserves order and duplicate
@@ -3402,9 +3404,9 @@ Requests up to 8 KiB stay in the server buffer. If the headers are still
 incomplete, the reader doubles the space on pages and continues scanning
 at the previous boundary. Once it knows the length, it reserves enough
 space for the whole request and retains body bytes already read. When a
-plugin or task body exceeds 8 KiB, the decoder also borrows page-backed
-space for IDs until dispatch finishes. The server releases both allocations
-before accepting another connection.
+plugin, task or result page body exceeds 8 KiB, the decoder also borrows
+page-backed space for IDs until dispatch finishes. The server releases
+both allocations before accepting another connection.
 
 The server rejects malformed updates before dispatch. For the tagged
 commands above it reports missing and duplicate fields, wrong types,

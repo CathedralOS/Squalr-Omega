@@ -8,20 +8,20 @@ use src/commands/scan_results/query/scan_results_query_request.omg;
 use src/commands/scan_results/refresh/scan_results_refresh_request.omg;
 use src/commands/scan_results/scan_results_command.omg;
 use src/commands/scan_results/set_property/scan_results_set_property_request.omg;
-use src/structures/data_types/data_type_ref.omg;
+use src/commands/scan_results/data_type_filters.omg as type_filters;
 use src/structures/data_values/anonymous_value_string.omg;
 use src/structures/data_values/anonymous_value_string_format.omg;
 use src/structures/data_values/container_type.omg;
 use src/structures/scan_results/scan_result_ref.omg;
-use src/structures/snapshots/snapshot_region.omg;
+use src/utils/decoded_ids.omg;
 
 // Port of commands/command_line/scan_results.rs — parses all 6 upstream
 // `results` CLI subcommands: `list`, `query`, `refresh`, `delete`, `freeze`,
 // and `set-property`.
 
-public data ScanResultsCommandParse {
+public data ScanResultsCommandParse<'ids> {
     case Refused;
-    case Parsed(command: |scan_results_command|::ScanResultsCommand);
+    case Parsed(command: |scan_results_command|::ScanResultsCommand<'ids>);
 }
 
 machine push_decimal_ref(
@@ -88,279 +88,164 @@ machine copy_64(
     }
 }
 
-// Non-cyclic step helper for `results list` / `results query`.
-// Returns: 0 = End, 1 = Ok, 2 = Err.
-machine next_list_step(
+data PageOptions {
+    page_index: u64;
+    has_page: bool8;
+    reading_filters: bool8;
+    used: u64;
+    count: u64;
+}
+
+// The decoded IDs occupy the prefix. Parse the next word in the remaining
+// space. The option names and separators in the input pay for the ID markers.
+machine parse_page_flags(
     line: @[u8],
     cursor: @mutable u64,
-    page_index: @mutable u64,
-    has_page: @mutable bool8,
-    filters: @mutable |snapshot_region|::DataTypeRefSet,
-    saw_filter: @mutable bool8
-) -> u64 {
-    mutable argument_buffer: [u8; 288];
-    let argument_token: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable argument_buffer[..]);
-    transition argument_token.status {
-        |shlex|::ShlexStatus::End -> (0),
-        |shlex|::ShlexStatus::Word -> check(line, cursor, page_index, has_page, filters, saw_filter, @argument_buffer, argument_token.length),
-        _ -> (2)
+    scratch: @mutable [u8],
+    options: @mutable PageOptions,
+    start: u64
+) -> bool8
+    terminates by (start, line.length) -> |nat|::Nat::BoundedDistance
+{
+    let used: u64 = options.used;
+    let step: PageStep = match used <= scratch.length {
+        true -> read_option(line, cursor, @mutable scratch[used..scratch.length], options),
+        false -> PageStep::Invalid
+    };
+    let next: u64 = $cursor;
+    transition {
+        step in PageStep::End -> options.has_page,
+        step in PageStep::Accepted && start < next && next <= line.length -> parse_page_flags(line, cursor, scratch, options, next),
+        _ -> false
     }
 
-    machine check(
+    machine read_option(
         line: @[u8],
         cursor: @mutable u64,
-        page_index: @mutable u64,
-        has_page: @mutable bool8,
-        filters: @mutable |snapshot_region|::DataTypeRefSet,
-        saw_filter: @mutable bool8,
-        argument_buffer: @[u8; 288],
-        argument_byte_count: u64
-    ) -> u64 {
-        transition argument_byte_count <= 288 {
-            true -> split_or_dispatch(line, cursor, page_index, has_page, filters, saw_filter, @argument_buffer[0..argument_byte_count]),
-            false -> (2)
+        scratch: @mutable [u8],
+        options: @mutable PageOptions
+    ) -> PageStep {
+        let token: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, scratch);
+        let length: u64 = token.length;
+        let kind: PageWord = match token.status in |shlex|::ShlexStatus::Word && length <= scratch.length {
+            true -> classify(@scratch[0..length], options.reading_filters),
+            false -> PageWord::Invalid
+        };
+        let accepted: bool8 = match kind {
+            PageWord::Page -> {
+                let value: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, scratch);
+                match value.status in |shlex|::ShlexStatus::Word && value.length <= scratch.length {
+                    true -> page_index(options, @scratch[0..value.length]),
+                    false -> false
+                }
+            },
+            PageWord::InlinePage -> {
+                match length >= 13 && length <= scratch.length {
+                    true -> page_index(options, @scratch[13..length]),
+                    false -> false
+                }
+            },
+            PageWord::Filter -> {
+                let value: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, scratch);
+                value.status in |shlex|::ShlexStatus::Word && record(options, scratch, value.length)
+            },
+            PageWord::InlineFilter -> {
+                match length >= 19 && length <= scratch.length {
+                    true -> {
+                        strip_prefix(scratch, 19, length);
+                        record(options, scratch, length - 19)
+                    },
+                    false -> false
+                }
+            },
+            PageWord::Value -> record(options, scratch, length),
+            PageWord::Invalid -> false
+        };
+        transition {
+            token.status in |shlex|::ShlexStatus::End -> PageStep::End,
+            accepted -> PageStep::Accepted,
+            _ -> PageStep::Invalid
         }
     }
 
-    machine split_or_dispatch(
-        line: @[u8],
-        cursor: @mutable u64,
-        page_index: @mutable u64,
-        has_page: @mutable bool8,
-        filters: @mutable |snapshot_region|::DataTypeRefSet,
-        saw_filter: @mutable bool8,
-        word: @[u8]
-    ) -> u64 {
-        let eq: u64 = |args_utils|::arg_find_byte(word, 61);
-        transition eq < word.length && word.length >= 2 && word[0] == 45 && word[1] == 45 {
-            true -> dispatch_attached(page_index, has_page, filters, saw_filter, @word[0..eq], @word[eq + 1..word.length]),
-            false -> dispatch(line, cursor, page_index, has_page, filters, saw_filter, word)
+    machine classify(
+        word: @[u8],
+        reading_filters: bool8
+    ) -> PageWord {
+        let kind: PageWord = match {
+            |args_utils|::arg_bytes_equal(word, "-p") || |args_utils|::arg_bytes_equal(word, "--page-index") -> PageWord::Page,
+            |args_utils|::arg_starts_with(word, "--page-index=") -> PageWord::InlinePage,
+            |args_utils|::arg_bytes_equal(word, "--data-type-filter") -> PageWord::Filter,
+            |args_utils|::arg_starts_with(word, "--data-type-filter=") -> PageWord::InlineFilter,
+            reading_filters && (word.length == 0 || word[0] != 45) -> PageWord::Value,
+            _ -> PageWord::Invalid
+        };
+        kind
+    }
+
+    machine page_index(
+        options: @mutable PageOptions,
+        value: @[u8]
+    ) -> bool8 {
+        let parsed: |args_utils|::ParsedU64 = |args_utils|::arg_parse_decimal_u64(value);
+        options.has_page = parsed.ok;
+        options.page_index = parsed.value;
+        options.reading_filters = false;
+        parsed.ok
+    }
+
+    machine record(
+        options: @mutable PageOptions,
+        bytes: @mutable [u8],
+        length: u64
+    ) -> bool8 {
+        let used: u64 = options.used;
+        let count: u64 = options.count;
+        let accepted: bool8 = match length < 18446744073709551615 - used && count < 18446744073709551615 && |decoded_ids|::finish_id(bytes, length) {
+            true -> {
+                options.used = used + length + 1;
+                options.count = count + 1;
+                options.reading_filters = true;
+                true
+            },
+            false -> false
+        };
+        accepted
+    }
+
+    machine strip_prefix(
+        bytes: @mutable [u8],
+        index: u64,
+        length: u64
+    )
+        terminates by (index, length) -> |nat|::Nat::BoundedDistance
+    {
+        match index >= 19 && index < length && index < bytes.length {
+            true -> {
+                bytes[index - 19] = bytes[index];
+            },
+            false -> {}
+        };
+        transition index < length && index < bytes.length {
+            true -> strip_prefix(bytes, index + 1, length),
+            false -> {}
         }
-    }
-
-    machine dispatch_attached(
-        page_index: @mutable u64,
-        has_page: @mutable bool8,
-        filters: @mutable |snapshot_region|::DataTypeRefSet,
-        saw_filter: @mutable bool8,
-        flag: @[u8],
-        argument_value: @[u8]
-    ) -> u64 {
-        let matches_flag: bool8 = |args_utils|::arg_bytes_equal(flag, "--page-index");
-        transition matches_flag {
-            true -> apply_page(page_index, has_page, argument_value),
-            false -> attached_filter(filters, saw_filter, flag, argument_value)
-        }
-    }
-
-    machine attached_filter(
-        filters: @mutable |snapshot_region|::DataTypeRefSet,
-        saw_filter: @mutable bool8,
-        flag: @[u8],
-        argument_value: @[u8]
-    ) -> u64 {
-        let matches_flag: bool8 = |args_utils|::arg_bytes_equal(flag, "--data-type-filter");
-        transition matches_flag {
-            true -> push_filter(filters, saw_filter, argument_value),
-            false -> (2)
-        }
-    }
-
-    machine dispatch(
-        line: @[u8],
-        cursor: @mutable u64,
-        page_index: @mutable u64,
-        has_page: @mutable bool8,
-        filters: @mutable |snapshot_region|::DataTypeRefSet,
-        saw_filter: @mutable bool8,
-        word: @[u8]
-    ) -> u64 {
-        let is_p: bool8 = |args_utils|::arg_bytes_equal(word, "-p") || |args_utils|::arg_bytes_equal(word, "--page-index");
-        transition is_p {
-            true -> read_page(line, cursor, page_index, has_page),
-            false -> dispatch_filter(line, cursor, filters, saw_filter, word)
-        }
-    }
-
-    machine read_page(
-        line: @[u8],
-        cursor: @mutable u64,
-        page_index: @mutable u64,
-        has_page: @mutable bool8
-    ) -> u64 {
-        mutable value_token_buffer: [u8; 64];
-        let argument_token: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable value_token_buffer[..]);
-        transition argument_token.status {
-            |shlex|::ShlexStatus::Word -> parse_page(page_index, has_page, @value_token_buffer, argument_token.length),
-            _ -> (2)
-        }
-    }
-
-    machine parse_page(
-        page_index: @mutable u64,
-        has_page: @mutable bool8,
-        value_token_buffer: @[u8; 64],
-        value_token_byte_count: u64
-    ) -> u64 {
-        transition value_token_byte_count <= 64 {
-            true -> apply_page(page_index, has_page, @value_token_buffer[0..value_token_byte_count]),
-            false -> (2)
-        }
-    }
-
-    machine apply_page(
-        page_index: @mutable u64,
-        has_page: @mutable bool8,
-        argument_value: @[u8]
-    ) -> u64 {
-        let parsed: |args_utils|::ParsedU64 = |args_utils|::arg_parse_decimal_u64(argument_value);
-        transition parsed.ok {
-            true -> store_page(page_index, has_page, parsed.value),
-            false -> (2)
-        }
-    }
-
-    machine store_page(
-        page_index: @mutable u64,
-        has_page: @mutable bool8,
-        argument_value: u64
-    ) -> u64 {
-        $page_index = argument_value;
-        $has_page = true;
-        (1)
-    }
-
-    machine dispatch_filter(
-        line: @[u8],
-        cursor: @mutable u64,
-        filters: @mutable |snapshot_region|::DataTypeRefSet,
-        saw_filter: @mutable bool8,
-        word: @[u8]
-    ) -> u64 {
-        let matches_flag: bool8 = |args_utils|::arg_bytes_equal(word, "--data-type-filter");
-        transition matches_flag {
-            true -> read_filter(line, cursor, filters, saw_filter),
-            false -> try_bare_filter(filters, saw_filter, word)
-        }
-    }
-
-    machine try_bare_filter(
-        filters: @mutable |snapshot_region|::DataTypeRefSet,
-        saw_filter: @mutable bool8,
-        word: @[u8]
-    ) -> u64 {
-        transition $saw_filter && word.length > 0 && word[0] != 45 {
-            true -> push_filter(filters, saw_filter, word),
-            false -> (2)
-        }
-    }
-
-    machine read_filter(
-        line: @[u8],
-        cursor: @mutable u64,
-        filters: @mutable |snapshot_region|::DataTypeRefSet,
-        saw_filter: @mutable bool8
-    ) -> u64 {
-        mutable value_token_buffer: [u8; 256];
-        let argument_token: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable value_token_buffer[..]);
-        transition argument_token.status {
-            |shlex|::ShlexStatus::Word -> parse_filter(filters, saw_filter, @value_token_buffer, argument_token.length),
-            _ -> (2)
-        }
-    }
-
-    machine parse_filter(
-        filters: @mutable |snapshot_region|::DataTypeRefSet,
-        saw_filter: @mutable bool8,
-        value_token_buffer: @[u8; 256],
-        value_token_byte_count: u64
-    ) -> u64 {
-        transition value_token_byte_count <= 256 {
-            true -> push_filter(filters, saw_filter, @value_token_buffer[0..value_token_byte_count]),
-            false -> (2)
-        }
-    }
-
-    machine push_filter(
-        filters: @mutable |snapshot_region|::DataTypeRefSet,
-        saw_filter: @mutable bool8,
-        argument_value: @[u8]
-    ) -> u64 {
-        let parsed: |data_type_ref|::DataTypeRefParse = |data_type_ref|::data_type_ref_parse(argument_value);
-        transition parsed {
-            |data_type_ref|::DataTypeRefParse::Parsed { value } -> store_filter(filters, saw_filter, value),
-            _ -> (2)
-        }
-    }
-
-    machine store_filter(
-        filters: @mutable |snapshot_region|::DataTypeRefSet,
-        saw_filter: @mutable bool8,
-        value: |data_type_ref|::DataTypeRef
-    ) -> u64 {
-        let added: bool8 = |snapshot_region|::data_type_ref_set_push(filters, @value);
-        transition added {
-            true -> mark_filter(saw_filter),
-            false -> (2)
-        }
-    }
-
-    machine mark_filter(
-        saw_filter: @mutable bool8
-    ) -> u64 {
-        $saw_filter = true;
-        (1)
     }
 }
 
-machine parse_list_flags(
-    line: @[u8],
-    cursor: @mutable u64,
-    page_index: @mutable u64,
-    filters: @mutable |snapshot_region|::DataTypeRefSet
-) -> bool8 {
-    mutable has_page: bool8 = false;
-    mutable saw_filter: bool8 = false;
-    transition {
-        _ -> walk(line, cursor, page_index, @mutable has_page, filters, @mutable saw_filter, 0)
-    }
+data PageStep {
+    case End;
+    case Accepted;
+    case Invalid;
+}
 
-    machine walk(
-        line: @[u8],
-        cursor: @mutable u64,
-        page_index: @mutable u64,
-        has_page: @mutable bool8,
-        filters: @mutable |snapshot_region|::DataTypeRefSet,
-        saw_filter: @mutable bool8,
-        step: u64
-    ) -> bool8
-        terminates by (step, 64u64) -> |nat|::Nat::BoundedDistance
-    {
-        transition step < 64 {
-            true -> run_step(line, cursor, page_index, has_page, filters, saw_filter, step),
-            false -> (false)
-        }
-    }
-
-    machine run_step(
-        line: @[u8],
-        cursor: @mutable u64,
-        page_index: @mutable u64,
-        has_page: @mutable bool8,
-        filters: @mutable |snapshot_region|::DataTypeRefSet,
-        saw_filter: @mutable bool8,
-        step: u64
-    ) -> bool8
-        requires step < 64
-        terminates by (step, 64u64) -> |nat|::Nat::BoundedDistance
-    {
-        let status: u64 = next_list_step(line, cursor, page_index, has_page, filters, saw_filter);
-        transition status {
-            0 -> ($has_page),
-            1 -> walk(line, cursor, page_index, has_page, filters, saw_filter, step + 1),
-            _ -> (false)
-        }
-    }
+data PageWord {
+    case Page;
+    case InlinePage;
+    case Filter;
+    case InlineFilter;
+    case Value;
+    case Invalid;
 }
 
 // Non-cyclic step helper for `results refresh` (`short_flag = "-r"`) and
@@ -1148,25 +1033,27 @@ machine parse_set_property_flags(
     }
 }
 
-public machine parse_scan_results_command(
+public machine parse_scan_results_command<'ids>(
     line: @[u8],
-    cursor: @mutable u64
-) -> ScanResultsCommandParse {
+    cursor: @mutable u64,
+    scratch: @'ids mutable [u8]
+) -> ScanResultsCommandParse<'ids> {
     mutable subcommand_buffer: [u8; 64];
     let parsed_subcommand: |shlex|::ShlexWord = |shlex|::shlex_next_word(line, cursor, @mutable subcommand_buffer[..]);
     transition parsed_subcommand.status {
-        |shlex|::ShlexStatus::Word -> check_subcommand_length(line, cursor, @subcommand_buffer, parsed_subcommand.length),
+        |shlex|::ShlexStatus::Word -> check_subcommand_length(line, cursor, scratch, @subcommand_buffer, parsed_subcommand.length),
         _ -> (ScanResultsCommandParse::Refused)
     }
 
     machine check_subcommand_length(
         line: @[u8],
         cursor: @mutable u64,
+        scratch: @'ids mutable [u8],
         subcommand_buffer: @[u8; 64],
         subcommand_length: u64
-    ) -> ScanResultsCommandParse {
+    ) -> ScanResultsCommandParse<'ids> {
         transition subcommand_length <= 64 {
-            true -> dispatch_list(line, cursor, @subcommand_buffer[0..subcommand_length]),
+            true -> dispatch_list(line, cursor, scratch, @subcommand_buffer[0..subcommand_length]),
             false -> (ScanResultsCommandParse::Refused)
         }
     }
@@ -1174,23 +1061,25 @@ public machine parse_scan_results_command(
     machine dispatch_list(
         line: @[u8],
         cursor: @mutable u64,
+        scratch: @'ids mutable [u8],
         subcommand: @[u8]
-    ) -> ScanResultsCommandParse {
+    ) -> ScanResultsCommandParse<'ids> {
         let matches_subcommand: bool8 = |args_utils|::arg_bytes_equal(subcommand, "list");
         transition matches_subcommand {
-            true -> parse_list_or_query(line, cursor, false),
-            false -> dispatch_query(line, cursor, subcommand)
+            true -> parse_list_or_query(line, cursor, scratch, false),
+            false -> dispatch_query(line, cursor, scratch, subcommand)
         }
     }
 
     machine dispatch_query(
         line: @[u8],
         cursor: @mutable u64,
+        scratch: @'ids mutable [u8],
         subcommand: @[u8]
-    ) -> ScanResultsCommandParse {
+    ) -> ScanResultsCommandParse<'ids> {
         let matches_subcommand: bool8 = |args_utils|::arg_bytes_equal(subcommand, "query");
         transition matches_subcommand {
-            true -> parse_list_or_query(line, cursor, true),
+            true -> parse_list_or_query(line, cursor, scratch, true),
             false -> dispatch_refresh(line, cursor, subcommand)
         }
     }
@@ -1199,7 +1088,7 @@ public machine parse_scan_results_command(
         line: @[u8],
         cursor: @mutable u64,
         subcommand: @[u8]
-    ) -> ScanResultsCommandParse {
+    ) -> ScanResultsCommandParse<'ids> {
         let matches_subcommand: bool8 = |args_utils|::arg_bytes_equal(subcommand, "refresh");
         transition matches_subcommand {
             true -> parse_refresh(line, cursor),
@@ -1211,7 +1100,7 @@ public machine parse_scan_results_command(
         line: @[u8],
         cursor: @mutable u64,
         subcommand: @[u8]
-    ) -> ScanResultsCommandParse {
+    ) -> ScanResultsCommandParse<'ids> {
         let matches_subcommand: bool8 = |args_utils|::arg_bytes_equal(subcommand, "freeze");
         transition matches_subcommand {
             true -> parse_freeze(line, cursor),
@@ -1223,7 +1112,7 @@ public machine parse_scan_results_command(
         line: @[u8],
         cursor: @mutable u64,
         subcommand: @[u8]
-    ) -> ScanResultsCommandParse {
+    ) -> ScanResultsCommandParse<'ids> {
         let matches_subcommand: bool8 = |args_utils|::arg_bytes_equal(subcommand, "set-property");
         transition matches_subcommand {
             true -> parse_set_property(line, cursor),
@@ -1235,7 +1124,7 @@ public machine parse_scan_results_command(
         line: @[u8],
         cursor: @mutable u64,
         subcommand: @[u8]
-    ) -> ScanResultsCommandParse {
+    ) -> ScanResultsCommandParse<'ids> {
         let matches_subcommand: bool8 = |args_utils|::arg_bytes_equal(subcommand, "delete");
         transition matches_subcommand {
             true -> parse_delete(line, cursor),
@@ -1246,51 +1135,38 @@ public machine parse_scan_results_command(
     machine parse_list_or_query(
         line: @[u8],
         cursor: @mutable u64,
+        scratch: @'ids mutable [u8],
         is_query: bool8
-    ) -> ScanResultsCommandParse {
-        mutable page_index: u64 = 0;
-        mutable filters: |snapshot_region|::DataTypeRefSet = |snapshot_region|::data_type_ref_set_empty();
-        let ok: bool8 = parse_list_flags(line, cursor, @mutable page_index, @mutable filters);
-        transition ok {
-            true -> finish_list_or_query(page_index, filters, is_query),
-            false -> (ScanResultsCommandParse::Refused)
-        }
-    }
-
-    machine finish_list_or_query(
-        page_index: u64,
-        filters: |snapshot_region|::DataTypeRefSet,
-        is_query: bool8
-    ) -> ScanResultsCommandParse {
-        let has_filters: bool8 = |snapshot_region|::data_type_ref_set_get_count(@filters) > 0;
-        transition is_query {
-            true ->
-                (ScanResultsCommandParse::Parsed {
+    ) -> ScanResultsCommandParse<'ids> {
+        mutable options: PageOptions;
+        let start: u64 = $cursor;
+        let valid: bool8 = parse_page_flags(line, cursor, scratch, @mutable options, start);
+        let used: u64 = options.used;
+        let filters: |type_filters|::DataTypeFilters<'ids> = match options.count > 0 && used <= scratch.length {
+            true -> |type_filters|::DataTypeFilters::Decoded { bytes: @scratch[0..used], count: options.count },
+            false -> |type_filters|::DataTypeFilters::All
+        };
+        transition {
+            !valid || used > scratch.length -> ScanResultsCommandParse::Refused,
+            is_query ->
+                ScanResultsCommandParse::Parsed {
                     command: |scan_results_command|::ScanResultsCommand::Query {
-                        request: |scan_results_query_request|::ScanResultsQueryRequest {
-                            page_index: page_index,
-                            has_data_type_filters: has_filters,
-                            data_type_filters: filters
-                        }
+                        request: |scan_results_query_request|::ScanResultsQueryRequest { page_index: options.page_index, data_type_filters: filters }
                     }
-                }),
-            false ->
-                (ScanResultsCommandParse::Parsed {
+                },
+            _ ->
+                ScanResultsCommandParse::Parsed {
                     command: |scan_results_command|::ScanResultsCommand::List {
-                        request: |scan_results_list_request|::ScanResultsListRequest {
-                            page_index: page_index,
-                            has_data_type_filters: has_filters,
-                            data_type_filters: filters
-                        }
+                        request: |scan_results_list_request|::ScanResultsListRequest { page_index: options.page_index, data_type_filters: filters }
                     }
-                })
+                }
         }
     }
 
     machine parse_refresh(
         line: @[u8],
         cursor: @mutable u64
-    ) -> ScanResultsCommandParse {
+    ) -> ScanResultsCommandParse<'ids> {
         mutable refs: |scan_results_delete_request|::ScanResultRefList = |scan_results_delete_request|::scan_result_ref_list_empty();
         let ok: bool8 = parse_refs_only_flags(line, cursor, "-r", @mutable refs);
         transition ok {
@@ -1307,7 +1183,7 @@ public machine parse_scan_results_command(
     machine parse_delete(
         line: @[u8],
         cursor: @mutable u64
-    ) -> ScanResultsCommandParse {
+    ) -> ScanResultsCommandParse<'ids> {
         mutable refs: |scan_results_delete_request|::ScanResultRefList = |scan_results_delete_request|::scan_result_ref_list_empty();
         let ok: bool8 = parse_refs_only_flags(line, cursor, "-s", @mutable refs);
         transition ok {
@@ -1324,7 +1200,7 @@ public machine parse_scan_results_command(
     machine parse_freeze(
         line: @[u8],
         cursor: @mutable u64
-    ) -> ScanResultsCommandParse {
+    ) -> ScanResultsCommandParse<'ids> {
         mutable refs: |scan_results_delete_request|::ScanResultRefList = |scan_results_delete_request|::scan_result_ref_list_empty();
         mutable is_frozen: bool8 = false;
         let ok: bool8 = parse_freeze_flags(line, cursor, @mutable refs, @mutable is_frozen);
@@ -1337,7 +1213,7 @@ public machine parse_scan_results_command(
     machine finish_freeze(
         refs: |scan_results_delete_request|::ScanResultRefList,
         is_frozen: bool8
-    ) -> ScanResultsCommandParse {
+    ) -> ScanResultsCommandParse<'ids> {
         let request: |scan_results_freeze_request|::ScanResultsFreezeRequest = |scan_results_freeze_request|::scan_results_freeze_request_new(refs, is_frozen);
         ScanResultsCommandParse::Parsed {
             command: |scan_results_command|::ScanResultsCommand::Freeze { request: request }
@@ -1347,7 +1223,7 @@ public machine parse_scan_results_command(
     machine parse_set_property(
         line: @[u8],
         cursor: @mutable u64
-    ) -> ScanResultsCommandParse {
+    ) -> ScanResultsCommandParse<'ids> {
         mutable refs: |scan_results_delete_request|::ScanResultRefList = |scan_results_delete_request|::scan_result_ref_list_empty();
         mutable ns_buf: [u8; 64];
         mutable ns_len: u64 = 0;

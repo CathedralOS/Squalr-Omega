@@ -233,8 +233,10 @@ profile also runs both suites alongside the response and session checks.
 
 The HTTP result tests cover task listing and cancellation, registry reads,
 project symbol updates, plugins, settings, result pages and event polling.
-Result tests check filter presence, per-type counts, distinct snapshot and
-recent displays, and a 22-row reply larger than the server's inline buffer.
+Result tests distinguish omitted, null and empty filters. They check long
+Unicode IDs, duplicates, matches beyond the fourth entry, per-type counts
+and distinct snapshot and recent displays. A 9,000-byte request and a
+22-row reply both exceed the server's inline buffer.
 They page supplied one- and two-element arrays, check the registry's
 format order and verify escaping for a parameterized string type.
 Refresh tests cover ordered and repeated references, the 64-entry bound,
@@ -483,7 +485,13 @@ and a general settings object containing `debug_engine_request_delay_ms`.
 omega build --target linux_x86_64 --build-dir build/cli-check squalr-cli/build.omg
 build/cli-check/squalr_cli -V
 build/cli-check/squalr_cli settings general list
+build/cli-check/squalr_cli results list -p 0 --data-type-filter i32 u32
 ```
+
+Both `results list` and `results query` accept multiple type IDs after
+`--data-type-filter`. You can repeat the option. Omit it to include all
+types. Filtering changes the displayed rows and page count while the byte
+total still describes the whole snapshot.
 
 Build Rust `squalr-cli` from the exact revision in [upstream.json](upstream.json)
 with its pinned toolchain and lockfile. Set `RUST_CLI` to the absolute path
