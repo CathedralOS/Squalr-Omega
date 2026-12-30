@@ -114,7 +114,7 @@ and upstream.json.
   Extend x86 instruction coverage and supply address-aware ARM, Thumb
   and PowerPC block disassembly with branch targets.
   Implement Debugger Trace and Pointer Scanner.
-  Connect plugin changes to process activation and engine events.
+  Show live plugin activation for the selected process.
   Support keyboard navigation in the remaining panes,
   IME composition and Linux, macOS and Windows ARM64 presentation.
   Run the full desktop and `desktop_render` checks on Windows ARM64.

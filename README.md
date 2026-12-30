@@ -1877,7 +1877,8 @@ Scroll over the details or drag their scrollbar to read the full
 description, status and plugin ID. The list keeps its place. Selecting
 another plugin starts at the top of its details.
 
-The refresh icon reads the list from the engine. Without an open project
+The list updates when you switch processes or change plugins through
+Output. The refresh icon reads the list from the engine. Without an open project
 the toolbar warns that changes last only for the session. Open a project
 to save changes to plugin enablement and priority automatically.
 
@@ -2475,7 +2476,10 @@ and an offscreen surface. It compares the rendered type icons for two
 different types when one overrides its icon to match the other.
 It also renders Details Viewer, edits values
 and freeze flags across a reversed selection and rejects a stale edit.
-It first opens a test session without supplied pages, then adds known
+It checks that plugin changes submitted through Output reach the pane,
+that a process replacement invalidates the old icon and that a close
+clears the selection even with a full queue. It uses the process ID
+from the selector to open a test session without supplied pages, then adds known
 values for the same process ID. The source change must discard queued
 commands. The check also submits deletion and reset through Output while
 the table is hidden. Even with a full event queue, the scanner must
