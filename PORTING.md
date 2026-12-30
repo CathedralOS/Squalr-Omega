@@ -31,8 +31,8 @@ The Windows CLI supports Settings, Plugins, Registry, Trackable Tasks,
 process listing with optional icons, opening and closing, project lifecycle and item edits,
 and symbol catalog commands. The Windows CLI and desktop Output share
 the session executors for scan reset, result deletion and pointer scan
-summary, expansion and reset. These commands operate on stored results.
-Process handles support queries only.
+summary, expansion and reset. The CLI also supports List, Query and
+Refresh on stored results. Process handles support queries only.
 A recognized command without a
 Windows executor, such as a live scan, fails a one-shot invocation, reports
 the error in the interactive loop, or returns HTTP 501 for a valid IPC
@@ -3444,9 +3444,13 @@ The [Rust response handler](https://github.com/Squalr/Squalr/blob/568aa7589b68b2
 logs the entire refresh response at debug level. This formatting difference
 does not affect the typed response or its HTTP representation.
 
-The Windows command host still returns HTTP 501 for `Refresh` while
-result reads are unavailable. The native Windows tests use a supplied
-snapshot to exercise the decoder, engine and serializer directly.
+Windows CLI and HTTP requests for `List`, `Query`, `Refresh` and `Delete`
+use the same result executors as the other hosts. Without a live reader,
+HTTP keeps the snapshot value and returns null for `recently_read_value`.
+The CLI prints `value=none` when there is no recent value. Windows
+still rejects `Freeze` and `SetProperty`. The native HTTP tests exercise
+the stored result dispatcher with a supplied snapshot.
+
 The CLI sizes `Delete` storage from the argument count, including
 repeated `-s` and `--scan-result-refs` options. The HTTP decoder keeps
 up to 64 references inline. For larger requests it validates the complete

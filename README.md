@@ -438,9 +438,13 @@ Run without arguments to keep a session open. Enter
 `process open -n squalr_cli` and `process close` and check that both
 lines name the same process ID. Enter `exit` to quit.
 
-You can also check the stored scan commands in an empty session.
-`results delete -s 2` reports zero of one deleted and `scan reset`
-clears the scan. `pointer-scan summary` reports no active session,
+In an empty session, `results list -p 99` and
+`results query -p 0 --data-type-filter i32 u32` both report page 0 of 0
+and zero matches. `results refresh -r 0 3` returns without printing rows.
+These commands read the session snapshot. Windows still lacks live scans
+and fresh process values. `results delete -s 2` reports zero of one
+deleted and `scan reset` clears the scan.
+`pointer-scan summary` reports no active session,
 `pointer-scan expand -i 1` returns no children and `pointer-scan reset`
 clears the pointer scan.
 
@@ -512,9 +516,9 @@ above 64. Page numbers start at zero. A request past the end returns
 the last page. The desktop and terminal tables still show up to 64 rows
 at a time.
 
-On Linux, `results refresh -r 7 3 0 --scan-result-refs=7` rereads global
-indices in the requested order. Selections can span pages, repeated
-indices produce repeated rows, and missing or deleted indices are skipped.
+On Linux and Windows, `results refresh -r 7 3 0 --scan-result-refs=7`
+looks up global indices in the requested order. Selections can span pages.
+Repeated indices produce repeated rows. Missing and deleted indices are skipped.
 The Linux command driver checks the count and order of 65 returned rows
 from a 67-reference request against a supplied snapshot.
 

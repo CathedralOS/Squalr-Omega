@@ -1,7 +1,8 @@
 use {squalr_engine_api}/src/commands/scan_results/delete/scan_results_delete_request.omg as delete_request;
 use {squalr_engine_api}/src/commands/typed_privileged_command_response.omg as typed;
 use {squalr_engine_api}/src/commands/scan_results/refresh/scan_results_refresh_request.omg as refresh_request;
-use {squalr_engine}/src/command_executors/scan_results/refresh/scan_results_refresh_request_executor.omg as refresh_executor;
+use {squalr_engine}/src/command_executors/privileged_command_executor.omg as executor;
+use {squalr_engine_api}/src/engine/privileged_response_mailbox.omg as mailbox;
 use src/http_ipc/result_requests.omg;
 use {squalr_engine_api}/src/registries/symbols/symbol_registry.omg as symbols;
 use {squalr_engine_api}/src/structures/scan_results/scan_result_base.omg as base;
@@ -906,6 +907,27 @@ machine row_matches(
 
 // Resolve membership against the real snapshot before deleting its row.
 // Duplicate and unknown IDs must not hide or replicate a later match.
+// Use the same restricted command path as the Windows CLI and HTTP host.
+// A missing handler must fail even when the expected page is empty.
+machine stored_reply<'ids>(
+    state: @mutable |session|::EnginePrivilegedState,
+    command: @|result_commands|::ScanResultsCommand<'ids>
+) -> |commands|::PrivilegedCommandResponse
+    reaches |vm|::OsPageMemory
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+    crashes? Trap
+{
+    let delivery: |mailbox|::PrivilegedResponseMailbox = |executor|::execute_stored_results(state, command);
+    transition delivery {
+        |mailbox|::PrivilegedResponseMailbox::Delivered { response } -> move response,
+        |mailbox|::PrivilegedResponseMailbox::Empty -> {
+            crash Trap;
+        }
+    }
+}
+
 machine check_selection<'ids>(
     state: @mutable |session|::EnginePrivilegedState,
     input: @[u8],
@@ -921,29 +943,51 @@ machine check_selection<'ids>(
     let query: |requests|::Query<'ids> = |http_requests|::decode(input, storage);
     let valid: bool8 = match query {
         |requests|::Query::Results { command } -> {
-            match command {
-                |result_commands|::ScanResultsCommand::List { request } -> {
-                    let listed: |result_list|::ScanResultsListResponse = |list_executor|::scan_results_list_request_executor_execute(state, @request);
-                    let count: u64 = |result_list|::scan_results_list_response_get_result_count(@listed);
-                    let correct: bool8 = listed.result_count == expected && count == expected && listed.page_index == 0 && listed.data_type_result_counts.count == 1
-                        && listed.data_type_result_counts.counts[0].count == 1;
-                    |result_list|::release(move listed);
-                    correct
-                },
-                |result_commands|::ScanResultsCommand::Query { request } -> {
-                    let queried: |result_query|::ScanResultsQueryResponse = |query_executor|::scan_results_query_request_executor_execute(state, @request);
-                    let count: u64 = |result_query|::scan_results_query_response_get_result_count(@queried);
-                    let correct: bool8 = queried.result_count == expected && count == expected && queried.page_index == 0 && queried.data_type_result_counts.count == 1
-                        && queried.data_type_result_counts.counts[0].count == 1;
-                    |result_query|::release(move queried);
-                    correct
-                },
+            let message: |commands|::PrivilegedCommandResponse = stored_reply(state, @command);
+            let is_list: bool8 = match command {
+                |result_commands|::ScanResultsCommand::List { .. } -> true,
                 _ -> false
-            }
+            };
+            let correct: bool8 = match @message {
+                |commands|::PrivilegedCommandResponse::ScanResults { response } ->
+                    match response {
+                        |results|::ScanResultsResponse::List { response as page } ->
+                            is_list && page.result_count == expected && page.page_index == 0 && page.data_type_result_counts.count == 1 && page.data_type_result_counts.counts[0].count == 1
+                                && stored_row(@page.scan_results, expected),
+                        |results|::ScanResultsResponse::Query { response as page } ->
+                            !is_list && page.result_count == expected && page.page_index == 0 && page.data_type_result_counts.count == 1 && page.data_type_result_counts.counts[0].count == 1
+                                && stored_row(@page.scan_results, expected),
+                        _ -> false
+                    },
+                _ -> false
+            };
+            |commands|::release(move message);
+            correct
         },
         _ -> false
     };
     valid
+
+    machine stored_row(
+        rows: @|result_list|::ResultRows,
+        expected: u64
+    ) -> bool8 {
+        let count: u64 = |result_list|::row_count(rows);
+        transition count == expected && count == 1 {
+            true -> check_value(rows),
+            false -> count == 0 && expected == 0
+        }
+    }
+
+    machine check_value(
+        rows: @|result_list|::ResultRows
+    ) -> bool8 {
+        let row: |scan_result|::ScanResult = |result_list|::row_at(rows, 0);
+        transition row {
+            |scan_result|::ScanResult::Valued { result } -> result.has_snapshot_value && result.snapshot_value == 1 && !result.valued_result.has_current_value,
+            _ -> false
+        }
+    }
 }
 
 // The matching ID follows an unknown name larger than the server's
@@ -1004,7 +1048,32 @@ machine check_refresh(
         crashes? Trap
     {
         let request: |refresh_request|::ScanResultsRefreshRequest<'ids> = |refresh_request|::ScanResultsRefreshRequest::Borrowed { scan_result_refs: refs };
-        let refresh: |result_refresh|::ScanResultsRefreshResponse = |refresh_executor|::scan_results_refresh_request_executor_execute(state, @request);
+        let command: |result_commands|::ScanResultsCommand<'ids> = |result_commands|::ScanResultsCommand::Refresh { request: request };
+        let reply: |commands|::PrivilegedCommandResponse = stored_reply(state, @command);
+        let outcome: |typed|::ScanResultsRefreshResponseOutcome = |typed|::scan_results_refresh_response_from_engine_response(move reply);
+        transition outcome {
+            |typed|::ScanResultsRefreshResponseOutcome::Matched { response } -> check_reply(move response, expected),
+            |typed|::ScanResultsRefreshResponseOutcome::Unexpected { response } -> unexpected(move response)
+        }
+    }
+
+    machine unexpected(
+        response: |commands|::PrivilegedCommandResponse
+    ) -> bool8
+        crashes? Abort
+        crashes? Trap
+    {
+        |commands|::release(move response);
+        false
+    }
+
+    machine check_reply(
+        refresh: |result_refresh|::ScanResultsRefreshResponse,
+        expected: u64
+    ) -> bool8
+        crashes? Abort
+        crashes? Trap
+    {
         let count: u64 = |result_refresh|::scan_results_refresh_response_get_result_count(@refresh);
         let last: u64 = |result_refresh|::scan_results_refresh_response_get_result_address(@refresh, 64);
         let wrapped: |commands|::PrivilegedCommandResponse = |typed|::scan_results_refresh_response_to_engine_response(move refresh);
