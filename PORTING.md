@@ -3535,16 +3535,20 @@ Rust limit. The request line and headers can span as many reads as needed.
 The reader uses the last case-insensitive `Content-Length`, treating a missing
 or invalid length as zero. It waits for exactly that many body bytes and
 closes the connection without dispatch on an oversized or interrupted
-request. Rust also sets a 30-second read timeout. The Omega server still
-uses blocking reads and handles one connection at a time.
+request. The listener polls nonblocking sockets together. Each connection
+has 30 seconds to start sending and a fresh 30 seconds after each read.
+A slow reader can also receive a reply over multiple writes while other
+sockets progress. Engine commands remain serialized. Rust uses a worker
+per client. Omega uses a single thread, so a long command can still
+delay unrelated health checks and timeout handling.
 
-Requests up to 8 KiB stay in the server buffer. If the headers are still
-incomplete, the reader doubles the space on pages and continues scanning
-at the previous boundary. Once it knows the length, it reserves enough
-space for the whole request and retains body bytes already read. When a
-process search, plugin, task or result page request exceeds 8 KiB, the
-decoder also borrows page-backed space for names and IDs through dispatch. The server releases
-both allocations before accepting another connection.
+The client table and poll slots grow together. The first read reserves
+8 KiB in a shared page buffer. Each connection keeps offsets for its own
+request and the reader resumes scanning at the previous boundary. When
+a range fills, the server grows it and copies the live prefixes. After
+dispatch it reuses the range for the reply. When a process search, plugin,
+task or result page request exceeds 8 KiB, the decoder also borrows
+page-backed space for names and IDs until dispatch finishes.
 
 The server rejects malformed updates before dispatch. For the tagged
 commands above it reports missing and duplicate fields, wrong types,

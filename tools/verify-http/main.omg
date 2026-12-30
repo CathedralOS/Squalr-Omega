@@ -1,0 +1,399 @@
+use {omega}/language/core/authority/network_authority.omg as network;
+use {omega}/language/core/authority/process_authority.omg as process;
+use {omega}/language/core/collections/slice.omg as slices;
+use {omega}/language/core/math/nat.omg;
+use {system}/arguments/arguments.omg;
+use {system}/console/console.omg;
+use {system}/network/network.omg as net;
+use {system}/network/readiness.omg;
+use {system}/time/time.omg;
+use {system}/time/time_host.omg;
+
+// Run against a fresh loopback CLI. Keep clients open across other
+// requests so a listener that reads one socket to completion fails.
+public machine main()
+    reaches |process|::ProcessArguments + |process|::StandardOutput + |time_host|::TimeHost
+    reaches |network|::Network + |network|::NetworkInitiateContact + |network|::NetworkReceive + |network|::NetworkSend
+    blocks?
+    terminates?
+    crashes? Trap
+{
+    mutable arg: [u8; 5];
+    let argument: |arguments|::ArgumentRead = |arguments|::ProcessArgumentReader::read_argument(1, @mutable arg[..]);
+    let port: u64 = match argument {
+        |arguments|::ArgumentRead::Ok { length } -> {
+            match length <= 5 {
+                true -> decimal(@arg[0..length], 0, 0),
+                false -> 0
+            }
+        },
+        _ -> 0
+    };
+    expect(port > 0 && port <= 65535, "Pass the local HTTP IPC port.");
+    let endpoint: |net|::EndpointAddress = |net|::ipv4_endpoint(127, 0, 0, 1, port as u16);
+    let multiple: bool8 = blocks? interleave(endpoint);
+    expect(multiple, "An incomplete request blocked another client or lost its header.");
+    |console|::Console::write_line("Interleaved requests passed.");
+    let deadlines: bool8 = blocks? check_timeouts(endpoint);
+    expect(deadlines, "The idle deadline or the resumed body did not match.");
+    |console|::Console::write_line("Per-read deadlines and large transfers passed.");
+}
+
+machine expect(
+    ok: bool8,
+    message: @[u8]
+)
+    ensures ok
+    reaches |process|::StandardOutput
+    crashes? Trap
+{
+    match ok {
+        true -> {},
+        false -> |console|::Console::write_line(message)
+    };
+    transition ok {
+        true -> {},
+        false -> {
+            crash Trap;
+        }
+    }
+}
+
+machine decimal(
+    bytes: @[u8],
+    index: u64,
+    value: u64
+) -> u64
+    terminates by (index, bytes.length) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        index >= bytes.length -> value,
+        bytes[index] < 48 || bytes[index] > 57 -> 0,
+        _ -> decimal(bytes, index + 1, value *| 10 +| ((bytes[index] as u64) -| 48))
+    }
+}
+
+machine send(
+    flow: @|net|::ConnectedFlow,
+    bytes: @[u8],
+    sent: u64
+) -> bool8
+    reaches |network|::NetworkSend
+    blocks?
+    terminates by (sent, bytes.length) -> |nat|::Nat::BoundedDistance
+{
+    let count: u64 = match sent < bytes.length {
+        true -> {
+            let outcome: |net|::TransferOutcome = blocks? |net|::NetworkService::send_flow(flow, @bytes[sent..bytes.length]);
+            match outcome {
+                |net|::TransferOutcome::Ok { count as written } -> written,
+                _ -> 0
+            }
+        },
+        false -> 0
+    };
+    transition sent < bytes.length && count > 0 && count <= bytes.length - sent {
+        true -> blocks? send(flow, bytes, sent + count),
+        false -> sent == bytes.length
+    }
+}
+
+machine readable(
+    flow: @|net|::ConnectedFlow,
+    timeout: u32
+) -> bool8
+    reaches |network|::Network
+    blocks?
+{
+    mutable slots: [|readiness|::Slot; 1];
+    let set: bool8 = |readiness|::Readiness::watch(@mutable slots[..], 0, @flow.socket, true, false);
+    let outcome: |net|::TransferOutcome = blocks? |readiness|::Readiness::wait(@mutable slots[..], timeout);
+    let ready: bool8 = match outcome {
+        |net|::TransferOutcome::Ok { count } -> set && count == 1,
+        _ -> false
+    };
+    ready
+}
+
+machine receive(
+    flow: @|net|::ConnectedFlow,
+    bytes: @mutable [u8],
+    used: u64
+) -> u64
+    reaches |network|::Network + |network|::NetworkReceive
+    blocks?
+    terminates by (used, bytes.length) -> |nat|::Nat::BoundedDistance
+{
+    let ready: bool8 = used < bytes.length && blocks? readable(flow, 6000);
+    let count: u64 = match ready && used < bytes.length {
+        true -> {
+            let end: u64 = bytes.length;
+            let remaining: u64 = end - used;
+            let outcome: |net|::TransferOutcome = blocks? |net|::NetworkService::receive_flow(flow, @mutable bytes[used..end], remaining);
+            match outcome {
+                |net|::TransferOutcome::Ok { count as read } -> read,
+                _ -> 18446744073709551615u64
+            }
+        },
+        false -> 18446744073709551615u64
+    };
+    transition {
+        count == 0 -> used,
+        used < bytes.length && count <= bytes.length - used -> blocks? receive(flow, bytes, used + count),
+        _ -> 0
+    }
+}
+
+machine interleave(
+    endpoint: |net|::EndpointAddress
+) -> bool8
+    reaches |network|::Network + |network|::NetworkInitiateContact + |network|::NetworkSend + |network|::NetworkReceive + |process|::StandardOutput
+    blocks?
+{
+    mutable clients: [|net|::ConnectedFlow; 21];
+    let opened: u64 = blocks? open_clients(endpoint, @mutable clients[..], 0);
+    blocks? finish(@mutable clients[..], opened, opened == 21)
+
+    machine open_clients(
+        endpoint: |net|::EndpointAddress,
+        clients: @mutable [|net|::ConnectedFlow],
+        index: u64
+    ) -> u64
+        blocks?
+        terminates by (index, clients.length) -> |nat|::Nat::BoundedDistance
+    {
+        let started: bool8 = match index < clients.length {
+            true -> {
+                let connection: |net|::FlowOutcome = blocks? |net|::NetworkService::connect_flow(endpoint);
+                match connection {
+                    |net|::FlowOutcome::Ok { flow } -> {
+                        let sent: bool8 = blocks? send(@flow, "GET /health HTTP/1.1\r\nHost: localhost\r\n\r", 0);
+                        match sent {
+                            true -> {
+                                clients[index] = flow;
+                            },
+                            false -> {
+                                |console|::Console::write_line("Failed to send the partial health request.");
+                                _ = blocks? |net|::NetworkService::close_flow(flow);
+                            }
+                        };
+                        sent
+                    },
+                    |net|::FlowOutcome::Error { kind } -> {
+                        let message: @[u8] = match kind {
+                            |net|::NetworkErrorKind::Refused -> "Loopback connection refused.",
+                            |net|::NetworkErrorKind::PermissionDenied -> "Loopback connection denied.",
+                            |net|::NetworkErrorKind::TimedOut -> "Loopback connection timed out.",
+                            |net|::NetworkErrorKind::Unreachable -> "Loopback address unreachable.",
+                            _ -> "Failed to open a loopback connection."
+                        };
+                        |console|::Console::write_line(message);
+                        false
+                    }
+                }
+            },
+            false -> false
+        };
+        transition index < clients.length && started {
+            true -> blocks? open_clients(endpoint, clients, index + 1),
+            false -> index
+        }
+    }
+
+    machine finish(
+        clients: @mutable [|net|::ConnectedFlow],
+        remaining: u64,
+        ok: bool8
+    ) -> bool8
+        blocks?
+        terminates by remaining
+    {
+        let passed: bool8 = match remaining > 0 && remaining <= clients.length {
+            true -> {
+                let index: u64 = remaining - 1;
+                let flow: |net|::ConnectedFlow = take(@mutable clients[index]);
+                let matched: bool8 = ok && blocks? health(@flow);
+                _ = blocks? |net|::NetworkService::close_flow(flow);
+                matched
+            },
+            false -> ok
+        };
+        transition remaining > 0 {
+            true -> blocks? finish(clients, remaining - 1, passed),
+            false -> passed
+        }
+    }
+
+    machine take(
+        client: @mutable |net|::ConnectedFlow
+    ) -> |net|::ConnectedFlow {
+        let connection: |net|::ConnectedFlow = move $client;
+        $client = |net|::ConnectedFlow { .. };
+        move connection
+    }
+
+    machine health(
+        flow: @|net|::ConnectedFlow
+    ) -> bool8
+        blocks?
+    {
+        let completed: bool8 = blocks? send(flow, "\n", 0);
+        mutable reply: [u8; 512];
+        let length: u64 = match completed {
+            true -> blocks? receive(flow, @mutable reply[..], 0),
+            false -> 0
+        };
+        let expected: @[u8] = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 44\r\nConnection: close\r\n\r\n{\"success\":true,\"service\":\"squalr-http-ipc\"}";
+        let matched: bool8 = length <= 512 && |slices|::bytes_equal(@reply[0..length], expected);
+        match {
+            !completed -> |console|::Console::write_line("Failed to finish the health request."),
+            length == 0 -> |console|::Console::write_line("No complete health response arrived."),
+            !matched -> |console|::Console::write_line("Unexpected health response bytes."),
+            _ -> {}
+        };
+        matched
+    }
+}
+
+// The two sockets start together. A later read on the second one
+// should keep it alive across the first one's 30-second timeout.
+machine check_timeouts(
+    endpoint: |net|::EndpointAddress
+) -> bool8
+    reaches |network|::Network + |network|::NetworkInitiateContact + |network|::NetworkSend + |network|::NetworkReceive + |time_host|::TimeHost
+    blocks?
+    terminates?
+{
+    let connection: |net|::FlowOutcome = blocks? |net|::NetworkService::connect_flow(endpoint);
+    let ok: bool8 = match connection {
+        |net|::FlowOutcome::Ok { flow } -> {
+            let start: |time|::Instant = |time|::instant_now();
+            let partial: bool8 = blocks? send(@flow, "GET /health HTTP/1.1\r\nHost:", 0);
+            let passed: bool8 = partial && blocks? stalled(@flow, start, endpoint);
+            _ = blocks? |net|::NetworkService::close_flow(flow);
+            passed
+        },
+        _ -> false
+    };
+    ok
+
+    machine stalled(
+        idle: @|net|::ConnectedFlow,
+        start: |time|::Instant,
+        endpoint: |net|::EndpointAddress
+    ) -> bool8
+        blocks?
+        terminates?
+    {
+        let connection: |net|::FlowOutcome = blocks? |net|::NetworkService::connect_flow(endpoint);
+        let ok: bool8 = match connection {
+            |net|::FlowOutcome::Ok { flow } -> {
+                let result: bool8 = blocks? resume(idle, start, @flow);
+                _ = blocks? |net|::NetworkService::close_flow(flow);
+                result
+            },
+            _ -> false
+        };
+        ok
+    }
+
+    machine resume(
+        idle: @|net|::ConnectedFlow,
+        start: |time|::Instant,
+        active: @|net|::ConnectedFlow
+    ) -> bool8
+        blocks?
+        terminates?
+    {
+        let head: @[u8] = "POST /command HTTP/1.1\r\nHost: localhost\r\nContent-Length: 8257\r\n\r\n";
+        let sent: bool8 = blocks? send(active, head, 0);
+        blocks? |time_host|::TimeHost::sleep(12000);
+        mutable prefix: [u8; 8192];
+        fill(@mutable prefix[..], 0);
+        let padded: bool8 = sent && blocks? send(active, @prefix[..], 0);
+        let ready: bool8 = blocks? readable(idle, 24000);
+        let elapsed: |time|::Duration = |time|::elapsed_since(start);
+        let expired: bool8 = ready && elapsed.seconds >= 29 && elapsed.seconds < 36 && blocks? at_end(idle);
+        let body: @[u8] = "{\"Registry\":{\"GetMetadata\":{\"registry_get_metadata_request\":{}}}}";
+        let finished: bool8 = padded && expired && blocks? send(active, body, 0);
+        finished && blocks? catalog(active)
+    }
+
+    machine fill(
+        bytes: @mutable [u8],
+        index: u64
+    )
+        terminates by (index, bytes.length) -> |nat|::Nat::BoundedDistance
+    {
+        match index < bytes.length {
+            true -> {
+                bytes[index] = 32;
+            },
+            false -> {}
+        };
+        transition index < bytes.length {
+            true -> fill(bytes, index + 1),
+            false -> {}
+        }
+    }
+
+    machine at_end(
+        flow: @|net|::ConnectedFlow
+    ) -> bool8
+        blocks?
+    {
+        mutable byte: [u8; 1];
+        let result: |net|::TransferOutcome = blocks? |net|::NetworkService::receive_flow(flow, @mutable byte[..], 1);
+        transition result {
+            |net|::TransferOutcome::Ok { count } -> count == 0,
+            _ -> false
+        }
+    }
+}
+
+machine catalog(
+    flow: @|net|::ConnectedFlow
+) -> bool8
+    reaches |network|::Network + |network|::NetworkReceive
+    blocks?
+{
+    mutable bytes: [u8; 262144];
+    let length: u64 = blocks? receive(flow, @mutable bytes[..], 0);
+    transition length > 4096 && length <= 262144 {
+        true -> complete(@bytes[0..length]),
+        false -> false
+    }
+
+    machine complete(
+        reply: @[u8]
+    ) -> bool8 {
+        let head: @[u8] = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ";
+        let tail: @[u8] = "\r\nConnection: close\r\n\r\n";
+        let start: u64 = head.length;
+        let end: u64 = first_break(reply, start);
+        let body: u64 = end +| tail.length;
+        let valid: bool8 = match start < end && end <= reply.length && body <= reply.length {
+            true -> {
+                let advertised: u64 = decimal(@reply[start..end], 0, 0);
+                let payload: @[u8] = @reply[body..reply.length];
+                advertised == payload.length && |slices|::bytes_starts_with(reply, head) && |slices|::bytes_starts_with(@reply[end..reply.length], tail)
+                    && |slices|::bytes_starts_with(payload, "{\"success\":true,\"result\":{\"privileged_command_response\":{\"Registry\":{\"GetMetadata\":")
+                    && |slices|::bytes_ends_with(payload, "}}")
+            },
+            false -> false
+        };
+        valid
+    }
+
+    machine first_break(
+        bytes: @[u8],
+        index: u64
+    ) -> u64
+        terminates by (index, bytes.length) -> |nat|::Nat::BoundedDistance
+    {
+        transition index < bytes.length && bytes[index] != 13 {
+            true -> first_break(bytes, index + 1),
+            false -> index
+        }
+    }
+}

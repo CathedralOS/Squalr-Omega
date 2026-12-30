@@ -1,0 +1,473 @@
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/collections/slice.omg as slices;
+use {system}/network/network.omg as net;
+use {system}/network/readiness.omg;
+use {system}/virtual_memory/pages.omg;
+use {system}/virtual_memory/virtual_memory.omg as vm;
+use src/http_ipc/request_reader.omg;
+
+// A connection owns its socket until removal. Request and response use
+// the same byte range at different times. No pointers survive a resize.
+public data Client {
+    flow: |net|::ConnectedFlow;
+    request: |request_reader|::Request;
+    last_read: u64;
+    offset: u64;
+    capacity: u64;
+    used: u64;
+    writing: bool8;
+    sent: u64;
+}
+
+public data Table [linear] {
+    clients: |pages|::PageBuffer<Client>;
+    watches: |pages|::PageBuffer<|readiness|::Slot>;
+    bytes: |pages|::PageBuffer<u8>;
+    count: u64;
+    end: u64;
+}
+
+public data Allocation {
+    case Ready(table: Table);
+    case Failed;
+}
+
+public machine allocate(
+    capacity: u64
+) -> Allocation
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
+{
+    // Slot zero always watches the listener. The native poll count fits i32.
+    transition capacity > 0 && capacity < 2147483647 {
+        true -> allocate_clients(capacity),
+        false -> Allocation::Failed
+    }
+
+    machine allocate_clients(
+        capacity: u64
+    ) -> Allocation
+        requires capacity < 2147483647
+        crashes? Abort
+        crashes? Trap
+    {
+        let rows: |pages|::ZeroedAllocation<Client> = |pages|::allocate_zeroed::<Client>(capacity);
+        transition rows {
+            |pages|::ZeroedAllocation::<Client>::Ready { storage } -> allocate_watches(move storage, capacity + 1),
+            |pages|::ZeroedAllocation::<Client>::Failed -> Allocation::Failed
+        }
+    }
+
+    machine allocate_watches(
+        clients: |pages|::PageBuffer<Client>,
+        count: u64
+    ) -> Allocation
+        crashes? Abort
+        crashes? Trap
+    {
+        let slots: |pages|::ZeroedAllocation<|readiness|::Slot> = |pages|::allocate_zeroed::<|readiness|::Slot>(count);
+        let result: Allocation = match slots {
+            |pages|::ZeroedAllocation::<|readiness|::Slot>::Ready { storage } -> allocate_bytes(move clients, move storage),
+            |pages|::ZeroedAllocation::<|readiness|::Slot>::Failed -> {
+                |pages|::release_plain(move clients);
+                Allocation::Failed
+            }
+        };
+        move result
+    }
+
+    machine allocate_bytes(
+        clients: |pages|::PageBuffer<Client>,
+        watches: |pages|::PageBuffer<|readiness|::Slot>
+    ) -> Allocation
+        crashes? Abort
+        crashes? Trap
+    {
+        let bytes: |pages|::ZeroedAllocation<u8> = |pages|::allocate_bytes(8192);
+        let result: Allocation = match bytes {
+            |pages|::ZeroedAllocation::<u8>::Ready { storage } ->
+                Allocation::Ready {
+                    table: Table {
+                        clients: move clients,
+                        watches: move watches,
+                        bytes: move storage,
+                        count: 0,
+                        end: 0
+                    }
+                },
+            |pages|::ZeroedAllocation::<u8>::Failed -> {
+                |pages|::release_plain(move clients);
+                |pages|::release_plain(move watches);
+                Allocation::Failed
+            }
+        };
+        move result
+    }
+}
+
+public machine close(
+    table: Table
+)
+    reaches |vm|::OsPageMemory
+    blocks?
+    crashes? Abort
+    crashes? Trap
+{
+    mutable current: Table = move table;
+    let count: u64 = current.count;
+    blocks? drain(@mutable current, count);
+    |pages|::release_plain(move current.clients);
+    |pages|::release_plain(move current.watches);
+    |pages|::release_plain(move current.bytes);
+
+    machine drain(
+        table: @mutable Table,
+        remaining: u64
+    )
+        blocks?
+        terminates by remaining
+    {
+        match remaining > 0 {
+            true -> blocks? remove(table, remaining - 1),
+            false -> {}
+        };
+        transition remaining > 0 {
+            true -> blocks? drain(table, remaining - 1),
+            false -> {}
+        }
+    }
+}
+
+machine take(
+    client: @mutable Client
+) -> Client {
+    let previous: Client = move $client;
+    $client = Client { .. };
+    move previous
+}
+
+// Visit the polled rows backwards. If a row closes, only a client that
+// has already been visited can move into its place.
+public machine remove(
+    table: @mutable Table,
+    index: u64
+)
+    blocks?
+{
+    let count: u64 = table.count;
+    let clients: @mutable [Client] = |pages|::as_mut_slice(@mutable table.clients);
+    match index < count && count > 0 && count <= clients.length {
+        true -> {
+            let last: u64 = count - 1;
+            let departing: Client = take(@mutable clients[index]);
+            _ = blocks? |net|::NetworkService::close_flow(departing.flow);
+            match index != last {
+                true -> {
+                    let replacement: Client = take(@mutable clients[last]);
+                    clients[index] = move replacement;
+                },
+                false -> {}
+            };
+            table.count = last;
+            match last == 0 {
+                true -> {
+                    table.end = 0;
+                },
+                false -> {}
+            };
+        },
+        false -> {}
+    };
+}
+
+public machine insert(
+    table: @mutable Table,
+    flow: |net|::ConnectedFlow,
+    now: u64
+)
+    reaches |vm|::OsPageMemory
+    blocks?
+    crashes? Abort
+    crashes? Trap
+{
+    let index: u64 = table.count;
+    let available: bool8 = index < table.clients.count || grow(table);
+    let clients: @mutable [Client] = |pages|::as_mut_slice(@mutable table.clients);
+    match available && index < clients.length {
+        true -> {
+            clients[index] = Client { flow: flow, last_read: now, .. };
+            table.count = index + 1;
+        },
+        false -> {
+            _ = blocks? |net|::NetworkService::close_flow(flow);
+        }
+    };
+
+    machine grow(
+        table: @mutable Table
+    ) -> bool8
+        crashes? Abort
+        crashes? Trap
+    {
+        let doubled: u64 = table.clients.count *| 2;
+        let allocation: Allocation = allocate(doubled);
+        transition allocation {
+            Allocation::Ready { table as next } -> migrate(table, move next),
+            Allocation::Failed -> false
+        }
+    }
+
+    machine migrate(
+        table: @mutable Table,
+        replacement: Table
+    ) -> bool8
+        crashes? Abort
+        crashes? Trap
+    {
+        mutable next: Table = move replacement;
+        let previous: Table = move $table;
+        mutable clients: |pages|::PageBuffer<Client> = move previous.clients;
+        let source: @mutable [Client] = |pages|::as_mut_slice(@mutable clients);
+        let destination: @mutable [Client] = |pages|::as_mut_slice(@mutable next.clients);
+        transfer(source, destination, 0);
+        $table = Table {
+            clients: move next.clients,
+            watches: move next.watches,
+            bytes: move previous.bytes,
+            count: previous.count,
+            end: previous.end
+        };
+        |pages|::release_plain(move clients);
+        |pages|::release_plain(move previous.watches);
+        |pages|::release_plain(move next.bytes);
+        true
+    }
+
+    machine transfer(
+        source: @mutable [Client],
+        destination: @mutable [Client],
+        index: u64
+    )
+        terminates by (index, source.length) -> |nat|::Nat::BoundedDistance
+    {
+        match index < source.length && index < destination.length {
+            true -> {
+                destination[index] = take(@mutable source[index]);
+            },
+            false -> {}
+        };
+        transition index < source.length && index < destination.length {
+            true -> transfer(source, destination, index + 1),
+            false -> {}
+        }
+    }
+}
+
+// Idle connections have no byte allocation. Reserve the first receive
+// window on demand and grow again only after the client fills it.
+public machine reserve(
+    table: @mutable Table,
+    index: u64,
+    needed: u64
+) -> bool8
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
+{
+    let clients: @mutable [Client] = |pages|::as_mut_slice(@mutable table.clients);
+    let total: u64 = table.bytes.count;
+    let end: u64 = table.end;
+    let size: u64 = match index < table.count && index < clients.length {
+        true -> {
+            let capacity: u64 = clients[index].capacity;
+            match {
+                needed <= capacity -> 0,
+                needed <= 8192 -> 8192,
+                clients[index].used == 0 || needed > capacity +| capacity -> needed,
+                _ -> capacity +| capacity
+            }
+        },
+        false -> 18446744073709551615u64
+    };
+    let ready: bool8 = match {
+        size == 0 -> true,
+        index < clients.length && clients[index].used == 0 && end <= total && size <= total - end -> {
+            clients[index].offset = end;
+            clients[index].capacity = size;
+            table.end = end + size;
+            true
+        },
+        _ -> false
+    };
+    transition {
+        ready -> true,
+        size > 9223372036854773760u64 -> false,
+        _ -> expand(table, index, size)
+    }
+}
+
+// Only the live prefix of each range is meaningful. Repack all live
+// prefixes when the tail fills, leaving room for subsequent arrivals.
+machine expand(
+    table: @mutable Table,
+    index: u64,
+    size: u64
+) -> bool8
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
+{
+    let clients: @[Client] = |pages|::as_slice(@table.clients);
+    let needed: u64 = total_bytes(clients, table.count, index, size, 0, 0);
+    transition needed > 0 && needed <= 9223372036854773760u64 {
+        true -> replace(table, index, size, needed),
+        false -> false
+    }
+
+    machine total_bytes(
+        clients: @[Client],
+        count: u64,
+        index: u64,
+        size: u64,
+        position: u64,
+        total: u64
+    ) -> u64
+        terminates by (position, count) -> |nat|::Nat::BoundedDistance
+    {
+        let capacity: u64 = match {
+            position == index -> size,
+            position < clients.length -> clients[position].capacity,
+            _ -> 0
+        };
+        transition position < count {
+            true -> total_bytes(clients, count, index, size, position + 1, total +| capacity),
+            false -> total
+        }
+    }
+
+    machine replace(
+        table: @mutable Table,
+        index: u64,
+        size: u64,
+        needed: u64
+    ) -> bool8
+        requires needed <= 9223372036854773760u64
+        crashes? Abort
+        crashes? Trap
+    {
+        let capacity: u64 = |vm|::page_round_up_4k(needed * 2);
+        let allocation: |pages|::ZeroedAllocation<u8> = |pages|::allocate_bytes(capacity);
+        transition allocation {
+            |pages|::ZeroedAllocation::<u8>::Ready { storage } -> compact(table, index, size, needed, move storage),
+            |pages|::ZeroedAllocation::<u8>::Failed -> false
+        }
+    }
+
+    machine compact(
+        table: @mutable Table,
+        index: u64,
+        size: u64,
+        needed: u64,
+        storage: |pages|::PageBuffer<u8>
+    ) -> bool8
+        crashes? Abort
+        crashes? Trap
+    {
+        mutable next: |pages|::PageBuffer<u8> = move storage;
+        let source: @[u8] = |pages|::as_slice(@table.bytes);
+        let destination: @mutable [u8] = |pages|::as_mut_slice(@mutable next);
+        let clients: @mutable [Client] = |pages|::as_mut_slice(@mutable table.clients);
+        let copied: bool8 = transfer(clients, table.count, index, size, source, destination, 0, 0);
+        match copied {
+            true -> {
+                commit(clients, table.count, index, size, 0, 0);
+                table.end = needed;
+            },
+            false -> {}
+        };
+        transition copied {
+            true -> install(@mutable table.bytes, move next),
+            false -> discard(move next)
+        }
+    }
+
+    machine transfer(
+        clients: @[Client],
+        count: u64,
+        index: u64,
+        size: u64,
+        source: @[u8],
+        destination: @mutable [u8],
+        position: u64,
+        offset: u64
+    ) -> bool8
+        terminates by (position, count) -> |nat|::Nat::BoundedDistance
+    {
+        let copied: bool8 = match position < count && position < clients.length {
+            true -> |slices|::copy_bytes_range(source, destination, clients[position].offset, offset, clients[position].used),
+            false -> false
+        };
+        let capacity: u64 = match {
+            position == index -> size,
+            position < clients.length -> clients[position].capacity,
+            _ -> 0
+        };
+        transition position < count && copied {
+            true -> transfer(clients, count, index, size, source, destination, position + 1, offset +| capacity),
+            false -> position == count
+        }
+    }
+
+    machine commit(
+        clients: @mutable [Client],
+        count: u64,
+        index: u64,
+        size: u64,
+        position: u64,
+        offset: u64
+    )
+        terminates by (position, count) -> |nat|::Nat::BoundedDistance
+    {
+        let capacity: u64 = match position < count && position < clients.length {
+            true -> {
+                match position == index {
+                    true -> {
+                        clients[position].capacity = size;
+                    },
+                    false -> {}
+                };
+                clients[position].offset = offset;
+                clients[position].capacity
+            },
+            false -> 0
+        };
+        transition position < count {
+            true -> commit(clients, count, index, size, position + 1, offset +| capacity),
+            false -> {}
+        }
+    }
+
+    machine install(
+        bytes: @mutable |pages|::PageBuffer<u8>,
+        next: |pages|::PageBuffer<u8>
+    ) -> bool8
+        crashes? Abort
+        crashes? Trap
+    {
+        let previous: |pages|::PageBuffer<u8> = move $bytes;
+        $bytes = move next;
+        |pages|::release_plain(move previous);
+        true
+    }
+
+    machine discard(
+        bytes: |pages|::PageBuffer<u8>
+    ) -> bool8
+        crashes? Abort
+        crashes? Trap
+    {
+        |pages|::release_plain(move bytes);
+        false
+    }
+}
