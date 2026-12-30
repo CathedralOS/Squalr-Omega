@@ -24,7 +24,6 @@ and upstream.json.
   timeout.
   Check serde_json error priority in the remaining HTTP command families
   as they move from text translation to typed decoding.
-  Lift the 64-reference limit on CLI and HTTP Delete requests.
   Preserve global result indices between scans.
   Decode typed HTTP result requests for Freeze and SetProperty.
   Support result values wider than eight bytes in HTTP pages.
