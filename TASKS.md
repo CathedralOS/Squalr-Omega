@@ -104,8 +104,7 @@ and upstream.json.
   Lift the 64-address freeze limit.
   Lift the snapshot's limit of 64 disjoint deletion ranges and the
   64-filter limit on the surviving spans of each type.
-  Lift the desktop table's 64-row limit, including selection and timer
-  refresh. Support variable-width result values.
+  Support variable-width result values.
   Move scans, result refreshes and freeze updates off the desktop event thread.
   Enable scans on Windows and macOS when
   the native providers support opening and reading a process.
