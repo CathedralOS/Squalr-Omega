@@ -3410,12 +3410,22 @@ borrow a request-sized array for a single command. The engine skips
 missing and deleted indices and retains each resolved row through both
 JSON passes. The reply carries the rows in
 `scan_results_refresh_response.scan_results` without page metadata.
-The command-line parser still accepts up to 64 refresh references.
+The CLI sizes refresh storage from the option value count. As in the
+[pinned Rust parser](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/commands/command_line/scan_results.rs),
+`-r` and `--scan-result-refs` accept repeated decimal indices. The CLI
+and desktop Output prompt retain the decoded selection until dispatch
+returns, even if the expanded command text was released earlier.
+The Omega CLI still prints refreshed rows in its compact result format.
+The [Rust response handler](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-cli/src/response_handlers/scan_results/mod.rs)
+logs the entire refresh response at debug level. This formatting difference
+does not affect the typed response or its HTTP representation.
+
 The Windows command host still returns HTTP 501 for `Refresh` while
 result reads are unavailable. The native Windows tests use a supplied
 snapshot to exercise the decoder, engine and serializer directly.
-HTTP `Delete` still returns 400 above 64 references, and the snapshot
-tracks at most 64 deleted indices between scans.
+CLI and HTTP `Delete` still accept at most 64 references. HTTP returns
+400 for longer lists. The snapshot tracks at most 64 deleted indices
+between scans.
 
 `Delete` removes rows from the stored snapshot. Its `requested_result_count`
 includes duplicate and stale references. Only newly removed rows contribute

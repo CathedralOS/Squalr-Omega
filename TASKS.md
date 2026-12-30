@@ -19,12 +19,13 @@ and upstream.json.
   Lift the five-comparison and four-type limits on element scan requests
   and their per-type execution plans.
   Verify command-specific request construction against the pinned definitions.
+  Match the pinned scan result handlers' CLI formatting and log levels.
   Support concurrent HTTP clients and the pinned server's 30-second read
   timeout.
   Check serde_json error priority in the remaining HTTP command families
   as they move from text translation to typed decoding.
-  Lift the 64-reference limit on HTTP Delete requests and command-line
-  Refresh requests. Preserve global result indices between scans.
+  Lift the 64-reference limit on CLI and HTTP Delete requests.
+  Preserve global result indices between scans.
   Decode typed HTTP result requests for Freeze and SetProperty.
   Support result values wider than eight bytes in HTTP pages.
   Lift the registry's 256-byte limit on data type icon IDs.
