@@ -1,6 +1,9 @@
 use {squalr_engine_api}/src/commands/command_line/args_utils.omg as args;
-use {squalr_engine_api}/src/commands/scan_results/list/scan_results_list_response.omg as listing;
-use {squalr_engine_api}/src/commands/scan_results/delete/scan_results_delete_request.omg as references;
+use {omega}/language/core/math/nat.omg;
+use {system}/virtual_memory/pages.omg;
+use {system}/virtual_memory/virtual_memory.omg as vm;
+use {squalr_engine_api}/src/structures/scan_results/scan_result_ref.omg as reference;
+use src/views/scan_results/result_rows.omg;
 use {squalr_engine_api}/src/structures/data_types/data_type_ref.omg as types;
 use {squalr_engine_api}/src/structures/scan_results/scan_result.omg;
 use src/views/element_scanner/pane_state.omg as scanner;
@@ -18,6 +21,7 @@ public data Status [copy] {
     case Added(count: u64);
     case ReadOnly;
     case Loaded;
+    case LoadFailed;
     case Refreshed;
     case Empty;
 }
@@ -27,21 +31,15 @@ public data Cursor [copy] {
     position: u64;
 }
 
-public data VisibleRow [copy] {
-    slot: u64;
-    global_index: u64;
-}
-
-// One transport page owns the rows. Filtering only rebuilds its index.
-public data ScanResultsPaneState {
-    page: |listing|::ScanResultPage;
+// Filters change the visible index without altering the stored page.
+public data ScanResultsPaneState [linear] {
+    page: |result_rows|::ResultRows;
     results_revision: u64;
     page_index: u64;
     last_page_index: u64;
     page_size: u64;
     total: u64;
     total_bytes: u64;
-    visible: [VisibleRow; 64];
     count: u64;
     selected: Cursor;
     anchor: Cursor;
@@ -53,8 +51,13 @@ public data ScanResultsPaneState {
 }
 
 public machine initial(
-) -> ScanResultsPaneState {
+) -> ScanResultsPaneState
+    reaches |vm|::OsPageMemory
+    crashes? Trap
+{
+    let page: |result_rows|::ResultRows = |result_rows|::empty();
     ScanResultsPaneState {
+        page: move page,
         page_size: 50,
         pending: |values|::Draft { slot: 5, length: 0 },
         ..
@@ -63,9 +66,23 @@ public machine initial(
 
 public machine clear_results(
     pane: @mutable ScanResultsPaneState
-) {
-    $pane = initial();
+)
+    reaches |vm|::OsPageMemory
+    crashes? Trap
+{
+    let replacement: ScanResultsPaneState = initial();
+    let previous: ScanResultsPaneState = move $pane;
+    $pane = move replacement;
+    release(move previous);
     pane.status = Status::Cleared;
+}
+
+public machine release(
+    pane: ScanResultsPaneState
+)
+    reaches |vm|::OsPageMemory
+{
+    |result_rows|::release(move pane.page);
 }
 
 public machine type_index(
@@ -95,7 +112,7 @@ public machine set_filters(
     bytes: @mutable [u8]
 ) {
     pane.filtered = $filters;
-    rebuild(pane, bytes, false);
+    rebuild(pane, bytes, false, 0, 0);
 }
 
 // Queries restore both endpoints by global identity. Local filtering and
@@ -103,15 +120,17 @@ public machine set_filters(
 public machine rebuild(
     pane: @mutable ScanResultsPaneState,
     bytes: @mutable [u8],
-    queried: bool8
+    queried: bool8,
+    selected: u64,
+    anchor: u64
 ) {
-    let selected: u64 = global_index(pane, pane.selected);
-    let anchor: u64 = global_index(pane, pane.anchor);
-    pane.count = 0;
     mutable available: [bool8; 10];
-    pane.available = available;
     let all: bool8 = !|scanner|::has_types(@pane.filtered);
-    collect(pane, all, 0);
+    let entries: @[|scan_result|::ScanResult] = |pages|::as_slice(@pane.page.entries);
+    let slots: @mutable [u64] = |pages|::as_mut_slice(@mutable pane.page.visible);
+    let handles: @mutable [|reference|::ScanResultRef] = |pages|::as_mut_slice(@mutable pane.page.handles);
+    pane.count = collect(entries, pane.page.count, slots, handles, @pane.filtered, @mutable available, all, 0, 0);
+    pane.available = available;
     pane.selected = restore(pane, pane.selected, selected, queried, true);
     pane.anchor = restore(pane, pane.anchor, anchor, queried, false);
     match !pane.dirty {
@@ -120,45 +139,61 @@ public machine rebuild(
     };
 
     machine collect(
-        pane: @mutable ScanResultsPaneState,
+        entries: @[|scan_result|::ScanResult],
+        count: u64,
+        slots: @mutable [u64],
+        handles: @mutable [|reference|::ScanResultRef],
+        filtered: @[bool8; 10],
+        available: @mutable [bool8; 10],
         all: bool8,
-        index: u64
-    )
-        requires index <= 64
-        terminates by 64u64 - index
+        index: u64,
+        position: u64
+    ) -> u64
+        terminates by (index, entries.length) -> |nat|::Nat::BoundedDistance
     {
-        match index < pane.page.count && index < 64 {
-            true -> {
-                match pane.page.scan_results[index] {
-                    |scan_result|::ScanResult::Valued { result } -> {
-                        let kind: u64 = type_index(@result.valued_result.scan_result_base.data_type_ref);
-                        match kind < 10 {
-                            true -> {
-                                pane.available[kind] = true;
-                            },
-                            false -> {}
-                        };
-                        let position: u64 = pane.count;
-                        match position < 64 && (all || (kind < 10 && pane.filtered[kind])) {
-                            true -> {
-                                pane.visible[position] = VisibleRow {
-                                    slot: index,
-                                    global_index: result.valued_result.scan_result_base.handle.scan_result_index
-                                };
-                                pane.count = position + 1;
-                            },
-                            false -> {}
-                        };
-                    },
-                    _ -> {}
-                };
-            },
-            false -> {}
+        let next: u64 = match index < count && index < entries.length {
+            true -> index_row(@entries[index], slots, handles, filtered, available, all, index, position),
+            false -> position
         };
-        transition index < pane.page.count && index < 64 {
-            true -> collect(pane, all, index + 1),
-            false -> {}
+        transition index < count && index < entries.length {
+            true -> collect(entries, count, slots, handles, filtered, available, all, index + 1, next),
+            false -> position
         }
+    }
+
+    machine index_row(
+        row: @|scan_result|::ScanResult,
+        slots: @mutable [u64],
+        handles: @mutable [|reference|::ScanResultRef],
+        filtered: @[bool8; 10],
+        available: @mutable [bool8; 10],
+        all: bool8,
+        index: u64,
+        position: u64
+    ) -> u64 {
+        let next: u64 = match row {
+            |scan_result|::ScanResult::Valued { result } -> {
+                let kind: u64 = type_index(@result.valued_result.scan_result_base.data_type_ref);
+                let handle: |reference|::ScanResultRef = |reference|::scan_result_ref_clone(@result.valued_result.scan_result_base.handle);
+                match kind < 10 {
+                    true -> {
+                        available[kind] = true;
+                    },
+                    false -> {}
+                };
+                let show: bool8 = all || (kind < 10 && filtered[kind]);
+                match show && position < slots.length && position < handles.length {
+                    true -> {
+                        slots[position] = index;
+                        handles[position] = handle;
+                        position + 1
+                    },
+                    false -> position
+                }
+            },
+            _ -> position
+        };
+        next
     }
 
     machine restore(
@@ -175,25 +210,26 @@ public machine rebuild(
             cursor.active -> Cursor { active: true, position: pane.count -| 1 },
             _ -> Cursor { .. }
         };
+        let handles: @[|reference|::ScanResultRef] = |pages|::as_slice(@pane.page.handles);
         transition queried && cursor.active {
-            true -> locate(pane, global, fallback, 0),
+            true -> locate(handles, pane.count, global, fallback, 0),
             false -> fallback
         }
     }
 
     machine locate(
-        pane: @ScanResultsPaneState,
+        handles: @[|reference|::ScanResultRef],
+        count: u64,
         global: u64,
         fallback: Cursor,
         index: u64
     ) -> Cursor
-        requires index <= 64
-        terminates by 64u64 - index
+        terminates by (index, handles.length) -> |nat|::Nat::BoundedDistance
     {
         transition {
-            index >= pane.count || index >= 64 -> fallback,
-            pane.visible[index].global_index == global -> Cursor { active: true, position: index },
-            _ -> locate(pane, global, fallback, index + 1)
+            index >= count || index >= handles.length -> fallback,
+            handles[index].scan_result_index == global -> Cursor { active: true, position: index },
+            _ -> locate(handles, count, global, fallback, index + 1)
         }
     }
 }
@@ -202,9 +238,29 @@ public machine global_index(
     pane: @ScanResultsPaneState,
     cursor: Cursor
 ) -> u64 {
-    transition cursor.active && cursor.position < pane.count && cursor.position < 64 {
-        true -> pane.visible[cursor.position].global_index,
+    let handles: @[|reference|::ScanResultRef] = |pages|::as_slice(@pane.page.handles);
+    transition cursor.active && cursor.position < pane.count && cursor.position < handles.length {
+        true -> handles[cursor.position].scan_result_index,
         false -> 0
+    }
+}
+
+// A row borrows its original value, including module text, until the
+// caller finishes rendering, inspecting or synchronizing the editor.
+public machine visible_result<'view>(
+    page: @'view |result_rows|::ResultRows,
+    count: u64,
+    position: u64
+) -> @'view [|scan_result|::ScanResult] {
+    let slots: @[u64] = |pages|::as_slice(@page.visible);
+    let entries: @'view [|scan_result|::ScanResult] = |pages|::as_slice(@page.entries);
+    let slot: u64 = match position < count && position < slots.length {
+        true -> slots[position],
+        false -> page.count
+    };
+    transition slot < page.count && slot < entries.length {
+        true -> @entries[slot..slot + 1],
+        false -> @entries[0..0]
     }
 }
 
@@ -213,10 +269,11 @@ machine sync(
     bytes: @mutable [u8]
 ) {
     let position: u64 = pane.selected.position;
-    match pane.selected.active && position < pane.count && position < 64 {
+    match pane.selected.active && position < pane.count {
         true -> {
-            let slot: u64 = pane.visible[position].slot;
-            match slot < pane.page.count && slot < 64 && |result_value|::pull(@mutable pane.pending, bytes, @pane.page.scan_results[slot]) {
+            let row: @[|scan_result|::ScanResult] = visible_result(@pane.page, pane.count, position);
+            let pulled: bool8 = row.length == 1 && |result_value|::pull(@mutable pane.pending, bytes, @row[0]);
+            match pulled {
                 true -> {
                     pane.dirty = false;
                 },
@@ -249,45 +306,21 @@ public machine in_range(
     pane.selected.active && (position == index || (pane.anchor.active && ((position <= index && index <= anchor) || (anchor <= index && index <= position))))
 }
 
-// Resolve the range in visible order. A local filter can leave gaps
-// between the selected slots in the underlying page.
-public machine selected_scan_result_refs(
-    pane: @ScanResultsPaneState,
-    refs: @mutable |references|::ScanResultRefList
-) {
-    refs.count = 0;
-    gather(pane, refs, 0)
-
-    machine gather(
-        pane: @ScanResultsPaneState,
-        refs: @mutable |references|::ScanResultRefList,
-        index: u64
-    )
-        requires index <= 64
-        terminates by 64u64 - index
-    {
-        let selected: bool8 = in_range(pane, index);
-        match index < pane.count && index < 64 && selected {
-            true -> {
-                let slot: u64 = pane.visible[index].slot;
-                match slot < pane.page.count && slot < 64 {
-                    true -> {
-                        match pane.page.scan_results[slot] {
-                            |scan_result|::ScanResult::Valued { result } -> {
-                                _ = |references|::scan_result_ref_list_push(refs, @result.valued_result.scan_result_base.handle);
-                            },
-                            _ -> {}
-                        };
-                    },
-                    false -> {}
-                };
-            },
-            false -> {}
-        };
-        transition index < pane.count && index < 64 {
-            true -> gather(pane, refs, index + 1),
-            false -> {}
-        }
+// Handles are contiguous in display order even when a filter hides
+// intervening entries. Borrow the whole range for a single command.
+public machine selected_scan_result_refs<'view>(
+    pane: @'view ScanResultsPaneState
+) -> @'view [|reference|::ScanResultRef] {
+    let handles: @'view [|reference|::ScanResultRef] = |pages|::as_slice(@pane.page.handles);
+    let start: u64 = match pane.anchor.active && pane.anchor.position < pane.selected.position {
+        true -> pane.anchor.position,
+        false -> pane.selected.position
+    };
+    let count: u64 = selected_count(pane);
+    let end: u64 = start +| count;
+    transition start < end && end <= pane.count && end <= handles.length {
+        true -> @handles[start..end],
+        false -> @handles[0..0]
     }
 }
 

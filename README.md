@@ -513,8 +513,8 @@ types. Filtering changes the displayed rows and page count while the byte
 total still describes the whole snapshot. The commands and their HTTP
 counterparts use the result page size in Scan settings, including sizes
 above 64. Page numbers start at zero. A request past the end returns
-the last page. The desktop and terminal tables still show up to 64 rows
-at a time.
+the last page. The terminal uses the same page size. The desktop table
+still shows up to 64 rows at a time.
 
 On Linux and Windows, `results refresh -r 7 3 0 --scan-result-refs=7`
 looks up global indices in the requested order. Selections can span pages.
@@ -2629,7 +2629,8 @@ The native scanner checks use supplied values on both Linux and Windows.
 
 Tab focuses **Scan Results**. Press `r` to query the current session
 using the scanner's selected types. Use `[` and `]` to change pages
-and `R` to refresh the entire loaded page. Changing types in the grid
+and `R` to refresh the entire loaded page. The page size follows Scan
+settings, including sizes above 64. Changing types in the grid
 filters that page immediately. With all types deselected the local
 view shows every loaded row, and a new query returns zero rows.
 
@@ -2681,16 +2682,20 @@ previous value. Struct Viewer shows `42` for that range and `4096`
 when the address field is selected. The check verifies range selection,
 timer boundaries, update notifications, draft preservation, filtering
 and deletion from the last page. It then scans eight supplied values,
-refines seven matches to zero and starts over after reset. Expect exit
-code 0 after collection, a relative comparison and a two-type scan.
+refines seven matches to zero and starts over after reset. The final
+scan produces 130 results from 65 bytes. It checks a 128-row page, a
+two-row final page, a refresh while one type is hidden and inspection of
+row 127. It grows the page and deletes the selected 128 results in one
+request. Expect exit code 0.
 
 To test project insertion on Linux or Windows, build with
 `omega build --profile scanner_project_check --build-dir build/tui-scan-project squalr-tui/build.omg`.
 Run the resulting `squalr_tui` or `squalr_tui.exe` in an empty working
-directory. The check collects eight supplied values, creates
-`tui_scan_project`, selects two rows from bottom to top and adds them
-twice. It reopens the project to check the folder, the saved order
-and the addresses and types of all four items.
+directory. The check collects 132 supplied values in two pages of 66
+and creates `tui_scan_project`. On the second page it selects rows 65
+and 64 in reverse order and adds them twice. It reopens the project to
+check the folder, the saved order and the addresses and types of all
+four items.
 
 To check navigation without changing saved settings, start on Project
 Workspace, press Tab to focus Output and press `+`. Check that
