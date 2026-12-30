@@ -241,8 +241,10 @@ They page supplied one- and two-element arrays, check the registry's
 format order and verify escaping for a parameterized string type.
 They also replace and remove a registered type descriptor after fetching
 a row, then check that the row still serializes its original Unicode icon ID.
-Refresh tests cover ordered and repeated references, the 64-entry bound,
-an empty response and a reply larger than the inline buffer.
+Refresh tests check ordering and a malformed 65th reference. A request
+with 67 references returns 65 rows after skipping two stale indices.
+The tests read the complete JSON after releasing the engine response
+and verify that repeating the refresh after deletion returns no rows.
 The native deletion test submits duplicate and out-of-range references
 against a supplied snapshot. It checks both response counts, the resulting
 row count and the single event delivered across two identical requests.
