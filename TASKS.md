@@ -15,7 +15,8 @@ and upstream.json.
 - **CLI-INPUT-PARITY.** Preserve OS error details on stdin read failures,
   HTTP name resolution and listener bind failures. Lift remaining
   command-specific token limits, symbolic struct bounds and field error
-  length limits.
+  length limits. Remove the 64-reference and 512-byte target path limits
+  from project item add requests.
   Lift the five-comparison and four-type limits on element scan requests
   and their per-type execution plans.
   Verify command-specific request construction against the pinned definitions.
@@ -74,7 +75,8 @@ and upstream.json.
   Connect plugin changes to process activation.
   Verify interactive terminal modes and resize events on macOS and
   ARM64 hosts.
-- **GUI.** Finish Output dispatch for the remaining command groups.
+- **GUI.** Finish Output dispatch for the remaining commands, including
+  project item activation and value writes.
   Revisit [Manuscript](https://github.com/CathedralOS/Manuscript/blob/main/DESIGN.md),
   [Illumination](https://github.com/CathedralOS/Illumination/blob/main/DESIGN.md)
   and [Scribe](https://github.com/CathedralOS/Scribe/blob/main/DESIGN.md)
