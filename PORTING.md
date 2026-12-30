@@ -1596,6 +1596,24 @@ directory or the selected file's parent. It refreshes Project Explorer after a s
 and preserves the folder selection. The port also warns in the scanner
 footer if no project is open or the engine added fewer items than requested.
 
+The Output prompt queues the [pinned add request](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/commands/command_line/project_items.rs)
+with its explicit global references and optional target directory. The
+desktop consumes it once through the same project store as the scanner.
+Omitting the destination uses the project root even when a subfolder is
+selected. A successful change refreshes the hierarchy and Details Viewer.
+The port logs the outcome directly. Rust requests a repaint on receipt.
+
+The shared [destination resolver](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine/src/services/projects/project_item_file_mutation.rs)
+uses a selected directory directly or takes the parent of a file. Known
+item types take precedence over filename extensions. An out-of-project
+selection falls back to the item root. The port rejects parent components
+inside the item path to avoid walking outside that root during creation.
+
+The shared parser consumes the expanded flags to the end of the line.
+The Omega request holds 64 references and 512 bytes of target path.
+Exceeding either bound rejects the whole command. Rust uses a vector and
+an optional path without those fixed limits.
+
 The [value editor](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/results/element_scanner_results_action_bar_view.rs#L209-L279)
 has a separate draft and numeric format. It validates against the visible
 filter. Enter and the check mark both [submit the selected references](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/results/view_data/element_scanner_results_view_data.rs#L402-L441)
