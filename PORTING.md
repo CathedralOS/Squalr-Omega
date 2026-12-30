@@ -3405,10 +3405,17 @@ New element scans still support up to four types with 32-byte IDs.
 
 Results `Refresh` and `Delete` require `scan_result_refs`. Each reference supplies a
 `u64` `scan_result_global_index`. The request preserves order and duplicate
-indices. An empty list is valid. The pinned Rust vector can grow, while
-the current engine accepts 64 references per request. HTTP returns 400
-for excess entries. The refresh response carries the rows in
+indices. An empty list is valid. HTTP refreshes larger than one page
+borrow a request-sized array for a single command. The engine skips
+missing and deleted indices and retains each resolved row through both
+JSON passes. The reply carries the rows in
 `scan_results_refresh_response.scan_results` without page metadata.
+The command-line parser still accepts up to 64 refresh references.
+The Windows command host still returns HTTP 501 for `Refresh` while
+result reads are unavailable. The native Windows tests use a supplied
+snapshot to exercise the decoder, engine and serializer directly.
+HTTP `Delete` still returns 400 above 64 references, and the snapshot
+tracks at most 64 deleted indices between scans.
 
 `Delete` removes rows from the stored snapshot. Its `requested_result_count`
 includes duplicate and stale references. Only newly removed rows contribute
