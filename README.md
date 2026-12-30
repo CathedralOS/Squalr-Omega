@@ -507,6 +507,12 @@ Both `results list` and `results query` accept multiple type IDs after
 types. Filtering changes the displayed rows and page count while the byte
 total still describes the whole snapshot.
 
+On Linux, `results refresh -r 7 3 0 --scan-result-refs=7` rereads global
+indices in the requested order. Selections can span pages, repeated
+indices produce repeated rows, and missing or deleted indices are skipped.
+The Linux command driver checks the count and order of 65 returned rows
+from a 67-reference request against a supplied snapshot.
+
 Build Rust `squalr-cli` from the exact revision in [upstream.json](upstream.json)
 with its pinned toolchain and lockfile. Set `RUST_CLI` to the absolute path
 of that binary. The native verifier runs 91 checks per CLI with the controlled
