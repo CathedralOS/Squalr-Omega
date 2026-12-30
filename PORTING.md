@@ -1308,6 +1308,15 @@ the desktop saves the open project only after an enablement or priority
 request reports a change. The message loop finishes the save before
 processing the next input. Opening a project refreshes the visible list.
 
+The [desktop shortcut bar](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/main_window/main_shortcut_bar_view.rs#L35-L44)
+follows process changes. The Plugins pane follows both process and
+plugin changes. In Omega each standalone UI drains its own session
+queue and applies the latest state once per batch. The session records
+these two changes before attempting to queue the payload. A full queue
+can drop an event without losing the refresh. HTTP still collects
+individual events in order. The desktop updates the selector before
+dispatching scanner and viewer actions and invalidates the old icon.
+
 The desktop Plugins pane follows the pinned
 [plugin list and details](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/plugins/plugins_view.rs)
 with a 28-pixel toolbar, 88-pixel rows and a 132-pixel details area.
@@ -2281,8 +2290,8 @@ the visible states while preserving the selected ID. A successful toggle
 saves the open project through the same executor as the CLI. The terminal
 uses shorter status messages for a saved change, a session-only change
 and a failed save so the outcome fits beside the plugin name. A failed
-save leaves the change active in memory. Event-driven invalidation and
-plugin activation are pending.
+save leaves the change active in memory. Local engine changes refresh
+the list on the next tick. Live plugin activation is pending.
 
 The terminal Output pane reads the session's 4096-record history in
 chronological order. It counts continuation records as part of the same
