@@ -1582,8 +1582,12 @@ List and Query share the same scalar page reader. In Rust, Query can
 also read into a template cloned from the current value. Omega's scalar
 transport uses the primitive type width for both commands.
 Both commands use the configured page size with a minimum of one.
-The desktop table still supplies a 64-row window. Its stride is
-limited to that capacity without changing the setting.
+The desktop uses the same page plan. It reserves space for the actual
+number of returned rows and reuses the buffers for smaller pages and
+timer refreshes. The table stores its pixel offset as a 64-bit value
+and draws only the rows intersecting the viewport. Row clicks and freeze
+checkbox clicks use separate ranges of input IDs.
+A new page or a change to any checkbox cancels a held freeze click.
 The desktop displays primitive values
 through the existing codec and uses the address formatter for absolute
 and module-relative rows.
@@ -1605,6 +1609,9 @@ remains available. Changes to the process, page, range or handles
 invalidate the selection. Value edits use the first row's type and
 default format to send text to the existing set-property command.
 The Boolean field uses the same freeze command as the table.
+Both editors send value and freeze changes in batches of up to 64
+references and refresh the page once after the final batch. The freeze
+registry still holds at most 64 addresses.
 
 The [pinned Add actions](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/results/view_data/element_scanner_results_view_data.rs#L1150-L1184)
 send the page's scan result references to the project item executor.
@@ -3461,8 +3468,7 @@ The CLI sizes `Delete` storage from the argument count, including
 repeated `-s` and `--scan-result-refs` options. The HTTP decoder keeps
 up to 64 references inline. For larger requests it validates the complete
 array before allocating and decoding the IDs for synchronous dispatch.
-The terminal borrows the selected handles. The desktop still keeps its
-page-sized requests inline.
+The terminal and desktop borrow the selected handles for a single deletion.
 The snapshot's range and filter limits still apply to the pending edits.
 
 `Delete` removes rows from the stored snapshot. Its `requested_result_count`

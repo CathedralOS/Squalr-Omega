@@ -513,8 +513,7 @@ types. Filtering changes the displayed rows and page count while the byte
 total still describes the whole snapshot. The commands and their HTTP
 counterparts use the result page size in Scan settings, including sizes
 above 64. Page numbers start at zero. A request past the end returns
-the last page. The terminal uses the same page size. The desktop table
-still shows up to 64 rows at a time.
+the last page. The terminal and desktop use the same page size.
 
 On Linux and Windows, `results refresh -r 7 3 0 --scan-result-refs=7`
 looks up global indices in the requested order. Selections can span pages.
@@ -2493,15 +2492,17 @@ pane if the dividers are too close together to move.
 Pages start at zero. Use the four arrow buttons or press Home, Page Up,
 Page Down or End while the table or its footer has focus. To jump to a page,
 click the page number, type the index and press Enter. Escape cancels.
-The desktop reads the visible page again at the interval in Scan settings.
-Page sizes above 64 use 64 rows per page so all matches stay reachable.
+The desktop uses the page size and refresh interval in Scan settings.
+It refreshes the whole current page, including rows outside the viewport.
+You can select, edit or delete a range that spans more than 64 rows.
 
 The Windows and Linux desktop scanner check exercises the actions, type filters, value
 formats, paging, refresh, range edits and deletion with supplied memory
-and an offscreen surface. It compares the rendered type icons for two
-different types when one overrides its icon to match the other.
-It also renders Details Viewer, edits values
-and freeze flags across a reversed selection and rejects a stale edit.
+and an offscreen surface. It checks row and checkbox clicks beyond the
+first 64 rows and edits a reversed selection of 128 results. It also
+compares the icons for two types when one overrides its icon to match
+the other. In Details Viewer, the check edits values and freeze flags
+across a reversed selection and rejects a stale edit.
 It checks that plugin changes submitted through Output reach the pane,
 that a process replacement invalidates the old icon and that a close
 clears the selection even with a full queue. It uses the process ID
