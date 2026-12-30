@@ -3435,9 +3435,12 @@ does not affect the typed response or its HTTP representation.
 The Windows command host still returns HTTP 501 for `Refresh` while
 result reads are unavailable. The native Windows tests use a supplied
 snapshot to exercise the decoder, engine and serializer directly.
-CLI and HTTP `Delete` still accept at most 64 references. HTTP returns
-400 for longer lists. Consecutive requests can hide more than 64 rows
-before the next scan.
+The CLI sizes `Delete` storage from the argument count, including
+repeated `-s` and `--scan-result-refs` options. The HTTP decoder keeps
+up to 64 references inline. For larger requests it validates the complete
+array before allocating and decoding the IDs for synchronous dispatch.
+The terminal and desktop tables keep their page-sized requests inline.
+The snapshot's range and filter limits still apply to the pending edits.
 
 `Delete` removes rows from the stored snapshot. Its `requested_result_count`
 includes duplicate and stale references. Only newly removed rows contribute

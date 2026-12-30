@@ -245,9 +245,10 @@ Refresh tests check ordering and a malformed 65th reference. A request
 with 67 references returns 65 rows after skipping two stale indices.
 The tests read the complete JSON after releasing the engine response
 and verify that repeating the refresh after deletion returns no rows.
-The native deletion test submits duplicate and out-of-range references
-against a supplied snapshot. It checks both response counts, the resulting
-row count and the single event delivered across two identical requests.
+The native deletion test puts 64 stale references before the first valid
+ID in a 67-reference request against a supplied snapshot. It checks both
+response counts, the resulting row count and the single event delivered
+across two identical requests.
 The process event test opens, replaces and clears the selection before
 polling. It checks the original names, architectures and registry
 generations, the null selection on close and replay from a saved cursor.
@@ -1664,6 +1665,9 @@ The Windows prompt runs Settings, Plugins, `registry get-metadata`,
 Like the pinned Rust command, `trackable-tasks list` returns an empty acknowledgment.
 
 Use `results delete -s 0` to remove the result with global index zero.
+Supply more indices after `-s` or repeat `--scan-result-refs` to delete
+rows from several pages in one command. A duplicate or stale index adds
+to the request count without removing another row.
 Indices refer to the snapshot across all pages and types. Deleting a row
 reloads the scanner page and clears its selection. `scan reset` clears
 the result table and freeze list while keeping your search input and
