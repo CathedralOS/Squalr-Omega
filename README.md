@@ -1324,11 +1324,18 @@ Nested rows are read-only. Change the layout in **Symbol Layout Editor**.
 With a process open on Linux, the tree refreshes visible values every
 250 ms. Expand a layout to see its individual fields. For example, a
 field saved with hexadecimal formatting can show `BEEF` alongside its
-name. An array preview shows up to three elements. Select a row for its
-value in **Details Viewer**, which follows the selection even if you
-scroll it out of the tree. An unreadable scalar leaves the preview blank
-and shows its locator and status in Details Viewer. Closing the process
-clears the sampled values.
+name. Select a row for its value in **Details Viewer**, which follows the
+selection even if you scroll it out of the tree. A failed read leaves
+the preview blank and shows the locator and status in Details Viewer.
+Closing the process clears the sampled values.
+
+The tree previews up to three array elements. To inspect a longer array,
+select it and choose **Open in Memory Viewer** on the **Value** row in
+**Details Viewer**. You can also focus that row and press Enter. For
+example, a `u16[4]` selects all eight bytes, with the cursor on the
+first byte. The range must fit on one page and within the viewer's
+2 MiB selection limit. If you see **Retry**, the previous selection
+is unchanged.
 
 The tree uses saved expressions for offsets, array lengths, previews and
 union conditions even when no target is open. For example, if `pair`
@@ -2096,7 +2103,7 @@ Press Enter to restore a maximized pane before rearranging it.
 | Symbol Tree | Up and Down select rows. Right expands a row or enters it. Left collapses an open row or selects its parent. Enter toggles expansion or defines a field in an unassigned range. Tab moves between form controls. Down opens the number format, container or type menu. Type to filter types, use the arrows to select and press Enter to apply. Escape dismisses the menu. F2 renames a module, stored field or standalone symbol. Delete asks for confirmation. Menu or Shift+F10 opens row actions. Escape cancels. |
 | Symbol Resolvers | Up and Down select a resolver or expression node. Enter opens the selection. F2 opens Rename. Enter accepts a valid name. Delete asks for confirmation with Cancel focused. Menu or Shift+F10 opens the row actions. Tab moves between controls. Left and Right change node type. Arrows select an operator. Enter in a text field saves the draft. Escape cancels. |
 | Symbol Layout Editor | Up and Down select a row. Enter edits the selected layout, F2 renames it and Delete asks for confirmation with Cancel selected. Tab moves between controls. On Kind or the size format button, Enter opens the menu. Use Up and Down to highlight a choice, Enter to apply it or Escape to dismiss the menu. Enter in a draft text field saves and Escape discards the draft. |
-| Details Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Shift+Left and Shift+Right resize columns. Shift+Home restores automatic widths. Menu or Shift+F10 opens choices or previews. Enter on Data Type or Container Type opens the picker. F2 edits the full value. Symbol Tree details are read-only. Escape cancels. Enter applies layout and expression edits to their drafts or saves project properties across the selected files. |
+| Details Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Shift+Left and Shift+Right resize columns. Shift+Home restores automatic widths. Menu or Shift+F10 opens choices or previews. Enter on Data Type or Container Type opens the picker. F2 edits the full value. Symbol Tree details are read-only. Enter on an array's Value button opens Memory Viewer. Escape cancels. Enter applies layout and expression edits to their drafts or saves project properties across the selected files. |
 | Process Selector | F5 refreshes the list. Tab between Refresh and Windowed, then press Enter or Space to activate. Up and Down scroll a row. Page Up and Page Down scroll a pane. Home and End jump to either end. |
 | Select a process | Tab past Help and press Down, Enter or Space to open the windowed list. Use the arrows, Page Up, Page Down, Home or End to choose an entry. Enter or Space confirms, F5 refreshes and Escape closes the list. |
 | Project Explorer | Up and Down select a row. Home and End jump to either end. Page Up and Page Down move by a pane. In the tree, hold Shift with these keys to extend a range. Ctrl+A (Command+A on macOS) selects all visible rows. Space toggles activation and Enter expands or collapses a folder. Shift+Tab moves focus to Close. In the project list, F5 refreshes and Enter opens the selection. F2 starts a rename, Enter saves and Escape cancels. |
@@ -2741,9 +2748,11 @@ work=$(mktemp -d) && (cd "$work" && "$program")
 
 The Symbol Tree check uses supplied bytes on Windows and Linux. It
 checks absolute and module-relative symbols, multiple snapshot batches,
-a nested layout, scrolling, read failures and process changes. It also
-compares the rendered area with and without preview text at 100% and
-150% scale. On Windows run `build\desktop-symbol\squalr.exe`.
+a nested layout, scrolling, read failures and process changes. It opens
+arrays by mouse and keyboard, checks their byte ranges and rejects a
+stale process handle. It checks the array button and compares the
+rendered area with and without preview text at 100% and 150% scale.
+On Windows run `build\desktop-symbol\squalr.exe`.
 
 ```sh
 omega build --profile desktop_symbol_check --build-dir build/desktop-symbol squalr/build.omg

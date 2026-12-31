@@ -678,11 +678,16 @@ the previous samples. No value is written back to the project.
 
 The [Rust projection](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/structures/projects/symbol_tree/details/symbol_tree_details_projection.rs#L49-L78)
 includes a locator and status when a scalar read fails. Expandable
-structures show their fields on expansion. For arrays the port uses
-the same three-element preview in the row and Details Viewer. Rust
-uses a separate value viewer for the selection. Symbol values are
-read-only here. Live data depends on the Linux byte provider and
-the existing memory reader's supported types.
+structures show their fields on expansion. For arrays, the tree keeps
+its three-element preview. Details Viewer uses the
+[pinned array action](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/struct_viewer/struct_viewer_view.rs#L822-L848)
+to open Memory Viewer with the stored byte count. The port labels
+the action **Open in Memory Viewer** because values are read-only.
+A fresh page query resolves the selected module and offset together.
+Rust can snap to a nearby address. The port requires the exact range
+to fit one page and the viewer's 2 MiB selection limit so an unavailable
+array cannot highlight unrelated bytes. Live data depends on the Linux
+byte provider and the existing memory reader's supported types.
 
 Type and location rows are read-only. Rename a stored field in Symbol
 Tree. The port removes one stored field by its exact locator, including

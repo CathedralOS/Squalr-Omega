@@ -93,9 +93,10 @@ and upstream.json.
   Move Project Explorer reads off the desktop event thread.
   Verify native folder selection on macOS and KDialog fallback on Linux.
   Test export folder opening in the Linux and macOS desktop sessions.
-  Finish Struct Viewer runtime properties. Add full array inspection
-  and value edits for Symbol Tree selections. Move symbol preview reads
-  off the desktop event thread.
+  Finish Struct Viewer runtime properties. Support Symbol Tree array
+  selections across page boundaries and above 2 MiB. Add value edits
+  for Symbol Tree selections. Move symbol preview reads off the desktop
+  event thread.
   Supply runtime scalar values to Symbol Tree resolvers.
   Lift the 64-address freeze limit.
   Lift the snapshot's limit of 64 disjoint deletion ranges and the
