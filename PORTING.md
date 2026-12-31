@@ -509,7 +509,7 @@ Enter confirms the initial Delete choice. Escape and Backspace cancel.
 The port requires the warning and actions to fit in the pane before
 accepting confirmation. Oversized selections are refused as a whole.
 The desktop checks the project root again before submitting the captured
-selection. Other edits and live previews are pending.
+selection.
 
 The Windows New Folder action takes one valid Windows name under a loaded
 project directory. The executor checks the ancestors again before
@@ -2367,6 +2367,21 @@ creating, renaming, deleting, opening and closing projects. The Windows
 tree supports folder creation, movement, ordering and deletion. Struct
 Viewer edits names and typed fields. The Windows symbol list supports
 deleting saved claims. macOS still lacks project storage.
+
+The TUI follows the [pinned project query selection](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/views/project_explorer/pane_state.rs#L690-L710).
+The selection and the rows fitting the current viewport share one
+request per item. The reader uses the same header height and centered
+row range as the terminal renderer. It samples just the selected item
+when the tree is hidden. Each input or timer tick can process one batch
+of 16 queries. The idle poll wakes every 100 ms, so short intervals may
+take longer. A project reload invalidates samples before slots can be
+reused. The next tick refreshes the new selection.
+
+Both clients use the project service to resolve targets, materialize
+virtual snapshots and format typed samples. The TUI uses the registry
+default format. The desktop also uses item display preferences and
+requests a byte window for its instruction decoder. Neither client
+writes the sample into project properties.
 
 In the pinned TUI, the search field can take the only remaining entry
 row. The port omits the blank separator in panes with six or fewer

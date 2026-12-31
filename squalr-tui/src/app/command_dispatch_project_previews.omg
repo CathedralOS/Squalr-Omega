@@ -1,0 +1,192 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {omega}/language/core/math/nat.omg;
+use {squalr_engine}/src/services/projects/project_item_preview.omg as previews;
+use {squalr_engine}/src/services/projects/project_item_preview_batch.omg as batch;
+use {squalr_engine}/src/squalr_engine.omg as engine;
+use {squalr_engine_api}/src/structures/projects/project.omg;
+use {squalr_engine_api}/src/structures/projects/project_items/project_item_ref.omg as reference;
+use {squalr_engine_session}/src/engine_privileged_state.omg as privileged;
+use {squalr_engine_session}/src/engine_unprivileged_state.omg as session;
+use {squalr_engine_session}/src/os/engine_os_provider.omg as providers;
+use src/app/app_tick.omg;
+use src/app/pane_layout.omg as layout;
+use src/state/pane.omg;
+use src/state/pane_layout_state.omg as layout_state;
+use src/terminal/events.omg;
+use src/views/entry_row_viewport.omg as viewport;
+use src/views/project_explorer/hierarchy_rows.omg as rows;
+use src/views/project_explorer/hierarchy_visibility.omg as hierarchy;
+use src/views/project_explorer/pane_state.omg as model;
+
+public data Reader {
+    attached: bool8;
+    process_id: u32;
+    handle: u64;
+    revision: u64;
+    symbols: u64;
+    selected: u64;
+    capacity: u64;
+    last_read: u64;
+    pending: bool8;
+    cursor: u64;
+    batch: |batch|::Batch;
+}
+
+// Project Explorer may share its pane with the symbol list. When its
+// rows are hidden, the current selection still feeds Struct Viewer.
+public machine capacity(
+    context: @|layout_state|::PaneLayoutState,
+    size: |events|::Size,
+    pane: @|model|::ProjectExplorerPaneState,
+    tree: @|hierarchy|::Hierarchy,
+    symbols: bool8
+) -> u64 {
+    let areas: |layout|::Workspace = |layout|::split(size, context);
+    let index: u64 = find(context, 0);
+    let count: u64 = match tree.active && !symbols && index < 3 {
+        true -> |rows|::capacity(tree, pane, areas.panes[index]),
+        false -> 0
+    };
+    count
+
+    machine find(
+        context: @|layout_state|::PaneLayoutState,
+        index: u64
+    ) -> u64
+        terminates by (index, 3u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition {
+            index >= context.visible.count || index >= 3 -> 3,
+            context.visible.ordered[index] in |pane|::TuiPane::ProjectExplorer -> index,
+            _ -> find(context, index + 1)
+        }
+    }
+}
+
+public machine dispatch(
+    reader: @mutable Reader,
+    engine: @mutable |engine|::SqualrEngine,
+    tree: @mutable |hierarchy|::Hierarchy,
+    capacity: u64,
+    interval_ms: u64,
+    now: u64
+) -> bool8
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+{
+    let state: @mutable |session|::EngineUnprivilegedState = @mutable engine.engine_unprivileged_state;
+    let owner: @mutable |privileged|::EnginePrivilegedState = @mutable engine.engine_bindings.engine_privileged_state;
+    let attached: bool8 = tree.active && state.project_manager.has_opened_project && owner.has_opened_process && (owner.supplied_memory_source.region_count > 0
+        || |providers|::LiveMemory::available());
+    let switched: bool8 = attached != reader.attached || (attached && (reader.process_id != owner.opened_process.process_id || reader.handle != owner.opened_process.handle));
+    let reset: bool8 = switched || (attached && reader.symbols != owner.symbol_registry_generation);
+    let cleared: bool8 = reset && |hierarchy|::clear_previews(tree);
+    reader.attached = attached;
+    reader.process_id = owner.opened_process.process_id;
+    reader.handle = owner.opened_process.handle;
+    let interval: u64 = |app_tick|::read_interval(interval_ms);
+    let changed: bool8 = reset || reader.revision != tree.revision || reader.selected != tree.selected || reader.capacity != capacity;
+    let due: bool8 = !reader.pending && (now < reader.last_read || now -| reader.last_read >= interval);
+    match {
+        !attached -> {
+            reader.pending = false;
+        },
+        changed || due -> {
+            reader.revision = tree.revision;
+            reader.symbols = owner.symbol_registry_generation;
+            reader.selected = tree.selected;
+            reader.capacity = capacity;
+            reader.last_read = now;
+            reader.pending = true;
+            reader.cursor = 0;
+        },
+        _ -> {}
+    };
+    let updated: bool8 = match reader.pending {
+        true -> {
+            let first: u64 = |viewport|::viewport_start(tree.count, tree.selected, capacity);
+            let count: u64 = collect(reader, tree, state, first, first +| capacity, reader.cursor, 0);
+            reader.pending = reader.cursor < tree.count && reader.cursor < 256;
+            let finished: bool8 = count > 0 && |batch|::execute(@mutable reader.batch, "tui_project_item_previews", state, owner, count, interval, now);
+            finished && apply(@reader.batch, tree, state, 0, false)
+        },
+        false -> false
+    };
+    updated || cleared
+}
+
+machine collect(
+    reader: @mutable Reader,
+    tree: @|hierarchy|::Hierarchy,
+    state: @|session|::EngineUnprivilegedState,
+    first: u64,
+    end: u64,
+    row: u64,
+    count: u64
+) -> u64
+    terminates by (row, 256u64) -> |nat|::Nat::BoundedDistance
+{
+    let more: bool8 = row < tree.count && row < 256 && count < 16;
+    let wanted: bool8 = row == tree.selected || (row >= first && row < end);
+    let accepted: bool8 = match more && wanted && row < 256 && count < 16 {
+        true -> prepare(@mutable reader.batch, tree, state, tree.visible[row].index, count),
+        false -> false
+    };
+    reader.cursor = row;
+    transition {
+        !more || row >= 256 -> count,
+        accepted && count < 16 -> collect(reader, tree, state, first, end, row + 1, count + 1),
+        _ -> collect(reader, tree, state, first, end, row + 1, count)
+    }
+}
+
+machine prepare(
+    batch: @mutable |batch|::Batch,
+    tree: @|hierarchy|::Hierarchy,
+    state: @|session|::EngineUnprivilegedState,
+    node: u64,
+    count: u64
+) -> bool8
+    requires count < 16
+{
+    let opened: @|project|::Project = @state.project_manager.opened_project;
+    let source: u64 = match node < tree.graph.count && node < 256 && !tree.graph.nodes[node].directory {
+        true -> tree.graph.nodes[node].source,
+        false -> 256
+    };
+    let accepted: bool8 = match node < 256 && source < opened.project_items_len && source < 256 && |reference|::project_item_ref_path_equals(
+            @tree.graph.nodes[node].key,
+            @opened.project_items[source].project_item_ref
+        ) {
+        true -> {
+            let id: @[u8] = |reference|::project_item_ref_get_project_item_path(@tree.graph.nodes[node].key);
+            batch.sources[count] = source;
+            |previews|::prepare(state, @opened.project_items[source].project_item, id, @mutable batch.queries[count], @mutable batch.shapes[count], false)
+        },
+        false -> false
+    };
+    accepted
+}
+
+machine apply(
+    batch: @|batch|::Batch,
+    tree: @mutable |hierarchy|::Hierarchy,
+    state: @|session|::EngineUnprivilegedState,
+    index: u64,
+    changed: bool8
+) -> bool8
+    terminates by (index, 16u64) -> |nat|::Nat::BoundedDistance
+{
+    let updated: bool8 = match index < batch.reader.result_count && index < 16 {
+        true -> {
+            let source: u64 = batch.sources[index];
+            source < 256 && |previews|::apply_value(@mutable tree.previews[source], state, batch.shapes[index], @batch.reader.results[index], "")
+        },
+        false -> false
+    };
+    transition index < batch.reader.result_count && index < 16 {
+        true -> apply(batch, tree, state, index + 1, changed || updated),
+        false -> changed
+    }
+}

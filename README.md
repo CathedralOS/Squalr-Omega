@@ -2844,7 +2844,11 @@ directory. The check collects 132 supplied values in two pages of 66
 and creates `tui_scan_project`. On the second page it selects rows 65
 and 64 in reverse order and adds them twice. It reopens the project to
 check the folder, the saved order and the addresses and types of all
-four items.
+four items. It then changes the supplied bytes and checks timed previews
+for a collapsed folder, a three-row viewport and a hidden selection. It
+also checks unreadable memory, detachment, reattachment and tree reload.
+Expect `value=73` on the three visible rows and the same value in
+Struct Viewer. The check writes terminal escape sequences.
 
 To check navigation without changing saved settings, start on Project
 Workspace, press Tab to focus Output and press `+`. Check that
@@ -2982,6 +2986,12 @@ item tree. Up and Down wrap through visible items. Home and End jump to
 the first and last item. Right or `l` expands a directory. Left or `h`
 collapses it or selects the visible parent. Press `r` to refresh from the
 running engine or `c` to close the project and return to the list.
+
+With a process open on Linux, the TUI refreshes the values of visible
+items and the selected item at the project read interval. Unreadable
+values show `??`. Struct Viewer uses the same samples for value and
+pointer path fields. A pending edit stays in the edit line. Detaching
+returns the tree to its saved values.
 
 Press `s` to browse symbol claims. Up and Down wrap through claims, Home
 and End jump to either end, and `r` refreshes the list. **In the symbol
