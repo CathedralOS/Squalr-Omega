@@ -2402,6 +2402,24 @@ miss and retries. If the offset still cannot be resolved, Omega reports
 the failure in the viewer. The next tick loads bytes at the final cursor
 before updating Interpretation.
 
+F7 follows the [pinned Code Viewer](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/views/code_viewer/pane_state.rs)
+and its [project shortcuts](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/app/command_dispatch_code.rs#L160-L244).
+A focus request must fall in a mapped page. The decoder starts up to
+128 bytes before a 4096-byte window and indexes the instruction starts
+inside it. The highlighted row is the first instruction at or after
+the requested byte, or the final instruction if none follows. The
+requested address stays in the summary until the user moves.
+
+The terminal and desktop share the session's window cache and instruction
+index. Both stop at the first missing byte and decode text on demand.
+As in F6, Omega refreshes the active window synchronously and discards
+failed reads. The Rust terminal retains caches by page. Instruction rows
+follow the [pinned width rules](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/app/app_render.rs#L425-L475).
+On short terminals Omega reduces the summary to leave space for instructions.
+Narrow terminals use shorter navigation and action hints so all seven
+workspace keys fit in 80 columns. The built-in decoders have the same
+instruction coverage as the desktop.
+
 The TUI refreshes Project Explorer at startup and on request. Linux shares
 the CLI's directory reader. Windows uses the desktop reader. The engine
 counts all validated projects and writes paths into a borrowed slice.
@@ -2775,8 +2793,9 @@ drains its own session queue before drawing. It applies the latest process
 selection and refreshes the plugin list once per batch. When the queue
 fills, the terminal rereads the session so a missed close cannot leave
 the old selection visible. Scan results use their revision and Output
-reads the log history independently. The memory and code viewer resets
-still need their runtime implementations.
+reads the log history independently. Both viewers invalidate their page
+maps, cached bytes and selections on a change of process ID or handle,
+including while hidden.
 
 The pane reports a partial list if storage cannot grow or the window walk
 is incomplete. The shared process name owns up to 777 UTF-8 bytes. This
