@@ -1333,9 +1333,10 @@ The tree previews up to three array elements. To inspect a longer array,
 select it and choose **Open in Memory Viewer** on the **Value** row in
 **Details Viewer**. You can also focus that row and press Enter. For
 example, a `u16[4]` selects all eight bytes, with the cursor on the
-first byte. The range must fit on one page and within the viewer's
-2 MiB selection limit. If you see **Retry**, the previous selection
-is unchanged.
+first byte. The highlight stops at the end of the page or at 2 MiB,
+whichever comes first. If the array starts outside the available pages,
+the viewer moves to the nearest available byte. If the module is missing
+or no page is available, **Retry** leaves your previous selection intact.
 
 The tree uses saved expressions for offsets, array lengths, previews and
 union conditions even when no target is open. For example, if `pair`
@@ -2754,9 +2755,10 @@ work=$(mktemp -d) && (cd "$work" && "$program")
 The Symbol Tree check uses supplied bytes on Windows and Linux. It
 checks absolute and module-relative symbols, multiple snapshot batches,
 a nested layout, scrolling, read failures and process changes. It opens
-arrays by mouse and keyboard, checks their byte ranges and rejects a
-stale process handle. It checks the array button and compares the
-rendered area with and without preview text at 100% and 150% scale.
+arrays by mouse and keyboard, checks clipping at page boundaries and
+at 2 MiB, and rejects a stale process handle.
+It checks the array button and compares the rendered area with and
+without preview text at 100% and 150% scale.
 On Windows run `build\desktop-symbol\squalr.exe`.
 
 ```sh
