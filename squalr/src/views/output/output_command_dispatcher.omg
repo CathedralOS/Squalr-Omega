@@ -1,3 +1,8 @@
+use {squalr_engine_api}/src/structures/snapshots/snapshot_region.omg as region;
+use {squalr_engine_session}/src/engine_privileged_state.omg as privileged;
+use src/views/element_scanner/scanner/element_scanner_view.omg as scanner;
+use src/views/element_scanner/scanner/element_scanner_actions.omg as actions;
+use src/views/element_scanner/results/view_data/result_rows.omg;
 use {omega}/language/core/authority/filesystem_authority.omg as fs;
 use {squalr_engine_api}/src/structures/scan_results/scan_result_ref.omg;
 use src/ui/keyboard.omg as keys;
@@ -63,8 +68,12 @@ public machine dispatch(
         let queued: bool8 = match head {
             |parser|::CommandLineHead::Group { kind, offset } -> {
                 match kind {
+                    |root_command|::Command::Scan -> {
+                        $pending = |command|::PendingCommand::Scan { head: head };
+                        true
+                    },
                     |root_command|::Command::Results -> {
-                        $pending = |command|::PendingCommand::Results { head: head };
+                        $pending = |command|::PendingCommand::Scan { head: head };
                         true
                     },
                     |root_command|::Command::Process -> {
@@ -80,8 +89,8 @@ public machine dispatch(
             },
             |parser|::CommandLineHead::Expanded { plan } -> {
                 match {
-                    plan.group in |root_command|::Command::Results -> {
-                        $pending = |command|::PendingCommand::Results { head: head };
+                    plan.group in |root_command|::Command::Scan || plan.group in |root_command|::Command::Results -> {
+                        $pending = |command|::PendingCommand::Scan { head: head };
                         true
                     },
                     plan.command in |root_command|::Command::ProjectItemsAdd -> {
@@ -129,12 +138,14 @@ public machine dispatch(
     }
 }
 
-// Result commands can read or update the target. Consume the submitted
+// Scan and result commands can read or update the target. Consume the submitted
 // history entry on this event, before any other input can replace it.
-public machine run_pending_results(
+public machine run_pending_scans(
     engine: @mutable |engine|::SqualrEngine,
     state: @mutable |command|::OutputCommandState,
-    input: @[u8]
+    input: @[u8],
+    pane: @mutable |scanner|::ElementScannerView,
+    rows: @mutable |result_rows|::ResultRows
 )
     reaches |vm|::OsPageMemory + |wait_wake|::WaitWake
     reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
@@ -143,12 +154,12 @@ public machine run_pending_results(
     crashes? Trap
 {
     match state.pending {
-        |command|::PendingCommand::Results { head } -> {
+        |command|::PendingCommand::Scan { head } -> {
             let line: @[u8] = |command|::latest(state, input);
             match line.length <= 512 {
                 true -> {
                     mutable word: [u8; 512];
-                    prepare(engine, line, head, @mutable word[..]);
+                    prepare(engine, pane, rows, line, head, @mutable word[..]);
                 },
                 false -> {
                     let size: u64 = |vm|::page_round_up_4k(line.length);
@@ -156,7 +167,7 @@ public machine run_pending_results(
                         |pages|::ZeroedAllocation::<u8>::Ready { storage } -> {
                             mutable scratch: |pages|::PageBuffer<u8> = move storage;
                             let word: @mutable [u8] = |pages|::as_mut_slice(@mutable scratch);
-                            prepare(engine, line, head, word);
+                            prepare(engine, pane, rows, line, head, word);
                             |pages|::release_plain(move scratch);
                         },
                         |pages|::ZeroedAllocation::<u8>::Failed -> |messages|::error(engine, "Failed to allocate command input.")
@@ -170,6 +181,8 @@ public machine run_pending_results(
 
     machine prepare(
         engine: @mutable |engine|::SqualrEngine,
+        pane: @mutable |scanner|::ElementScannerView,
+        rows: @mutable |result_rows|::ResultRows,
         line: @[u8],
         head: |parser|::CommandLineHead,
         word: @mutable [u8]
@@ -182,14 +195,14 @@ public machine run_pending_results(
         match {
             capacity <= 1 -> {
                 mutable single: [|scan_result_ref|::ScanResultRef; 1];
-                run(engine, line, head, word, @mutable single[..]);
+                run(engine, pane, rows, line, head, word, @mutable single[..]);
             },
             _ -> {
                 match |pages|::allocate_zeroed::<|scan_result_ref|::ScanResultRef>(capacity) {
                     |pages|::ZeroedAllocation::<|scan_result_ref|::ScanResultRef>::Ready { storage } -> {
                         mutable slots: |pages|::PageBuffer<|scan_result_ref|::ScanResultRef> = move storage;
                         let references: @mutable [|scan_result_ref|::ScanResultRef] = |pages|::as_mut_slice(@mutable slots);
-                        run(engine, line, head, word, references);
+                        run(engine, pane, rows, line, head, word, references);
                         |pages|::release_plain(move slots);
                     },
                     |pages|::ZeroedAllocation::<|scan_result_ref|::ScanResultRef>::Failed -> |messages|::error(engine, "Failed to allocate command input.")
@@ -200,6 +213,8 @@ public machine run_pending_results(
 
     machine run<'catalog>(
         engine: @mutable |engine|::SqualrEngine,
+        pane: @mutable |scanner|::ElementScannerView,
+        rows: @mutable |result_rows|::ResultRows,
         line: @[u8],
         head: |parser|::CommandLineHead,
         word: @'catalog mutable [u8],
@@ -213,9 +228,24 @@ public machine run_pending_results(
         match parsed {
             |parser|::CommandLineParse::Parsed { command as request } -> {
                 match request {
-                    |command_line_command|::CommandLineCommand::Privileged { command as results } -> {
-                        let delivery: |wire|::SessionDispatch = |wire|::send_results(engine, |command_invocation|::CommandInvocationSource::Prompt, results);
-                        finish_delivery(engine, move delivery);
+                    |command_line_command|::CommandLineCommand::Privileged { command as scan } -> {
+                        mutable requested_types: |region|::DataTypeRefSet;
+                        let delivery: |wire|::SessionDispatch = |wire|::send_scan(
+                            engine,
+                            |command_invocation|::CommandInvocationSource::Prompt,
+                            scan,
+                            @mutable requested_types
+                        );
+                        match delivery {
+                            |wire|::SessionDispatch::Unavailable -> |messages|::error(engine, "Live scanning is unavailable in this build."),
+                            |wire|::SessionDispatch::Rejected -> {},
+                            |wire|::SessionDispatch::Published { result } -> {
+                                let reply: |mailbox|::PrivilegedResponseMailbox = |wire|::into_mailbox(move result);
+                                let owner: @mutable |privileged|::EnginePrivilegedState = |engine|::squalr_engine_borrow_privileged_state_mut(engine);
+                                |actions|::observe(@mutable pane.session, rows, @pane.selection, owner, @requested_types, @reply);
+                                |mailbox|::release(move reply);
+                            }
+                        };
                     },
                     _ -> unavailable(engine)
                 }
