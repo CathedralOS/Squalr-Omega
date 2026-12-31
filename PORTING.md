@@ -49,8 +49,9 @@ session snapshot, writes each address item with the same exclusive file
 writer as Create, and saves the manifest order once per batch. It requires
 an existing destination under `project_items`. If a write fails, previously
 published items remain visible and the command reports failure.
-Activating items, writing live values and invoking
-target-dependent symbol plugin actions require additional Windows support.
+The Windows CLI sends activation requests to the shared project executor.
+Live freezes, value writes and target-dependent symbol plugin actions
+require additional Windows support.
 
 The desktop and TUI each own a page-backed standalone engine. Its log
 dispatcher keeps the latest 4096 events, matching the pinned
@@ -2530,10 +2531,15 @@ refresh. It keeps paths and indices into the engine's 256 item slots so
 it can restore selection and expanded directories by path without copying
 item properties onto the stack. It links parents after sorting to allow
 children to precede their parent in the manifest. A single synthetic
-`project_items` root is hidden only when it has children. On Linux, Space calls the
-same activation executor as the CLI. Numeric address targets use the
-engine's freeze handler. Address and pointer rows start with the stored
-freeze value or `??`, matching the initial Rust tree.
+`project_items` root is hidden only when it has children.
+
+On Windows and Linux, Space looks up the selected row by its stored
+path before toggling activation. This prevents a stale row from toggling
+an unrelated item that reused its slot after a reload. The TUI passes
+the tree selection directly to the same activation executor as the CLI
+and desktop. Numeric address targets use the engine's freeze handler.
+Address and pointer rows start with the stored freeze value or `??`,
+matching the initial Rust tree.
 
 The session's [virtual snapshot resolver](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-session/src/virtual_snapshots/virtual_snapshot_resolver.rs)
 accepts one read response at a time. Within a refresh, completed rows
@@ -3295,12 +3301,14 @@ takes precedence, including its module. Promotion and value writes still
 require a direct numeric target. They reject malformed and indirect paths.
 
 Project-item activation compares entire path components against the open
-project's stored paths. A folder includes its descendants. Overlapping
-selections change each item once. Activation is transient. As in Rust, a
-failed freeze leaves the activation flag set. Numeric address items supply
-one target each, with up to 32 signed offsets after the root. Unresolved
-symbols, negative roots and longer chains yield no target. The freeze
-registry can retain a direct scalar's address, module and byte width.
+project's stored paths. Windows accepts both slashes and backslashes as
+separators. On POSIX a backslash is part of the file name. A folder
+includes its descendants. Overlapping selections change each item once.
+Activation is transient. As in Rust, a failed freeze leaves the activation
+flag set. Numeric address items supply one target each, with up to 32
+signed offsets after the root. Unresolved symbols, negative roots and
+longer chains yield no target. The freeze registry can retain a direct
+scalar's address, module and byte width.
 It cannot retain an offset chain, so indirect targets fail registration.
 Registering the base after reading the final address could otherwise
 overwrite the pointer itself on refresh. The same restriction keeps a
