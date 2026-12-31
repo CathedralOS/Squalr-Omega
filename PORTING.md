@@ -684,10 +684,13 @@ its three-element preview. Details Viewer uses the
 to open Memory Viewer with the stored byte count. The port labels
 the action **Open in Memory Viewer** because values are read-only.
 A fresh page query resolves the selected module and offset together.
-Rust can snap to a nearby address. The port requires the exact range
-to fit one page and the viewer's 2 MiB selection limit so an unavailable
-array cannot highlight unrelated bytes. Live data depends on the Linux
-byte provider and the existing memory reader's supported types.
+As in the [Rust viewer](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/memory_viewer/view_data/memory_viewer_view_data.rs#L1052-L1084),
+the nearest byte on a nonempty page becomes the start of the selection
+and the edit cursor stays there. The first page in query order wins
+a tie. The selection covers at least one byte and stops at the page
+boundary or the [2 MiB limit](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/memory_viewer/view_data/memory_viewer_view_data.rs#L1215-L1257).
+Live data depends on the Linux byte provider and the existing memory
+reader's supported types.
 
 Type and location rows are read-only. Rename a stored field in Symbol
 Tree. The port removes one stored field by its exact locator, including
