@@ -1,0 +1,269 @@
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/collections/slice.omg as bytes;
+use {system}/virtual_memory/pages.omg;
+use {system}/virtual_memory/virtual_memory.omg as vm;
+use src/virtual_snapshots/page_cache.omg as window;
+
+// Rust indexes each page's chunks by offset. Keep one sparse table for
+// the page list so a jump near u64::MAX costs only the chunks we saw.
+data Chunk [copy] {
+    occupied: bool8;
+    base: u64;
+    offset: u64;
+    readable: u64;
+    bytes: [u8; 256];
+}
+
+public data PageCache [linear] {
+    slots: |pages|::PageBuffer<Chunk>;
+    count: u64;
+}
+
+public machine empty(
+) -> PageCache
+    reaches |vm|::OsPageMemory
+    crashes? Trap
+{
+    let allocation: |pages|::ZeroedAllocation<Chunk> = |pages|::allocate_empty_zeroed::<Chunk>();
+    transition allocation {
+        |pages|::ZeroedAllocation::<Chunk>::Ready { storage } -> PageCache { slots: move storage, count: 0 },
+        |pages|::ZeroedAllocation::<Chunk>::Failed -> {
+            crash Trap;
+        }
+    }
+}
+
+public machine release(
+    cache: PageCache
+)
+    reaches |vm|::OsPageMemory
+{
+    |pages|::release_plain(move cache.slots);
+}
+
+// Consecutive chunks land in consecutive slots. Mix in the page number
+// so switching pages does not start a new probe at slot zero each time.
+machine find(
+    slots: @[Chunk],
+    base: u64,
+    offset: u64
+) -> u64 {
+    let key: u64 = (base / |window|::CHUNK_BYTES *% 11400714819323198485u64) +% (offset / |window|::CHUNK_BYTES);
+    let first: u64 = match slots.length > 0 {
+        true -> (key +% (key / 4294967296u64)) % slots.length,
+        false -> 0
+    };
+    probe(slots, base, offset, first, 0)
+
+    machine probe(
+        slots: @[Chunk],
+        base: u64,
+        offset: u64,
+        index: u64,
+        attempt: u64
+    ) -> u64
+        terminates by (attempt, slots.length) -> |nat|::Nat::BoundedDistance
+    {
+        let found: bool8 = index < slots.length && (!slots[index].occupied || slots[index].base == base && slots[index].offset == offset);
+        let next: u64 = match index +| 1 < slots.length {
+            true -> index +| 1,
+            false -> 0
+        };
+        transition {
+            found -> index,
+            attempt < slots.length -> probe(slots, base, offset, next, attempt + 1),
+            _ -> slots.length
+        }
+    }
+}
+
+machine reserve(
+    cache: @mutable PageCache,
+    needed: u64
+) -> bool8
+    reaches |vm|::OsPageMemory
+{
+    let size: u64 = cache.slots.count;
+    let capacity: u64 = match size > needed {
+        true -> size *| 2,
+        false -> needed *| 2
+    };
+    transition needed <= size -| size / 4 {
+        true -> true,
+        false -> grow(cache, capacity)
+    }
+
+    machine grow(
+        cache: @mutable PageCache,
+        capacity: u64
+    ) -> bool8 {
+        let allocation: |pages|::ZeroedAllocation<Chunk> = |pages|::allocate_zeroed::<Chunk>(capacity);
+        transition allocation {
+            |pages|::ZeroedAllocation::<Chunk>::Ready { storage } -> replace(cache, move storage),
+            |pages|::ZeroedAllocation::<Chunk>::Failed -> false
+        }
+    }
+
+    machine replace(
+        cache: @mutable PageCache,
+        storage: |pages|::PageBuffer<Chunk>
+    ) -> bool8 {
+        mutable expanded: |pages|::PageBuffer<Chunk> = move storage;
+        let old: @[Chunk] = |pages|::as_slice(@cache.slots);
+        let slots: @mutable [Chunk] = |pages|::as_mut_slice(@mutable expanded);
+        let copied: bool8 = rehash(old, slots, 0);
+        match copied {
+            true -> {
+                let previous: PageCache = move $cache;
+                $cache = PageCache { slots: move expanded, count: previous.count };
+                release(move previous);
+            },
+            false -> |pages|::release_plain(move expanded)
+        };
+        copied
+    }
+
+    machine rehash(
+        old: @[Chunk],
+        slots: @mutable [Chunk],
+        index: u64
+    ) -> bool8
+        terminates by (index, old.length) -> |nat|::Nat::BoundedDistance
+    {
+        let stored: bool8 = match index < old.length && old[index].occupied {
+            true -> {
+                let slot: u64 = find(slots, old[index].base, old[index].offset);
+                match slot < slots.length {
+                    true -> {
+                        slots[slot] = old[index];
+                        true
+                    },
+                    false -> false
+                }
+            },
+            false -> true
+        };
+        transition {
+            !stored -> false,
+            index < old.length -> rehash(old, slots, index + 1),
+            _ -> true
+        }
+    }
+}
+
+// A new read replaces the entire readable prefix. A short read or a
+// failed refresh must never expose the old suffix after scrolling away.
+public machine remember(
+    cache: @mutable PageCache,
+    base: u64,
+    origin: u64,
+    available: u64,
+    source: @[u8],
+    prefixes: @[u64]
+) -> bool8
+    reaches |vm|::OsPageMemory
+{
+    let chunks: u64 = (available +| (|window|::CHUNK_BYTES - 1)) / |window|::CHUNK_BYTES;
+    let ready: bool8 = chunks <= prefixes.length && available <= source.length && reserve(cache, cache.count +| chunks);
+    let saved: bool8 = match ready {
+        true -> {
+            let slots: @mutable [Chunk] = |pages|::as_mut_slice(@mutable cache.slots);
+            save(slots, @mutable cache.count, base, origin, available, source, prefixes, chunks, 0)
+        },
+        false -> false
+    };
+    saved
+
+    machine save(
+        slots: @mutable [Chunk],
+        count: @mutable u64,
+        base: u64,
+        origin: u64,
+        available: u64,
+        source: @[u8],
+        prefixes: @[u64],
+        chunks: u64,
+        index: u64
+    ) -> bool8
+        terminates by (index, prefixes.length) -> |nat|::Nat::BoundedDistance
+    {
+        let start: u64 = index *| |window|::CHUNK_BYTES;
+        let offset: u64 = origin +| start;
+        let saved: bool8 = match index < chunks && index < prefixes.length {
+            true -> {
+                let slot: u64 = find(slots, base, offset);
+                let length: u64 = prefixes[index];
+                match slot < slots.length && length <= 256 && length <= available -| start {
+                    true -> {
+                        match !slots[slot].occupied {
+                            true -> {
+                                slots[slot].occupied = true;
+                                slots[slot].base = base;
+                                slots[slot].offset = offset;
+                                $count = $count +| 1;
+                            },
+                            false -> {}
+                        };
+                        slots[slot].readable = length;
+                        length == 0 || |bytes|::copy_bytes_range(source, @mutable slots[slot].bytes[..], start, 0, length)
+                    },
+                    false -> false
+                }
+            },
+            false -> true
+        };
+        transition {
+            !saved -> false,
+            index < chunks && index < prefixes.length -> save(slots, count, base, origin, available, source, prefixes, chunks, index + 1),
+            _ -> index == chunks
+        }
+    }
+}
+
+// Offsets are relative to the page, including for a partial last chunk.
+// The prefix column distinguishes missing data from actual zero bytes.
+public machine gather(
+    cache: @PageCache,
+    base: u64,
+    start: u64,
+    contents: @mutable [u8],
+    prefixes: @mutable [u64]
+) -> bool8 {
+    let slots: @[Chunk] = |pages|::as_slice(@cache.slots);
+    collect(slots, base, start, contents, prefixes, 0)
+
+    machine collect(
+        slots: @[Chunk],
+        base: u64,
+        start: u64,
+        contents: @mutable [u8],
+        prefixes: @mutable [u64],
+        index: u64
+    ) -> bool8
+        terminates by (index, prefixes.length) -> |nat|::Nat::BoundedDistance
+    {
+        let position: u64 = index *| |window|::CHUNK_BYTES;
+        let copied: bool8 = match index < prefixes.length {
+            true -> {
+                let slot: u64 = find(slots, base, start +| position);
+                match slot < slots.length && slots[slot].occupied && slots[slot].readable > 0 {
+                    true -> {
+                        let length: u64 = slots[slot].readable;
+                        prefixes[index] = length;
+                        |bytes|::copy_bytes_range(@slots[slot].bytes[..], contents, 0, position, length)
+                    },
+                    false -> {
+                        prefixes[index] = 0;
+                        true
+                    }
+                }
+            },
+            false -> true
+        };
+        transition {
+            !copied -> false,
+            index < prefixes.length -> collect(slots, base, start, contents, prefixes, index + 1),
+            _ -> true
+        }
+    }
+}

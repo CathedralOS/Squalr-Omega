@@ -2443,7 +2443,10 @@ Escape to clear the selection.
 
 With the grid focused, press Ctrl+C or Command+C to copy the selected
 bytes in address order. The text uses uppercase hex pairs separated by
-spaces, such as `00 0A ?? FF`. Missing or uncached bytes appear as `??`.
+spaces, such as `00 0A ?? FF`. Scrolling through a long selection keeps
+the bytes you have seen, even after a page change. A copy uses the
+latest cached values. It leaves `??` for unreadable bytes and chunks
+you have not visited. Refreshing the page list clears the cache.
 
 **Interpretation** shows the selection address,
 byte count, hex and UTF-8 previews. Select one, two, four or eight bytes
@@ -2669,8 +2672,10 @@ on Linux and Windows. It exercises address and page input, selection in both col
 scrolling to the first and last chunks, short reads, refresh, failed
 reads and detach. It checks array and pointer text, UTF-8 truncation
 and a missing byte beyond the visible preview. It also checks the grid
-menu labels for individual bytes and a full 2 MiB selection. It verifies
-the length and ends of the clipboard text for a reversed 2 MiB selection
+menu labels for individual bytes and a full 2 MiB selection. It scrolls
+across a 4 KiB selection, checks that gaps disappear as chunks arrive,
+and verifies that a failed read removes old values. It checks the
+length and ends of the clipboard text for a reversed 2 MiB selection
 at the top of a 64-bit page without accessing the system clipboard.
 
 ```sh
@@ -2800,15 +2805,19 @@ Enter goes to the closest mapped byte. Escape cancels.
 
 Tab to **Interpretation** to see the range, byte count, hex, UTF-8
 and numeric values for the selection. Use Up, Down, Home and End to
-choose a row. Press `r` to refresh. The hex row marks missing bytes with
-`??` and the pane hides typed values. With a project open, press Enter
+choose a row. A selection keeps the chunks you have seen as you scroll
+or change pages. Press `r` to reload the page list and clear the cache.
+The hex row marks missing bytes with `??`. Typed values appear when all
+selected bytes are available. With a project open, press Enter
 or `a` on a `+` row to save the selection in the current project folder.
 An array keeps its full type and length even when the preview shows
 only the first six values.
 
 Run `omega build --profile memory_check --build-dir build/tui-memory squalr-tui/build.omg`
 and launch `build/tui-memory/squalr_tui` with the platform's executable
-suffix. The check uses supplied pages on Windows and Linux. It prints
+suffix. The check uses supplied pages on Windows and Linux. It extends
+a selection with Shift+Page Down across a 4 KiB page, switches pages
+and checks the interpretation before and after refresh. It prints
 the grid, interpretations and `PASS terminal memory viewer`. Interactive
 live memory on Windows and macOS still needs a native provider.
 
