@@ -2578,8 +2578,20 @@ The preview uses the first field of the resolved layout, limits arrays
 to four elements and decodes the first instruction for instruction items.
 The tree owns the formatted text, evaluated pointer path and bytes for
 the Details Viewer format menu. Detaching or changing processes clears
-samples. Saved values and freeze targets stay intact. Symbolic pointer
-links still need support in the snapshot resolver.
+samples. Saved values and freeze targets stay intact.
+
+For an address item, the desktop, terminal and list command resolve the
+root and every named offset in a private copy of the target. As in
+[Rust's address target](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/structures/projects/project_items/built_in_types/project_item_type_address_target.rs#L112-L155),
+the project catalog looks up each name in the target module. If a name
+is missing or an offset exceeds the signed range, the preview skips the
+read and the stored target stays symbolic. Removing the last resolvable
+symbol clears the previous sample on the next refresh.
+
+A pointer item uses its stored segments directly. At the first symbol
+the [snapshot resolver](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-session/src/virtual_snapshots/virtual_snapshot_resolver.rs#L120-L142)
+retains the resolved prefix and appends `??`. The same rule applies even
+if the project has a claim with that name.
 
 On Linux and Windows the tree uses the name editor for new folders and scans
 the target's children for the first free name in the sequence
