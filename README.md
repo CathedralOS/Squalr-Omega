@@ -2709,7 +2709,10 @@ It drives the preview timer with supplied memory, checks the selected
 item in Details Viewer and covers unreadable memory and detachment.
 The offscreen selection spans several reads and includes an array,
 an instruction and pointers in both byte orders. The same fixture checks
-a 97-row project list with all previews, an empty filter and selected paths.
+a 101-row project list with all previews, an empty filter and selected paths.
+It resolves a named address and a named pointer offset through the project
+catalog. A missing symbol leaves a blank value. A raw pointer with a
+symbolic step keeps the resolved prefix of its path.
 An unreadable pointer reports the failed step. A pointer with an unknown
 type still shows its path. The check verifies that stored values survive
 each request.
@@ -2871,7 +2874,9 @@ Expect `value=73` on the three visible rows and the same value in
 Struct Viewer. The check also presses Space on a single item and a
 collapsed folder, rejects a stale selection and verifies that reopening
 clears activation. Look for `Activated. Failed freeze targets=4` after
-detaching. The check writes terminal escape sequences.
+detaching. Finally the check removes and remaps a symbol in memory.
+The selected preview must clear and then show the new value. The check
+writes terminal escape sequences.
 
 To check navigation without changing saved settings, start on Project
 Workspace, press Tab to focus Output and press `+`. Check that
