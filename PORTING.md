@@ -2357,6 +2357,27 @@ exit. Invalid input is discarded without swallowing a following command.
 As in the Rust panes, process and project search accept printable ASCII
 and the project name editor uses its narrower character set.
 
+The F6 grid follows the [pinned Memory Viewer](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/views/memory_viewer/pane_state.rs).
+A refresh keeps the page containing the previous base when possible,
+then selects its first byte. Page navigation preserves the cursor offset.
+Seeking into a gap chooses the nearest byte, with ties going to the first
+page in query order. The desktop and terminal share this lookup. The
+default memory query uses `FromUserMode` as in the [Rust request](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/commands/memory/query/memory_query_request.rs).
+The mode enum itself still defaults to `FromSettings`.
+
+The terminal reads the visible 256-byte chunks and one neighboring chunk
+on either side through the same synchronous byte range reader as the
+desktop. The window refreshes every 500 ms and when its bounds change.
+Each chunk records its readable prefix. A failed refresh discards the
+previous bytes in that chunk. Rust retains per-page caches across page
+changes. Omega keeps the current window in session pages and reloads on a
+page change. Closing a process or changing its ID or handle invalidates
+the cache and pending seek even when F6 is hidden.
+
+The engine currently returns up to 64 pages and 64 modules. Seek drafts
+hold 256 bytes. On short terminals the grid takes precedence over the
+summary. Hex editing and the Memory Interpretation pane remain unported.
+
 The TUI refreshes Project Explorer at startup and on request. Linux shares
 the CLI's directory reader. Windows uses the desktop reader. The engine
 counts all validated projects and writes paths into a borrowed slice.
