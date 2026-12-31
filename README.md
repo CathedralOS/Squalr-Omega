@@ -4,9 +4,10 @@ An essentially 1:1 port of [Squalr](https://github.com/Squalr/Squalr) from Rust 
 Omega, starting with CLI and headless use. This is an application and a compiler
 customer, not a collection of compiler-shaped demos.
 
-The workspace has 19 packages and 44 internal dependency edges, with
-source for snapshots, scalar scanning, result encoding, command execution and
-target access. The CLI entry and its read/dispatch/print loop are also present.
+The [pinned Rust workspace](upstream.json) has 19 packages in scope and
+44 internal dependency edges. The port includes those packages and implements
+snapshots, scalar scanning, result encoding, command execution and target
+access. The CLI entry and its read/dispatch/print loop are also present.
 Source presence does not establish native acceptance or complete Rust parity.
 
 The Linux x86-64 `squalr-tests` entry exercises parallel strip scans, settings,
@@ -2642,8 +2643,8 @@ omega build --profile desktop_scan_check --build-dir build/desktop-scan squalr/b
 ./build/desktop-scan/squalr
 ```
 
-The Linux Memory Viewer check uses supplied pages and an offscreen
-surface. It exercises address and page input, selection in both columns,
+The Memory Viewer check uses supplied pages and an offscreen surface
+on Linux and Windows. It exercises address and page input, selection in both columns,
 scrolling to the first and last chunks, short reads, refresh, failed
 reads and detach. It checks array and pointer text, UTF-8 truncation
 and a missing byte beyond the visible preview. It also checks the grid
@@ -2655,6 +2656,10 @@ at the top of a 64-bit page without accessing the system clipboard.
 omega build --profile desktop_memory_check --build-dir build/desktop-memory squalr/build.omg
 ./build/desktop-memory/squalr
 ```
+
+On Windows, run `build/desktop-memory/squalr.exe`. It also checks that
+losing the supplied source clears a hidden pane and that a new source
+can be loaded without reattaching.
 
 The Windows and Linux viewer project check uses cached bytes and
 an offscreen surface. It creates `memory_project_check` under the working
@@ -2673,14 +2678,17 @@ On Windows, run `build/desktop-memory-project/squalr.exe` from a fresh
 working directory after building the profile. Exit code 0 means all five
 items survived reopening with the expected names, types and targets.
 
-The Linux Code Viewer check uses supplied instruction bytes. It checks
-decoding across chunk boundaries, plugin changes, selection, navigation,
-unreadable data and the rendered jump gutter.
+The Code Viewer check uses supplied instruction bytes on Linux and Windows.
+It checks decoding across chunk boundaries, plugin changes, selection,
+navigation, unreadable data and the rendered jump gutter.
 
 ```sh
 omega build --profile desktop_code_check --build-dir build/desktop-code squalr/build.omg
 ./build/desktop-code/squalr
 ```
+
+On Windows, run `build/desktop-code/squalr.exe`. The check exits with
+code 0 on success.
 
 On Linux and Windows, the project check saves a filtered range from the
 second page. It also submits Output commands with explicit result indices,
@@ -2698,7 +2706,11 @@ collapsed folder, individual checkboxes, a mixed selection and more than
 It drives the preview timer with supplied memory, checks the selected
 item in Details Viewer and covers unreadable memory and detachment.
 The offscreen selection spans several reads and includes an array,
-an instruction and a pointer.
+an instruction and a pointer. The same fixture checks a 96-row project
+list with all previews, an empty filter and selected paths. It verifies
+that an unreadable pointer reports the failed step, that a pointer with
+an unknown type still shows its path and that the stored values survive
+each request.
 Run it in a fresh directory. It refuses to reuse `scan_project_check`.
 On Windows, run `build\desktop-scan-project\squalr.exe` from that directory
 using its full path.

@@ -43,7 +43,6 @@ and upstream.json.
   Lift the link count and serialized property limits on address and
   pointer items. Support indirect item targets and writes to named fields in
   project symbol layouts. Resolve freeze chains on each refresh.
-  Refresh display values for requested paths in project item list snapshots.
 - **UNBOUNDED-SNAPSHOT-MULTI-REGION-STORAGE.** Wire
   `LiveProcessRegionScanner` (`StripPool` 8-worker 256-bit SIMD +
   `VirtualMemoryByteBuffer` `OsPageMemory` pages) directly into
