@@ -3000,6 +3000,14 @@ Blocks use the pinned workspace split percentages and the TuiTheme palette.
 The terminal renderer rounds cumulative pane boundaries to whole cells.
 The event loop checks for dimension changes after input and after a 100 ms
 idle wait. Windows uses visible console bounds, and POSIX uses TIOCGWINSZ.
+The [pinned loop](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/app/app_shell.rs#L119-L129)
+draws before polling each event. Omega writes a full terminal frame, so
+queued events share a redraw. Each event still passes through the decoder
+and dispatcher in order. A resize or an empty queue flushes the pending
+frame immediately. With continuous input, the loop repaints once 16 ms
+have elapsed or 64 events have deferred the frame. Checking readiness does
+not consume a key or expire a partial escape sequence.
+
 The macOS ARM64 binding places the variadic size pointer on the stack per
 [Apple's ARM64 calling convention](https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms).
 
