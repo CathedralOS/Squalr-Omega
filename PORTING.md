@@ -3245,17 +3245,31 @@ project's stored paths. A folder includes its descendants. Overlapping
 selections change each item once. Activation is transient. As in Rust, a
 failed freeze leaves the activation flag set. Numeric address items supply
 one target each, with up to 32 signed offsets after the root. Unresolved
-symbols, negative roots and longer chains yield no target.
+symbols, negative roots and longer chains yield no target. The freeze
+registry can retain a direct scalar's address, module and byte width.
+It cannot retain an offset chain, so indirect targets fail registration.
+Registering the base after reading the final address could otherwise
+overwrite the pointer itself on refresh. The same restriction keeps a
+thaw from removing an unrelated direct entry for the chain root.
+
+The desktop queues [activation](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine/src/command_executors/project_items/activate/project_items_activate_request_executor.rs)
+and [value writes](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine/src/command_executors/project_items/write_value/project_items_write_value_request_executor.rs)
+in Output. It runs the same executors as the CLI. A change to activation
+refreshes the hierarchy and Details Viewer even if a freeze failed.
+A repeated request with no changes leaves both alone. The desktop logs
+the outcome, including the engine's error message on a failed write.
+The port uses the built-in type codecs for the direct item's `value`
+field. Custom layouts and other fields fail before the write.
 
 The synchronous executor reuses a 64-target request across batches and
 notifies subscribers once if anything changed. Rust logs the warning in
 the executor and sends an empty response. The standalone port carries a
-missing-project flag and the failure count in the response so the CLI can
-display the warning. The verification fixture runs with no process open
-and checks that an address under a selected folder produces one failure,
-including when both folder and address are selected. A folder containing
-65 copies at distinct paths exercises the second request and checks the
-combined failure count.
+missing-project flag, a change flag and the failure count in the response
+so callers can refresh the view and display the warning. The CLI check
+runs with no process open and verifies that an address under a selected
+folder produces one failure, including when both folder and address
+are selected. A folder containing 65 copies at distinct paths exercises
+the second request and checks the combined failure count.
 
 The pinned Rust project open executor calls `rfd` for `--open-file-browser`
 before considering a supplied path or name. In the port the local front

@@ -41,7 +41,8 @@ and upstream.json.
   Once the CLI fits the macOS loader stack, verify project selection and
   cancellation in the system dialog, export paths and folder opening.
   Lift the link count and serialized property limits on address and
-  pointer items. Support indirect item targets.
+  pointer items. Support indirect item targets and writes to named fields in
+  project symbol layouts. Resolve freeze chains on each refresh.
   Refresh display values for requested paths in project item list snapshots.
 - **UNBOUNDED-SNAPSHOT-MULTI-REGION-STORAGE.** Wire
   `LiveProcessRegionScanner` (`StripPool` 8-worker 256-bit SIMD +
@@ -74,8 +75,8 @@ and upstream.json.
   panes come online.
   Verify interactive terminal modes and resize events on macOS and
   ARM64 hosts.
-- **GUI.** Finish Output dispatch for the remaining commands, including
-  project item activation and value writes.
+- **GUI.** Finish Output dispatch for the remaining commands. Add item
+  activation checkboxes in Project Explorer.
   Revisit [Manuscript](https://github.com/CathedralOS/Manuscript/blob/main/DESIGN.md),
   [Illumination](https://github.com/CathedralOS/Illumination/blob/main/DESIGN.md)
   and [Scribe](https://github.com/CathedralOS/Scribe/blob/main/DESIGN.md)
