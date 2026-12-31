@@ -1,3 +1,7 @@
+use {squalr_engine}/src/services/projects/project_item_activation.omg as activation;
+use {squalr_engine}/src/command_executors/project_items/activate/project_items_activate_request_executor.omg as activate;
+use {squalr_engine_api}/src/commands/project_items/activate/project_items_activate_response.omg as activate_response;
+use {squalr_engine_api}/src/structures/projects/project.omg;
 use src/views/project_explorer/item_store.omg;
 use src/views/project_explorer/project_hierarchy/project_hierarchy_create_item_menu_view.omg as item_menu;
 use {squalr_engine}/src/squalr_engine.omg as engine;
@@ -32,6 +36,154 @@ use src/views/project_explorer/project_hierarchy/project_hierarchy_drag.omg as d
 use src/views/project_explorer/project_hierarchy/project_hierarchy_drop_operation_planner.omg as planner;
 use src/views/project_explorer/project_hierarchy/project_hierarchy_view.omg as hierarchy;
 use src/views/project_explorer/project_selector/project_selector_view.omg as selector;
+
+// Only node indices travel with a selection. The graph owns their
+// paths until the synchronous activation executor returns.
+data ActivationPlan {
+    indices: [u64; 256];
+    count: u64;
+    active: bool8;
+}
+
+public machine activate_items(
+    engine: @mutable |engine|::SqualrEngine,
+    pane: @mutable |selector|::ProjectSelector,
+    target: |hierarchy|::Activation,
+    revision: u64
+) -> bool8
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::DirectoryEnumeration
+    terminates?
+    crashes? Abort
+{
+    mutable plan: ActivationPlan;
+    let current: bool8 = pane.tree.active && pane.tree.revision == revision && engine.engine_unprivileged_state.project_manager.has_opened_project;
+    let ready: bool8 = current && prepare(@pane.tree, @engine.engine_unprivileged_state.project_manager.opened_project, target, @mutable plan);
+    let changed: bool8 = match ready && plan.count > 0 && plan.count <= 256 {
+        true -> {
+            let roots: |activation|::ActivationRoots = |activation|::ActivationRoots::Tree {
+                graph: @pane.tree.graph,
+                indices: @plan.indices[0..plan.count]
+            };
+            let result: |activate_response|::ProjectItemsActivateResponse = |activate|::execute(
+                @mutable engine.engine_unprivileged_state,
+                @mutable engine.engine_bindings.engine_privileged_state,
+                @roots,
+                plan.active
+            );
+            finish_activation(engine, pane, @result, plan.active, false)
+        },
+        false -> false
+    };
+    changed
+
+    machine prepare(
+        tree: @|hierarchy|::ProjectHierarchy,
+        opened: @|project|::Project,
+        target: |hierarchy|::Activation,
+        plan: @mutable ActivationPlan
+    ) -> bool8 {
+        let root: u64 = tree.graph.first_root;
+        let valid: bool8 = root < tree.graph.count && root < 256 && tree.count <= 256 && |reference|::project_item_ref_path_equals(
+            @tree.graph.nodes[root].key,
+            @opened.project_root_ref
+        );
+        let ready: bool8 = match valid {
+            true -> {
+                match target {
+                    |hierarchy|::Activation::Selection -> collect(tree, opened, plan, 256, true, 0),
+                    |hierarchy|::Activation::Checkbox { row } -> {
+                        let group: bool8 = |hierarchy|::selected(tree, row);
+                        row < tree.count && collect(tree, opened, plan, row, group, 0)
+                    }
+                }
+            },
+            false -> false
+        };
+        ready
+    }
+
+    // Space activates a mixed selection. A checkbox uses just that row
+    // to decide the new state, even when it applies to multiple rows.
+    machine collect(
+        tree: @|hierarchy|::ProjectHierarchy,
+        opened: @|project|::Project,
+        plan: @mutable ActivationPlan,
+        clicked: u64,
+        group: bool8,
+        row: u64
+    ) -> bool8
+        terminates by (row, 256u64) -> |nat|::Nat::BoundedDistance
+    {
+        let chosen: bool8 = row == clicked || (group && |hierarchy|::selected(tree, row));
+        let accepted: bool8 = match chosen && row < tree.count && row < 256 {
+            true -> append(tree, opened, plan, tree.visible[row].index, clicked == 256 || row == clicked),
+            false -> true
+        };
+        transition {
+            !accepted -> false,
+            row < tree.count && row < 256 -> collect(tree, opened, plan, clicked, group, row + 1),
+            _ -> true
+        }
+    }
+
+    machine append(
+        tree: @|hierarchy|::ProjectHierarchy,
+        opened: @|project|::Project,
+        plan: @mutable ActivationPlan,
+        node: u64,
+        decides: bool8
+    ) -> bool8 {
+        let accepted: bool8 = match node < tree.graph.count && node < 256 && plan.count < 256 {
+            true -> {
+                let source: u64 = tree.graph.nodes[node].source;
+                match source < opened.project_items_len && source < 256 && |reference|::project_item_ref_path_equals(
+                        @tree.graph.nodes[node].key,
+                        @opened.project_items[source].project_item_ref
+                    ) {
+                    true -> {
+                        plan.indices[plan.count] = node;
+                        plan.count = plan.count + 1;
+                        plan.active = plan.active || (decides && !opened.project_items[source].project_item.is_activated);
+                        true
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        };
+        accepted
+    }
+}
+
+// Activation changes item flags only. The next paint reads them directly
+// from the session. Invalidate held controls without changing the selection.
+public machine finish_activation(
+    engine: @mutable |engine|::SqualrEngine,
+    pane: @mutable |selector|::ProjectSelector,
+    result: @|activate_response|::ProjectItemsActivateResponse,
+    active: bool8,
+    prompt: bool8
+) -> bool8 {
+    match result.changed {
+        true -> {
+            pane.tree.revision = pane.tree.revision +% 1;
+            pane.feedback = match result.failed_freeze_target_count > 0 {
+                true -> |selector|::Feedback::FreezeFailed,
+                false -> |selector|::Feedback::Ready
+            };
+        },
+        false -> {}
+    };
+    match {
+        result.missing_project -> |messages|::error(engine, "Unable to activate project items because no project is opened."),
+        result.failed_freeze_target_count > 0 -> |messages|::error(engine, "Project items changed, but some freeze targets failed."),
+        !prompt -> {},
+        !result.changed -> |messages|::info(engine, "No project items changed."),
+        active -> |messages|::info(engine, "Activated project items."),
+        _ -> |messages|::info(engine, "Deactivated project items.")
+    };
+    result.changed
+}
 
 public machine drop_items(
     state: @mutable |session|::EngineUnprivilegedState,
