@@ -2376,7 +2376,18 @@ the cache and pending seek even when F6 is hidden.
 
 The engine currently returns up to 64 pages and 64 modules. Seek drafts
 hold 256 bytes. On short terminals the grid takes precedence over the
-summary. Hex editing and the Memory Interpretation pane remain unported.
+summary. Hex editing remains unported.
+
+[Memory Interpretation](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/views/memory_interpretation/pane_state.rs#L145-L315)
+shares the desktop byte decoder. The terminal shows up to 16 hex bytes,
+six array elements and 32 characters of escaped UTF-8. The desktop keeps
+its eight-element and 80-character previews and its pointer row. Both
+escape NUL as `\0` so a zero byte stays visible. If the selection extends
+outside the current cache, unavailable bytes appear as `??` and numeric
+rows are withheld. The terminal preserves the selected label across
+refreshes, including the array length. Adding a typed row uses the lowest
+selected address, relative to its module when possible, and creates the
+item in the selected folder without an initial preview.
 
 The TUI refreshes Project Explorer at startup and on request. Linux shares
 the CLI's directory reader. Windows uses the desktop reader. The engine
