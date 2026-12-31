@@ -30,9 +30,9 @@ Settings changes are flushed before the CLI or HTTP client gets the reply.
 The Windows CLI supports Settings, Plugins, Registry, Trackable Tasks,
 process listing with optional icons, opening and closing, project lifecycle and item edits,
 and symbol catalog commands. The Windows CLI and desktop Output share
-the session executors for scan reset, result deletion and pointer scan
-summary, expansion and reset. The CLI also supports List, Query and
-Refresh on stored results. Process handles support queries only.
+the session executors for scan reset and pointer scan summary, expansion
+and reset. Both support List, Query, Refresh and Delete on stored results.
+Process handles support queries only.
 A recognized command without a
 Windows executor, such as a live scan, fails a one-shot invocation, reports
 the error in the interactive loop, or returns HTTP 501 for a valid IPC
@@ -3487,8 +3487,17 @@ all four commands accept repeated decimal indices with `--scan-result-refs`.
 Refresh uses `-r`. Delete, Freeze and SetProperty use `-s`.
 The decoder checks the entire list before dispatch and lends only the
 initialized references to one command. The references stay valid after
-the expanded text is released. The desktop Output session currently
-executes Delete and reports the other result commands as unavailable.
+the expanded text is released.
+
+The [pinned desktop prompt](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/output/output_command_dispatcher.rs)
+submits privileged commands with the Prompt source and leaves responses
+with the engine and its listeners. The Omega desktop records the result
+command in history on Enter. The same event processes it once, before
+the next keystroke. The engine runs the selection through invocation
+middleware, publishes the response and releases its pages. List, Query,
+Refresh and Delete work with the stored snapshot. Freeze and SetProperty
+require a live memory provider or supplied memory. An unavailable host
+reports that limitation in Output.
 
 The CLI follows the [pinned handlers](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-cli/src/response_handlers/scan_results/mod.rs).
 List logs each result at Info. An empty list produces no output.

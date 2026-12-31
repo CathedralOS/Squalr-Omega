@@ -1730,6 +1730,13 @@ The Windows prompt runs Settings, Plugins, `registry get-metadata`,
 `trackable-tasks list` and `trackable-tasks cancel --task-id <id>`.
 Like the pinned Rust command, `trackable-tasks list` returns an empty acknowledgment.
 
+The Output prompt accepts `results list -p 0`, `results query -p 0`
+and `results refresh -r 0 3`. As in the Rust desktop, the engine sends
+these replies to listeners. Use the CLI to print result rows.
+On Linux, `results freeze -f -s 0 3` freezes two rows. Omit `-f` to thaw
+them. Use `results set-property -f value -s 0 3 -v '77;decimal;'` to
+change their values. Both edits require a target memory provider.
+
 Use `results delete -s 0` to remove the result with global index zero.
 Supply more indices after `-s` or repeat `--scan-result-refs` to delete
 rows from several pages in one command. A duplicate or stale index adds
@@ -2567,8 +2574,10 @@ that a process replacement invalidates the old icon and that a close
 clears the selection even with a full queue. It uses the process ID
 from the selector to open a test session without supplied pages, then adds known
 values for the same process ID. The source change must discard queued
-commands. The check also submits deletion and reset through Output while
-the table is hidden. Even with a full event queue, the scanner must
+commands. It submits all six result commands through Output and checks
+that each runs once. It freezes and edits a row after 65 stale indices,
+then tests deletion and reset while the table is hidden. Even with a
+full event queue, the scanner must
 discard a pending delete on the old page.
 This checks the native UI and engine without reading a running
 application. On Windows run `build\desktop-scan\squalr.exe` after building.
