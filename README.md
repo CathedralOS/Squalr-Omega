@@ -1230,6 +1230,17 @@ and Up starts at the last. Ctrl+A (Command+A on macOS) selects all rows
 in the expanded tree, including rows offscreen. Children of collapsed
 folders stay unselected.
 
+Use the checkbox beside an item to toggle activation. Clicking a selected
+row's checkbox applies its new state to all selected rows in the expanded
+tree. Clicking another checkbox affects only that item. Both preserve the
+selection. Space activates the selection if any member is inactive and
+deactivates it otherwise. A folder also applies its state to every child,
+even when collapsed.
+
+Activation lasts for the current project session. If a freeze fails, the
+item stays checked. The toolbar and Output report the failure. Live
+freezing requires the Linux memory provider.
+
 Drag a selected row to move the group. Drag an unselected row to move
 just that item. The selection and Details Viewer stay put while you
 drag. Press Escape to cancel.
@@ -2049,7 +2060,7 @@ Press Enter to restore a maximized pane before rearranging it.
 | Details Viewer | Tab enters a populated viewer. Up and Down select a field. Home and End jump to the first and last fields. Page Up and Page Down move by a pane. Left and Right cycle numeric and Boolean formats. Shift+Left and Shift+Right resize columns. Shift+Home restores automatic widths. Menu or Shift+F10 opens choices or previews. Enter on Data Type or Container Type opens the picker. F2 edits the full value. Symbol Tree details are read-only. Escape cancels. Enter applies layout and expression edits to their drafts or saves project properties across the selected files. |
 | Process Selector | F5 refreshes the list. Tab between Refresh and Windowed, then press Enter or Space to activate. Up and Down scroll a row. Page Up and Page Down scroll a pane. Home and End jump to either end. |
 | Select a process | Tab past Help and press Down, Enter or Space to open the windowed list. Use the arrows, Page Up, Page Down, Home or End to choose an entry. Enter or Space confirms, F5 refreshes and Escape closes the list. |
-| Project Explorer | Up and Down select a row. Home and End jump to either end. Page Up and Page Down move by a pane. In the tree, hold Shift with these keys to extend a range. Ctrl+A (Command+A on macOS) selects all visible rows. Shift+Tab moves focus to Close. In the project list, F5 refreshes and Enter opens the selection. F2 starts a rename, Enter saves and Escape cancels. |
+| Project Explorer | Up and Down select a row. Home and End jump to either end. Page Up and Page Down move by a pane. In the tree, hold Shift with these keys to extend a range. Ctrl+A (Command+A on macOS) selects all visible rows. Space toggles activation and Enter expands or collapses a folder. Shift+Tab moves focus to Close. In the project list, F5 refreshes and Enter opens the selection. F2 starts a rename, Enter saves and Escape cancels. |
 | Element Scanner | Tab and Shift+Tab move between controls. Enter or Down opens the type, mode, format or comparison menu. Use the arrows to move, Enter or Space to select, and Escape to close. Left and Right also change a closed mode or format field. Ctrl+A, Ctrl+X, Ctrl+C and Ctrl+V work in value fields. |
 | Output log | Up and Down scroll by a line. Page Up and Page Down scroll by a pane. Home and End go to the oldest and newest messages. Ctrl+C copies selected text. Menu then Enter copies all retained messages. |
 | Output command line | Enter submits. Up and Down recall up to 128 commands. Left, Right, Home and End move the caret. Hold Shift to select or use Ctrl+A to select all. Backspace and Delete remove text. Ctrl+X, Ctrl+C and Ctrl+V cut, copy and paste. Menu or Shift+F10 opens the input menu. |
@@ -2657,7 +2668,9 @@ saved byte, repeats activation, deactivates it and edits the supplied value
 through Output. It verifies the freeze width, checks for a warning after
 detachment and confirms that an unknown field or out-of-range value leaves
 the byte unchanged. A separate check keeps the direct entry intact when
-an indirect target shares its base address.
+an indirect target shares its base address. The check also toggles a
+collapsed folder, individual checkboxes, a mixed selection and more than
+64 visible items, and rejects a queued action after a tree reload.
 Run it in a fresh directory. It refuses to reuse `scan_project_check`.
 On Windows, run `build\desktop-scan-project\squalr.exe` from that directory
 using its full path.

@@ -364,9 +364,18 @@ The project tree indents each level by 18 pixels until it needs the
 space for the name. The [inline name field](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/project_explorer/project_hierarchy/project_item_inline_rename_view.rs)
 is 22 pixels high and ends eight pixels before the content edge.
 The renderer and click handling both exclude the scrollbar and its gap.
-The desktop still lacks the item activation checkbox, so the icon and
-name start 22 pixels farther left. When fewer than 72 pixels remain
-for editing, the field extends across the icon.
+Each row has an 18-pixel checkbox four pixels before the icon. When fewer
+than 72 pixels remain for editing, the field extends across the icon.
+
+The [pinned hierarchy](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/project_explorer/project_hierarchy/project_hierarchy_view.rs#L585-L605)
+applies a selected item's new check state to the visible selection in
+tree order. An unselected item toggles independently. Space activates
+a mixed selection. The desktop borrows the selected paths from the
+hierarchy graph during synchronous execution, so the CLI string buffer
+does not constrain this selection. A changed tree revision or stale path
+cancels the action. Drawing reads the current item flags directly from
+the engine. A freeze failure leaves the changed flags visible and adds
+a warning in the toolbar and Output.
 
 Reopening a branch restores its selection until another selection
 is made. Shift+Up and Shift+Down replace the current selection with the
@@ -3255,7 +3264,7 @@ thaw from removing an unrelated direct entry for the chain root.
 The desktop queues [activation](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine/src/command_executors/project_items/activate/project_items_activate_request_executor.rs)
 and [value writes](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine/src/command_executors/project_items/write_value/project_items_write_value_request_executor.rs)
 in Output. It runs the same executors as the CLI. A change to activation
-refreshes the hierarchy and Details Viewer even if a freeze failed.
+invalidates pending row clicks and refreshes Details even if a freeze failed.
 A repeated request with no changes leaves both alone. The desktop logs
 the outcome, including the engine's error message on a failed write.
 The port uses the built-in type codecs for the direct item's `value`

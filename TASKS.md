@@ -75,8 +75,7 @@ and upstream.json.
   panes come online.
   Verify interactive terminal modes and resize events on macOS and
   ARM64 hosts.
-- **GUI.** Finish Output dispatch for the remaining commands. Add item
-  activation checkboxes in Project Explorer.
+- **GUI.** Finish Output dispatch for the remaining commands.
   Revisit [Manuscript](https://github.com/CathedralOS/Manuscript/blob/main/DESIGN.md),
   [Illumination](https://github.com/CathedralOS/Illumination/blob/main/DESIGN.md)
   and [Scribe](https://github.com/CathedralOS/Scribe/blob/main/DESIGN.md)
