@@ -2389,6 +2389,19 @@ refreshes, including the array length. Adding a typed row uses the lowest
 selected address, relative to its module when possible, and creates the
 item in the selected folder without an initial preview.
 
+The [project and symbol shortcuts](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/app/command_dispatch_memory.rs)
+resolve the selection before switching to F6. Project items use the
+[stored root offset and module](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/structures/projects/project_items/built_in_types/project_item_type_address.rs).
+A negative or symbolic root gives offset zero, even if a preview resolves
+the symbol. Older Omega items without a stored chain use their separate
+address and module properties. Claims use their current locator.
+
+The viewer searches the cached module list in order with ASCII case
+folding and checks for address overflow. It queries the pages once on a
+miss and retries. If the offset still cannot be resolved, Omega reports
+the failure in the viewer. The next tick loads bytes at the final cursor
+before updating Interpretation.
+
 The TUI refreshes Project Explorer at startup and on request. Linux shares
 the CLI's directory reader. Windows uses the desktop reader. The engine
 counts all validated projects and writes paths into a borrowed slice.
