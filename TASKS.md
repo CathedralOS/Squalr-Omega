@@ -25,8 +25,7 @@ and upstream.json.
   as they move from text translation to typed decoding.
   Preserve global result indices between scans.
   Lift the 64-byte namespace and 4,096-byte value limits on result
-  edits. Remove the text parser’s 64-reference limit for Freeze and
-  SetProperty.
+  edits.
   Support result values wider than eight bytes in HTTP pages.
   Lift the registry's 256-byte limit on data type icon IDs.
   Serialize the remaining memory, scan and pointer scan HTTP responses
