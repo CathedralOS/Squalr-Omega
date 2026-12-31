@@ -1730,9 +1730,17 @@ The Windows prompt runs Settings, Plugins, `registry get-metadata`,
 `trackable-tasks list` and `trackable-tasks cancel --task-id <id>`.
 Like the pinned Rust command, `trackable-tasks list` returns an empty acknowledgment.
 
-The Output prompt accepts `results list -p 0`, `results query -p 0`
-and `results refresh -r 0 3`. As in the Rust desktop, the engine sends
-these replies to listeners. Use the CLI to print result rows.
+With a process open on Linux, use `scan new` in Output to start fresh.
+For example, `scan element-scan -c '==1;decimal;' -d u64` searches for
+64-bit unsigned values equal to 1. Submit another comparison to narrow
+the results. Use `scan collect-values -d u64` to collect values without
+a comparison. The Element Scanner displays the results and keeps your
+toolbar inputs.
+
+Use `results query -p 0` to show the first page in the Element Scanner.
+`results refresh -r 3 0 3` shows those global indices in that order,
+including the repeated row. `results list -p 0` updates the current
+table. Use the CLI to print result rows.
 On Linux, `results freeze -f -s 0 3` freezes two rows. Omit `-f` to thaw
 them. Use `results set-property -f value -s 0 3 -v '77;decimal;'` to
 change their values. Both edits require a target memory provider.
@@ -2574,11 +2582,12 @@ that a process replacement invalidates the old icon and that a close
 clears the selection even with a full queue. It uses the process ID
 from the selector to open a test session without supplied pages, then adds known
 values for the same process ID. The source change must discard queued
-commands. It submits all six result commands through Output and checks
-that each runs once. It freezes and edits a row after 65 stale indices,
-then tests deletion and reset while the table is hidden. Even with a
-full event queue, the scanner must
-discard a pending delete on the old page.
+commands. It submits all four scan commands and all six result commands
+through Output and checks that each runs once. It narrows a scan to
+zero matches, displays a requested page and refreshes 65 rows in order.
+It freezes and edits a row after 65 stale indices, then tests deletion
+and reset while the table is hidden. Even with a full event queue, the
+scanner must discard a pending delete on the old page.
 This checks the native UI and engine without reading a running
 application. On Windows run `build\desktop-scan\squalr.exe` after building.
 

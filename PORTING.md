@@ -3491,13 +3491,22 @@ the expanded text is released.
 
 The [pinned desktop prompt](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/output/output_command_dispatcher.rs)
 submits privileged commands with the Prompt source and leaves responses
-with the engine and its listeners. The Omega desktop records the result
-command in history on Enter. The same event processes it once, before
+with the engine and its listeners. The Omega desktop records scan and
+result commands in history on Enter. The same event processes it once, before
 the next keystroke. The engine runs the selection through invocation
 middleware, publishes the response and releases its pages. List, Query,
-Refresh and Delete work with the stored snapshot. Freeze and SetProperty
-require a live memory provider or supplied memory. An unavailable host
-reports that limitation in Output.
+Refresh, Delete and Reset work with the stored snapshot. New, CollectValues,
+ElementScan, Freeze and SetProperty require a live memory provider or
+supplied memory. An unavailable host reports that limitation in Output.
+
+The desktop follows the [pinned scanner's response handler](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/results/view_data/element_scanner_results_view_data.rs#L196-L346).
+New and Reset clear the result view. CollectValues and ElementScan use
+the command's types after middleware replacement. The first successful
+element scan locks the type picker even for zero matches. Query sets
+the page and counts from the reply. Refresh replaces the visible rows
+in response order. Other result replies trigger a query of the current
+page. The port clears the row selection when replacing a page so a
+queued edit cannot target a different handle at the same position.
 
 The CLI follows the [pinned handlers](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-cli/src/response_handlers/scan_results/mod.rs).
 List logs each result at Info. An empty list produces no output.
