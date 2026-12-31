@@ -1,3 +1,6 @@
+use {system}/virtual_memory/pages.omg;
+use {system}/virtual_memory/virtual_memory.omg as vm;
+use {squalr_engine_api}/src/utils/edit_buffer.omg as buffer;
 use {squalr_engine_api}/src/commands/memory/query/memory_query_response.omg as response;
 use {squalr_engine_api}/src/commands/memory/query/page_location.omg;
 use {squalr_engine_api}/src/conversions/base_system_conversions.omg as radix;
@@ -18,6 +21,7 @@ public data Status [copy] {
     case Loaded;
     case Seeking;
     case Canceled;
+    case AllocationFailed;
     case Invalid;
     case Empty;
     case Focused;
@@ -59,10 +63,44 @@ public data MemoryViewerPaneState {
     active: u64;
     cursor: u64;
     seeking: bool8;
-    pending: [u8; 256];
-    length: u64;
+    seek_length: u64;
     requested: u64;
     status: Status;
+}
+
+// Keep the owned allocations outside the zero-initialized pane state.
+// A page refresh can replace the retained chunks without touching a draft.
+public data ViewerBuffers [linear] {
+    selection: |selections|::Selection;
+    seek: |buffer|::EditBuffer;
+}
+
+public machine open_buffers(
+) -> ViewerBuffers
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
+{
+    let allocation: |pages|::ZeroedAllocation<u8> = |pages|::allocate_empty_zeroed::<u8>();
+    let seek: |buffer|::EditBuffer = match allocation {
+        |pages|::ZeroedAllocation::<u8>::Ready { storage } -> |buffer|::open(move storage),
+        |pages|::ZeroedAllocation::<u8>::Failed -> {
+            crash Trap;
+        }
+    };
+    let selection: |selections|::Selection = |selections|::empty();
+    ViewerBuffers { selection: move selection, seek: move seek }
+}
+
+public machine close_buffers(
+    buffers: ViewerBuffers
+)
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
+{
+    |buffer|::close(move buffers.seek);
+    |selections|::release(move buffers.selection);
 }
 
 public machine preview_options(
@@ -194,34 +232,56 @@ public machine apply(
     set_page(view, page, 0);
 }
 
-machine begin_seek(
-    view: @mutable MemoryViewerPaneState
+machine cancel_seek(
+    view: @mutable MemoryViewerPaneState,
+    status: Status
 ) {
-    view.seeking = true;
-    view.status = Status::Seeking;
+    view.seek_length = 0;
+    view.seeking = false;
+    view.status = status;
+}
+
+machine begin_seek(
+    view: @mutable MemoryViewerPaneState,
+    seek: @mutable |buffer|::EditBuffer
+)
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
+{
     let address: u64 = view.base +| view.cursor;
     let width: u64 = match address <= 4294967295 {
         true -> 8,
         false -> 16
     };
-    view.length = match view.selected {
-        true -> |radix|::base_system_conversions_emit_fixed_radix(address, 16, width, true, @mutable view.pending[..], 0),
-        false -> 0
+    let ready: bool8 = !view.selected || |buffer|::reserve(seek, width);
+    match ready {
+        true -> {
+            view.seeking = true;
+            view.status = Status::Seeking;
+            let pending: @mutable [u8] = |pages|::as_mut_slice(@mutable seek.bytes);
+            view.seek_length = match view.selected {
+                true -> |radix|::base_system_conversions_emit_fixed_radix(address, 16, width, true, pending, 0),
+                false -> 0
+            };
+        },
+        false -> cancel_seek(view, Status::AllocationFailed)
     };
 }
 
 machine commit(
-    view: @mutable MemoryViewerPaneState
+    view: @mutable MemoryViewerPaneState,
+    pending: @[u8]
 ) {
-    let length: u64 = view.length;
-    let prefix: bool8 = length >= 2 && view.pending[0] == 48 && (view.pending[1] == 88 || view.pending[1] == 120);
+    let length: u64 = view.seek_length;
+    let prefix: bool8 = length >= 2 && pending.length >= 2 && pending[0] == 48 && (pending[1] == 88 || pending[1] == 120);
     let start: u64 = match prefix {
         true -> 2,
         false -> 0
     };
     // As in the pinned parser all accepted unprefixed digits are hex.
-    let parsed: |radix|::RadixParse = match start < length && length <= view.pending.length {
-        true -> |radix|::parse_unsigned(@view.pending[start..length], 16, 18446744073709551615),
+    let parsed: |radix|::RadixParse = match start < length && length <= pending.length {
+        true -> |radix|::parse_unsigned(@pending[start..length], 16, 18446744073709551615),
         false -> |radix|::parse_unsigned("", 16, 18446744073709551615)
     };
     match parsed.status in |radix|::IntegerStatus::Parsed {
@@ -256,7 +316,7 @@ public machine focus_address(
             view.requested = resolved.address;
             view.status = Status::Focused;
             view.seeking = false;
-            view.length = 0;
+            view.seek_length = 0;
         }
     };
     location.found
@@ -264,34 +324,43 @@ public machine focus_address(
 
 machine edit(
     view: @mutable MemoryViewerPaneState,
+    seek: @mutable |buffer|::EditBuffer,
     byte: u8
-) {
-    let length: u64 = view.length;
+)
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
+{
+    let length: u64 = view.seek_length;
     let digit: bool8 = (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 70) || (byte >= 97 && byte <= 102) || byte == 120 || byte == 88;
+    let ready: bool8 = !digit || |buffer|::reserve(seek, length +| 1);
+    let pending: @mutable [u8] = |pages|::as_mut_slice(@mutable seek.bytes);
     match {
-        byte == 13 || byte == 10 -> commit(view),
+        byte == 13 || byte == 10 -> commit(view, pending),
         byte == 21 -> {
-            view.length = 0;
+            view.seek_length = 0;
         },
         byte == 8 || byte == 127 -> {
-            view.length = length -| 1;
+            view.seek_length = length -| 1;
         },
-        digit && length < view.pending.length -> {
-            view.pending[length] = byte;
-            view.length = length + 1;
+        digit && ready && length < pending.length -> {
+            pending[length] = byte;
+            view.seek_length = length + 1;
         },
-        digit -> {
-            view.length = length +| 1;
-            view.status = Status::Invalid;
-        },
+        digit -> cancel_seek(view, Status::AllocationFailed),
         _ -> {}
     };
 }
 
 public machine handle_key(
     view: @mutable MemoryViewerPaneState,
+    buffers: @mutable ViewerBuffers,
     pressed: |input|::Key
-) -> bool8 {
+) -> bool8
+    reaches |vm|::OsPageMemory
+    crashes? Abort
+    crashes? Trap
+{
     let extend: bool8 = pressed in |input|::Key::ShiftLeft || pressed in |input|::Key::ShiftRight || pressed in |input|::Key::ShiftUp || pressed in |input|::Key::ShiftDown
         || pressed in |input|::Key::ShiftPageUp || pressed in |input|::Key::ShiftPageDown;
     let key: |input|::Key = |input|::navigation(pressed);
@@ -305,12 +374,8 @@ public machine handle_key(
     match {
         view.seeking -> {
             match key {
-                |input|::Key::Character { byte } -> edit(view, byte),
-                |input|::Key::Escape -> {
-                    view.length = 0;
-                    view.seeking = false;
-                    view.status = Status::Canceled;
-                },
+                |input|::Key::Character { byte } -> edit(view, @mutable buffers.seek, byte),
+                |input|::Key::Escape -> cancel_seek(view, Status::Canceled),
                 _ -> {}
             };
         },
@@ -330,8 +395,8 @@ public machine handle_key(
                         114 -> {
                             view.refresh = true;
                         },
-                        103 -> begin_seek(view),
-                        47 -> begin_seek(view),
+                        103 -> begin_seek(view, @mutable buffers.seek),
+                        47 -> begin_seek(view, @mutable buffers.seek),
                         91 -> set_page(view, page -| 1, cursor),
                         93 -> set_page(view, page +| 1, cursor),
                         1 -> {
