@@ -1716,7 +1716,10 @@ checkbox remains available in the action bar. Below 280 logical pixels
 of usable width the table uses type names without row icons and restores
 the saved ratios when the pane widens.
 
-The Linux Memory Viewer uses the engine's memory query and byte reader.
+Memory Viewer and Code Viewer use the engine's memory query and byte
+reader. Both support supplied pages on Windows and Linux. Live byte
+reads still require the Linux provider. Losing the last available
+source clears the cached pages even when the pane is hidden.
 It follows the [pinned chunk selection](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/memory_viewer/view_data/memory_viewer_view_data.rs#L688-L740)
 with 16 bytes per row, 256 bytes per request, one extra chunk on each
 side and a 500 ms refresh interval. Each chunk records its readable
@@ -2380,9 +2383,12 @@ reused. The next tick refreshes the new selection.
 
 Both clients use the project service to resolve targets, materialize
 virtual snapshots and format typed samples. The TUI uses the registry
-default format. The desktop also uses item display preferences and
-requests a byte window for its instruction decoder. Neither client
-writes the sample into project properties.
+default format. The desktop also uses item display preferences. Both
+request a byte window for instructions. Code Viewer and the project
+previews use the same built-in decoders through the session's instruction
+service. The pinned Rust GUI declares a direct x86 plugin dependency.
+In Omega the built-in plugin package owns the x86, ARM and PowerPC
+dependencies. Neither client writes the sample into project properties.
 
 In the pinned TUI, the search field can take the only remaining entry
 row. The port omits the blank separator in panes with six or fewer
@@ -3161,8 +3167,24 @@ A closed project and an open project with no rows remain
 distinct. An invalid source count or failed allocation reports a failed
 list. The buffer holds one row per source item, up to the project's
 current 256 slots. An empty list owns one slot and exposes a zero-length
-slice. Refreshing display values for requested preview paths
-remains unported.
+slice.
+
+As in the pinned [list executor](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine/src/command_executors/project_items/list/project_items_list_request_executor.rs),
+the optional path list selects which cloned rows to refresh. Omitting
+the filter refreshes every address and pointer. An explicit empty filter
+keeps the original values. Paths match whole components, including the
+leaf. Selecting a folder does not refresh its descendants. The root
+copy and the open project keep their original properties.
+
+The command reads the session's supplied or native memory source through
+the same materializer as the two explorers. It keeps a private reader
+and reuses each identical typed query across the whole request, including
+failures. No recurring snapshot is registered. Unreadable values become
+empty strings in the response. A pointer can still report the steps it
+resolved before the failed read. A pointer whose value type cannot be
+resolved still shows its path and skips the final value read. The
+explorers choose their own visible placeholders. The CLI and desktop
+Output continue to print the name, type and path of each item.
 
 The project manifest can store one relative path for each of the 256
 project item slots. Requests still carry up to 64 paths at a time.

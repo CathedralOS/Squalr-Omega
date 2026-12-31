@@ -1,0 +1,309 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {omega}/language/core/math/nat.omg;
+use {system}/virtual_memory/pages.omg;
+use {system}/virtual_memory/virtual_memory.omg as vm;
+use {squalr_engine_api}/src/commands/project_items/list/project_items_list_request.omg as request;
+use {squalr_engine_api}/src/structures/projects/project_items/project_item.omg as item;
+use {squalr_engine_api}/src/structures/projects/project_items/project_item_pair.omg as pair;
+use {squalr_engine_api}/src/structures/projects/project_items/project_item_ref.omg as reference;
+use {squalr_engine_api}/src/structures/projects/project_items/details/project_item_details_projection.omg as projection;
+use {squalr_engine_api}/src/structures/projects/project_path_list.omg as paths;
+use {squalr_engine_session}/src/engine_unprivileged_state.omg as session;
+use {squalr_engine_session}/src/engine_privileged_state.omg as privileged;
+use {squalr_engine_session}/src/virtual_snapshots/virtual_snapshot_materializer.omg as materializer;
+use {squalr_engine_session}/src/virtual_snapshots/virtual_snapshot_query.omg as query;
+use src/command_executors/project_items/project_item_path_utils.omg as properties;
+use src/command_executors/project_items/update_details/pointer_property.omg as pointer;
+use src/services/projects/project_item_paths.omg as path;
+use src/services/projects/project_item_preview.omg as preview;
+use src/services/projects/project_item_preview_batch.omg as batch;
+
+// Keep the result of each distinct typed query for the entire request,
+// including failed reads. The scratch reader reuses its 16 response slots.
+data Entry {
+    selected: bool8;
+    prepared: bool8;
+    source: u64;
+    shape: |preview|::Shape;
+    query: |query|::VirtualSnapshotQuery;
+    result: |preview|::Preview;
+}
+
+data Reader {
+    sources: [u64; 16];
+    resolver: |materializer|::VirtualSnapshotMaterializer;
+}
+
+public machine refresh_project_item_display_values(
+    state: @|session|::EngineUnprivilegedState,
+    owner: @mutable |privileged|::EnginePrivilegedState,
+    rows: @mutable [|pair|::ProjectItemPair],
+    request: @|request|::ProjectItemsListRequest
+) -> bool8
+    reaches |vm|::OsPageMemory
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+    crashes? Trap
+{
+    let empty: bool8 = request.has_preview_project_item_paths && request.preview_project_item_paths.path_count == 0;
+    let success: bool8 = match {
+        rows.length == 0 || empty -> true,
+        request.has_preview_project_item_paths && request.preview_project_item_paths.path_count > 64 -> false,
+        _ -> {
+            let allocation: |pages|::ZeroedAllocation<Entry> = |pages|::allocate_zeroed::<Entry>(rows.length);
+            match allocation {
+                |pages|::ZeroedAllocation::<Entry>::Ready { storage } -> {
+                    mutable cache: |pages|::PageBuffer<Entry> = move storage;
+                    let entries: @mutable [Entry] = |pages|::as_mut_slice(@mutable cache);
+                    let ok: bool8 = entries.length >= rows.length && prepare_and_read(state, owner, rows, request, entries);
+                    |pages|::release_plain(move cache);
+                    ok
+                },
+                |pages|::ZeroedAllocation::<Entry>::Failed -> false
+            }
+        }
+    };
+    success
+
+    machine prepare_and_read(
+        state: @|session|::EngineUnprivilegedState,
+        owner: @mutable |privileged|::EnginePrivilegedState,
+        rows: @mutable [|pair|::ProjectItemPair],
+        request: @|request|::ProjectItemsListRequest,
+        entries: @mutable [Entry]
+    ) -> bool8
+        requires rows.length <= entries.length
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        let needed: bool8 = prepare(state, rows, request, entries, 0, false);
+        let success: bool8 = match needed {
+            true -> {
+                let allocation: |pages|::ZeroedAllocation<Reader> = |pages|::allocate_zeroed::<Reader>(1);
+                match allocation {
+                    |pages|::ZeroedAllocation::<Reader>::Ready { storage } -> {
+                        mutable buffer: |pages|::PageBuffer<Reader> = move storage;
+                        let readers: @mutable [Reader] = |pages|::as_mut_slice(@mutable buffer);
+                        let complete: bool8 = readers.length > 0 && resolve(state, owner, @mutable readers[0], entries, 0);
+                        |pages|::release_plain(move buffer);
+                        complete
+                    },
+                    |pages|::ZeroedAllocation::<Reader>::Failed -> false
+                }
+            },
+            false -> true
+        };
+        match success {
+            true -> publish(rows, entries, 0),
+            false -> {}
+        };
+        success
+    }
+}
+
+machine prepare(
+    state: @|session|::EngineUnprivilegedState,
+    rows: @[|pair|::ProjectItemPair],
+    request: @|request|::ProjectItemsListRequest,
+    entries: @mutable [Entry],
+    index: u64,
+    needed: bool8
+) -> bool8
+    requires rows.length <= entries.length
+    terminates by (index, rows.length) -> |nat|::Nat::BoundedDistance
+{
+    let ready: bool8 = index < rows.length && prepare_row(state, @rows[index], request, @mutable entries[index]);
+    match index < rows.length {
+        true -> {
+            let first: u64 = match ready {
+                true -> find(entries, index, 0),
+                false -> index
+            };
+            entries[index].source = first;
+        },
+        false -> {}
+    };
+    transition index < rows.length {
+        true -> prepare(state, rows, request, entries, index + 1, needed || ready),
+        false -> needed
+    }
+}
+
+machine prepare_row(
+    state: @|session|::EngineUnprivilegedState,
+    row: @|pair|::ProjectItemPair,
+    request: @|request|::ProjectItemsListRequest,
+    entry: @mutable Entry
+) -> bool8 {
+    let key: @[u8] = |reference|::project_item_ref_get_project_item_path(@row.project_item_ref);
+    let eligible: bool8 = |properties|::item_is_address_type(@row.project_item) || |pointer|::is_pointer(@row.project_item);
+    let selected: bool8 = eligible && (!request.has_preview_project_item_paths || requested_path(@request.preview_project_item_paths, key, 0));
+    entry.selected = selected;
+    let valid: bool8 = match selected {
+        true -> {
+            // The type name distinguishes display formats that use the
+            // same underlying bytes, such as instructions and arrays.
+            let name: @[u8] = |projection|::resolve_project_item_icon_data_type_id(@row.project_item);
+            |preview|::prepare(state, @row.project_item, name, @mutable entry.query, @mutable entry.shape)
+        },
+        false -> false
+    };
+    entry.prepared = valid;
+    valid
+}
+
+machine requested_path(
+    requested: @|paths|::ProjectPathList,
+    key: @[u8],
+    index: u64
+) -> bool8
+    terminates by (index, 64u64) -> |nat|::Nat::BoundedDistance
+{
+    let found: bool8 = match index < requested.path_count && index < 64 {
+        true -> {
+            let candidate: @[u8] = |paths|::project_path_list_get_path(requested, index);
+            |path|::equal(key, candidate)
+        },
+        false -> false
+    };
+    transition {
+        found -> true,
+        index < requested.path_count && index < 64 -> requested_path(requested, key, index + 1),
+        _ -> false
+    }
+}
+
+machine find(
+    entries: @[Entry],
+    index: u64,
+    previous: u64
+) -> u64
+    requires index < entries.length
+    terminates by (previous, index) -> |nat|::Nat::BoundedDistance
+{
+    let same: bool8 = previous < index && entries[previous].prepared && entries[index].shape.show_path == entries[previous].shape.show_path && |query|::virtual_snapshot_query_equals(
+        @entries[index].query,
+        @entries[previous].query
+    );
+    transition {
+        same -> previous,
+        previous < index -> find(entries, index, previous + 1),
+        _ -> index
+    }
+}
+
+machine resolve(
+    state: @|session|::EngineUnprivilegedState,
+    owner: @mutable |privileged|::EnginePrivilegedState,
+    reader: @mutable Reader,
+    entries: @mutable [Entry],
+    index: u64
+) -> bool8
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+{
+    |materializer|::virtual_snapshot_materializer_reset(@mutable reader.resolver);
+    let next: u64 = collect(reader, entries, index, 0);
+    let count: u64 = reader.resolver.query_count;
+    match count > 0 {
+        true -> {
+            |batch|::read(@mutable reader.resolver, state, owner);
+            save(state, reader, entries, 0);
+        },
+        false -> {}
+    };
+    transition {
+        reader.resolver.result_count != count -> false,
+        next >= entries.length -> true,
+        next > index -> resolve(state, owner, reader, entries, next),
+        _ -> false
+    }
+
+    machine collect(
+        reader: @mutable Reader,
+        entries: @[Entry],
+        index: u64,
+        slot: u64
+    ) -> u64
+        terminates by (index, entries.length) -> |nat|::Nat::BoundedDistance
+    {
+        let included: bool8 = match index < entries.length && slot < 16 && entries[index].prepared && entries[index].source == index {
+            true -> {
+                reader.sources[slot] = index;
+                |query|::virtual_snapshot_query_clone_from(@mutable reader.resolver.queries[slot], @entries[index].query);
+                reader.resolver.query_count = slot + 1;
+                true
+            },
+            false -> false
+        };
+        transition {
+            index >= entries.length || slot >= 16 -> index,
+            included -> collect(reader, entries, index + 1, slot + 1),
+            _ -> collect(reader, entries, index + 1, slot)
+        }
+    }
+
+    machine save(
+        state: @|session|::EngineUnprivilegedState,
+        reader: @Reader,
+        entries: @mutable [Entry],
+        slot: u64
+    )
+        terminates by (slot, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        match slot < 16 && slot < reader.resolver.result_count {
+            true -> {
+                let index: u64 = reader.sources[slot];
+                match index < entries.length {
+                    true -> {
+                        let shape: |preview|::Shape = entries[index].shape;
+                        entries[index].result = |preview|::render(state, shape, @reader.resolver.results[slot], "");
+                    },
+                    false -> {}
+                };
+            },
+            false -> {}
+        };
+        transition slot < 16 && slot < reader.resolver.result_count {
+            true -> save(state, reader, entries, slot + 1),
+            false -> {}
+        }
+    }
+}
+
+machine publish(
+    rows: @mutable [|pair|::ProjectItemPair],
+    entries: @[Entry],
+    index: u64
+)
+    requires rows.length <= entries.length
+    terminates by (index, rows.length) -> |nat|::Nat::BoundedDistance
+{
+    match index < rows.length && entries[index].selected {
+        true -> {
+            let source: u64 = entries[index].source;
+            match source < entries.length {
+                true -> {
+                    let text: @[u8] = |preview|::text(@entries[source].result);
+                    |item|::project_item_set_text(@mutable rows[index].project_item, "freeze_data_value_interpreter", text, true);
+                    match entries[index].shape.show_path {
+                        true -> {
+                            let evaluated: @[u8] = |preview|::path(@entries[source].result);
+                            |item|::project_item_set_text(@mutable rows[index].project_item, "evaluated_pointer_path", evaluated, true);
+                        },
+                        false -> {}
+                    };
+                },
+                false -> {}
+            };
+        },
+        false -> {}
+    };
+    transition index < rows.length {
+        true -> publish(rows, entries, index + 1),
+        false -> {}
+    }
+}
