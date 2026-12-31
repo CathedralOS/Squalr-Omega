@@ -1,0 +1,345 @@
+use {squalr_engine_session}/src/os/engine_os_provider.omg as providers;
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {omega}/language/core/math/nat.omg;
+use {squalr_engine_api}/src/structures/projects/project.omg;
+use {squalr_engine}/src/squalr_engine.omg as engine;
+use {squalr_engine}/src/command_executors/memory/read/memory_read_request_executor.omg as executor;
+use {squalr_engine_api}/src/commands/memory/read/memory_read_request.omg as request;
+use {squalr_engine_api}/src/commands/memory/read/memory_read_response.omg as response;
+use {squalr_engine_api}/src/structures/projects/project_items/project_item_ref.omg as reference;
+use {squalr_engine_session}/src/engine_privileged_state.omg as privileged;
+use {squalr_engine_session}/src/engine_unprivileged_state.omg as session;
+use {squalr_engine_session}/src/virtual_snapshots/virtual_snapshot_query.omg as query;
+use {squalr_engine_session}/src/virtual_snapshots/virtual_snapshot_materializer.omg as resolver;
+use src/ui/geometry.omg;
+use src/views/project_explorer/project_selector/project_selector_view.omg as selector;
+use src/views/project_explorer/project_hierarchy/project_hierarchy_view.omg as hierarchy;
+use src/views/project_explorer/project_hierarchy/project_item_preview_details.omg as details;
+use src/views/struct_viewer/view_data/struct_viewer_view_data.omg as viewer;
+
+// The desktop session owns these buffers in its page allocation. Split a
+// long watch list at the existing snapshot boundary and continue on the
+// next event loop pass so every selected or visible source is visited.
+public data Controller {
+    attached: bool8;
+    process_id: u32;
+    process_handle: u64;
+    revision: u64;
+    details_revision: u64;
+    symbols: u64;
+    active: bool8;
+    pending: bool8;
+    watching: bool8;
+    last_read: u64;
+    wanted: [bool8; 256];
+    next_node: u64;
+    sources: [u64; 16];
+    shapes: [|details|::Shape; 16];
+    queries: [|query|::VirtualSnapshotQuery; 16];
+    reader: |resolver|::VirtualSnapshotMaterializer;
+}
+
+public machine dispatch(
+    controller: @mutable Controller,
+    engine: @mutable |engine|::SqualrEngine,
+    pane: @mutable |selector|::ProjectSelector,
+    viewer: @mutable |viewer|::StructViewer,
+    visible: bool8,
+    area: |geometry|::Rect,
+    now: u64
+) -> bool8
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+{
+    let state: @mutable |session|::EngineUnprivilegedState = @mutable engine.engine_unprivileged_state;
+    let owner: @mutable |privileged|::EnginePrivilegedState = @mutable engine.engine_bindings.engine_privileged_state;
+    let attached: bool8 = owner.has_opened_process && pane.tree.active && state.project_manager.has_opened_project && (owner.supplied_memory_source.region_count > 0
+        || |providers|::LiveMemory::available());
+    let switched: bool8 = attached != controller.attached || (attached && (controller.process_id != owner.opened_process.process_id || controller.process_handle != owner.opened_process.handle));
+    let cleared: bool8 = switched && clear(@mutable pane.tree, 0, false);
+    match switched {
+        true -> {
+            controller.attached = attached;
+            controller.process_id = owner.opened_process.process_id;
+            controller.process_handle = owner.opened_process.handle;
+        },
+        false -> {}
+    };
+    let ready: bool8 = visible && attached && !pane.editing && pane.pending in |selector|::Pending::None;
+    let updated: bool8 = match ready {
+        true -> {
+            let window: |selector|::PreviewWindow = |selector|::preview_window(pane, area);
+            let changed: bool8 = switched || controller.revision != pane.tree.revision || controller.symbols != owner.symbol_registry_generation
+                || controller.details_revision != viewer.revision;
+            controller.revision = pane.tree.revision;
+            controller.symbols = owner.symbol_registry_generation;
+            controller.details_revision = viewer.revision;
+            refresh(controller, state, owner, @mutable pane.tree, window, changed, now)
+        },
+        false -> {
+            controller.active = false;
+            controller.watching = false;
+            controller.pending = false;
+            false
+        }
+    };
+    match cleared || updated {
+        true -> |viewer|::refresh_preview(viewer, @pane.tree, @state.project_manager.opened_project),
+        false -> {}
+    };
+    cleared || updated
+
+    machine clear(
+        tree: @mutable |hierarchy|::ProjectHierarchy,
+        index: u64,
+        changed: bool8
+    ) -> bool8
+        terminates by (index, 256u64) -> |nat|::Nat::BoundedDistance
+    {
+        let sampled: bool8 = index < 256 && tree.previews[index].sampled;
+        match index < 256 {
+            true -> {
+                tree.previews[index].sampled = false;
+            },
+            false -> {}
+        };
+        transition index < 256 {
+            true -> clear(tree, index + 1, changed || sampled),
+            false -> changed
+        }
+    }
+}
+
+machine refresh(
+    controller: @mutable Controller,
+    state: @mutable |session|::EngineUnprivilegedState,
+    owner: @mutable |privileged|::EnginePrivilegedState,
+    tree: @mutable |hierarchy|::ProjectHierarchy,
+    window: |selector|::PreviewWindow,
+    changed: bool8,
+    now: u64
+) -> bool8
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+{
+    let configured: u64 = owner.scan_settings.project_read_interval_ms;
+    let interval: u64 = match {
+        configured < 50 -> 50,
+        configured > 5000 -> 5000,
+        _ -> configured
+    };
+    mutable wanted: [bool8; 256] = tree.selection.nodes;
+    include_visible(tree, @mutable wanted, window.first, window.end);
+    let restart: bool8 = !controller.active || changed || different(@controller.wanted, @wanted, 0);
+    let due: bool8 = !controller.pending && (now < controller.last_read || now -| controller.last_read >= interval);
+    match restart || due {
+        true -> {
+            controller.active = true;
+            controller.watching = false;
+            controller.pending = true;
+            controller.last_read = now;
+            controller.wanted = wanted;
+            controller.next_node = 0;
+        },
+        false -> {}
+    };
+    let updated: bool8 = match controller.pending {
+        true -> {
+            mutable changed_values: bool8 = false;
+            let count: u64 = collect(controller, state, tree, controller.next_node, 0, @mutable changed_values);
+            controller.pending = controller.next_node < tree.graph.count && controller.next_node < 256;
+            controller.watching = controller.watching || count > 0;
+            let finished: bool8 = count > 0 && execute(controller, state, owner, count, interval, now);
+            let applied: bool8 = finished && apply(controller, tree, state, 0, false);
+            applied || changed_values
+        },
+        false -> false
+    };
+    updated
+
+    machine include_visible(
+        tree: @|hierarchy|::ProjectHierarchy,
+        wanted: @mutable [bool8; 256],
+        row: u64,
+        end: u64
+    )
+        terminates by (row, 256u64) -> |nat|::Nat::BoundedDistance
+    {
+        match row < end && row < tree.count && row < 256 {
+            true -> {
+                let node: u64 = tree.visible[row].index;
+                match node < 256 {
+                    true -> {
+                        wanted[node] = true;
+                    },
+                    false -> {}
+                };
+            },
+            false -> {}
+        };
+        transition row < end && row < tree.count && row < 256 {
+            true -> include_visible(tree, wanted, row + 1, end),
+            false -> {}
+        }
+    }
+
+    machine different(
+        previous: @[bool8; 256],
+        next: @[bool8; 256],
+        index: u64
+    ) -> bool8
+        terminates by (index, 256u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition {
+            index < 256 && previous[index] != next[index] -> true,
+            index < 256 -> different(previous, next, index + 1),
+            _ -> false
+        }
+    }
+}
+
+machine collect(
+    controller: @mutable Controller,
+    state: @|session|::EngineUnprivilegedState,
+    tree: @mutable |hierarchy|::ProjectHierarchy,
+    node: u64,
+    count: u64,
+    changed: @mutable bool8
+) -> u64
+    terminates by (node, 256u64) -> |nat|::Nat::BoundedDistance
+{
+    let more: bool8 = node < tree.graph.count && count < 16;
+    let accepted: bool8 = match more && node < 256 && count < 16 && controller.wanted[node] && !tree.graph.nodes[node].directory {
+        true -> prepare_item(controller, state, tree, node, count, changed),
+        false -> false
+    };
+    controller.next_node = node;
+    transition {
+        !more || node >= 256 -> count,
+        accepted && count < 16 -> collect(controller, state, tree, node + 1, count + 1, changed),
+        _ -> collect(controller, state, tree, node + 1, count, changed)
+    }
+}
+
+machine prepare_item(
+    controller: @mutable Controller,
+    state: @|session|::EngineUnprivilegedState,
+    tree: @mutable |hierarchy|::ProjectHierarchy,
+    node: u64,
+    count: u64,
+    changed: @mutable bool8
+) -> bool8
+    requires node < 256 && count < 16
+{
+    let source: u64 = tree.graph.nodes[node].source;
+    let opened: @|project|::Project = @state.project_manager.opened_project;
+    let ready: bool8 = match source < opened.project_items_len && source < 256 && |reference|::project_item_ref_path_equals(
+            @tree.graph.nodes[node].key,
+            @opened.project_items[source].project_item_ref
+        ) {
+        true -> {
+            let path: @[u8] = |reference|::project_item_ref_get_project_item_path(@opened.project_items[source].project_item_ref);
+            controller.sources[count] = source;
+            let prepared: bool8 = |details|::prepare(
+                state,
+                @opened.project_items[source].project_item,
+                path,
+                @mutable controller.queries[count],
+                @mutable controller.shapes[count]
+            );
+            match !prepared && tree.previews[source].sampled {
+                true -> {
+                    tree.previews[source].sampled = false;
+                    $changed = true;
+                },
+                false -> {}
+            };
+            prepared
+        },
+        false -> false
+    };
+    ready
+}
+
+machine execute(
+    controller: @mutable Controller,
+    state: @mutable |session|::EngineUnprivilegedState,
+    owner: @mutable |privileged|::EnginePrivilegedState,
+    count: u64,
+    interval: u64,
+    now: u64
+) -> bool8
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+{
+    let key: @[u8] = "project_hierarchy_preview";
+    let registered: bool8 = |session|::engine_unprivileged_state_set_virtual_snapshot_queries(state, key, interval, @controller.queries, count);
+    mutable version: u64 = 0;
+    let started: bool8 = registered && |session|::engine_unprivileged_state_force_virtual_snapshot_refresh(
+        state,
+        key,
+        now,
+        @mutable controller.reader,
+        @mutable version
+    );
+    match started {
+        true -> read(@mutable controller.reader, state, owner),
+        false -> {}
+    };
+    started && |session|::engine_unprivileged_state_finish_virtual_snapshot_refresh(state, key, version, @controller.reader, now)
+
+    machine read(
+        reader: @mutable |resolver|::VirtualSnapshotMaterializer,
+        state: @|session|::EngineUnprivilegedState,
+        owner: @mutable |privileged|::EnginePrivilegedState
+    )
+        reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+        terminates?
+        crashes? Abort
+    {
+        mutable request: |request|::MemoryReadRequest;
+        let emitted: bool8 = |resolver|::virtual_snapshot_materializer_pump_next_request(reader, @state.privileged_registry_cache, @mutable request);
+        match emitted {
+            true -> {
+                let response: |response|::MemoryReadResponse = |executor|::memory_read_request_executor_execute(owner, @request);
+                |resolver|::virtual_snapshot_materializer_accept_response(reader, @response);
+            },
+            false -> {}
+        };
+        transition emitted {
+            true -> read(reader, state, owner),
+            false -> {}
+        }
+    }
+}
+
+machine apply(
+    controller: @Controller,
+    tree: @mutable |hierarchy|::ProjectHierarchy,
+    state: @|session|::EngineUnprivilegedState,
+    index: u64,
+    changed: bool8
+) -> bool8
+    terminates by (index, 16u64) -> |nat|::Nat::BoundedDistance
+{
+    let updated: bool8 = match index < controller.reader.result_count && index < 16 {
+        true -> {
+            let source: u64 = controller.sources[index];
+            source < 256 && source < state.project_manager.opened_project.project_items_len && |details|::apply(
+                @mutable tree.previews[source],
+                state,
+                @state.project_manager.opened_project.project_items[source].project_item,
+                controller.shapes[index],
+                @controller.reader.results[index]
+            )
+        },
+        false -> false
+    };
+    transition index < controller.reader.result_count && index < 16 {
+        true -> apply(controller, tree, state, index + 1, changed || updated),
+        false -> changed
+    }
+}

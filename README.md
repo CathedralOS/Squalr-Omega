@@ -1241,6 +1241,13 @@ and Up starts at the last. Ctrl+A (Command+A on macOS) selects all rows
 in the expanded tree, including rows offscreen. Children of collapsed
 folders stay unselected.
 
+With a process open on Linux, Project Explorer refreshes values for
+visible and selected items, including selected rows scrolled out of view.
+Hover over a pointer row to see its evaluated path. The **Value** cell in
+Details Viewer follows the selected item. An unreadable value shows
+`??` and an unreadable instruction stays blank. Detaching restores
+the saved values. Preview reads never change the project on disk.
+
 Use the checkbox beside an item to toggle activation. Clicking a selected
 row's checkbox applies its new state to all selected rows in the expanded
 tree. Clicking another checkbox affects only that item. Both preserve the
@@ -2682,6 +2689,10 @@ the byte unchanged. A separate check keeps the direct entry intact when
 an indirect target shares its base address. The check also toggles a
 collapsed folder, individual checkboxes, a mixed selection and more than
 64 visible items, and rejects a queued action after a tree reload.
+It drives the preview timer with supplied memory, checks the selected
+item in Details Viewer and covers unreadable memory and detachment.
+The offscreen selection spans several reads and includes an array,
+an instruction and a pointer.
 Run it in a fresh directory. It refuses to reuse `scan_project_check`.
 On Windows, run `build\desktop-scan-project\squalr.exe` from that directory
 using its full path.
