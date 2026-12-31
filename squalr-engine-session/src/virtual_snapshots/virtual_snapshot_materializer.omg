@@ -1,168 +1,94 @@
 use {omega}/language/core/math/nat.omg;
-use {omega}/language/core/numeric/numeric_policy.omg;
-use {omega}/language/core/numeric/numeric_conversion.omg;
-use {squalr_engine_api}/src/commands/memory/read/memory_read_request.omg;
-use {squalr_engine_api}/src/commands/memory/read/memory_read_response.omg;
-use {squalr_engine_api}/src/structures/structs/symbolic_struct_definition.omg;
-use {squalr_engine_api}/src/structures/structs/valued_struct_field.omg;
-use {squalr_engine_api}/src/structures/structs/valued_struct.omg;
-use {squalr_engine_api}/src/structures/data_values/data_value.omg;
-use {squalr_engine_api}/src/structures/data_values/pointer_scan_pointer_size.omg;
-use {squalr_engine_api}/src/structures/memory/endian.omg;
-use {squalr_engine_api}/src/structures/data_types/data_type_ref.omg;
+use {omega}/language/core/types/option.omg;
+use {omega}/language/core/collections/slice.omg as slice_ops;
+use {squalr_engine_api}/src/commands/memory/read/memory_read_request.omg as request;
+use {squalr_engine_api}/src/commands/memory/read/memory_read_response.omg as response;
+use {squalr_engine_api}/src/conversions/base_system_conversions.omg as radix;
+use {squalr_engine_api}/src/structures/memory/address_display.omg as display;
+use {squalr_engine_api}/src/structures/memory/symbolic_pointer_chain.omg as chain;
+use {squalr_engine_api}/src/structures/structs/symbolic_struct_definition.omg as layout;
+use {squalr_engine_api}/src/structures/structs/valued_struct_field.omg as fields;
+use {squalr_engine_api}/src/structures/data_values/data_value.omg as values;
 use src/virtual_snapshots/virtual_snapshot.omg;
-use src/virtual_snapshots/virtual_snapshot_query.omg;
-use src/virtual_snapshots/virtual_snapshot_query_result.omg;
+use src/virtual_snapshots/virtual_snapshot_query.omg as query;
+use src/virtual_snapshots/virtual_snapshot_query_result.omg as result;
 use src/virtual_snapshots/stored_pointer.omg;
-use src/registries/privileged_registry_cache.omg;
+use src/registries/privileged_registry_cache.omg as registry;
 
-// Port of virtual_snapshots/virtual_snapshot_resolver.rs. Upstream
-// `materialize_virtual_snapshot_queries` runs synchronously inside a
-// spawned thread, dispatching memory reads through the execution
-// context. Omega has no thread spawn or dyn context, so the resolver
-// becomes a caller-pumped driver: the composition root calls
-// `pump_next_request` to obtain the next `MemoryReadRequest`, dispatches
-// it through the unprivileged bindings (the privileged read executor),
-// and feeds the response back with `accept_response`. The pump loop ends
-// when `pump_next_request` returns false — the same materialization
-// upstream performs inline.
-//
-// Upstream's two caches are kept: `cached_memory_read_responses` dedups
-// identical reads inside one refresh; `cached_pointer_query_evaluations`
-// dedups identical pointer walks. Both are bounded 16-entry tables
-// (upstream's HashMap is unbounded; a watch set past 16 distinct reads
-// degrades to re-reading — documented bound).
-//
-// Upstream `resolved_target_address` is `(address, module)` where the
-// module clears after the first resolved hop — the walk fields mirror
-// that (`current_module_name` emptied once the first offset applies).
-// `evaluated_path` accumulates upstream's "root -> 0x.. -> ??" text as
-// hex segments.
+// One refresh owns its input queries. Completed slots serve as the final
+// read cache, keyed by requested address, module and symbolic layout.
+// Intermediate pointer reads have a distinct key in the Rust resolver.
+// A snapshot holds at most 16 chains of eight offsets each.
+data Hop {
+    address: u64;
+    module_name: [u8; 512];
+    module_name_len: u64;
+    width: u64;
+    readable: bool8;
+    value: u64;
+}
+
 public data VirtualSnapshotMaterializer {
-    queries: [|virtual_snapshot_query|::VirtualSnapshotQuery; 16];
+    queries: [|query|::VirtualSnapshotQuery; 16];
     query_count: u64;
-    current_query_index: u64;
     result_ids: [[u8; 128]; 16];
     result_id_lens: [u64; 16];
-    results: [|virtual_snapshot_query_result|::VirtualSnapshotQueryResult; 16];
+    results: [|result|::VirtualSnapshotQueryResult; 16];
     result_count: u64;
     has_pending_request: bool8;
     pending_is_final_read: bool8;
-    pending_was_cached_insert: bool8;
-    pending_module_name: [u8; 512];
-    pending_module_name_len: u64;
-    // Pointer-walk state for the in-flight query.
-    pointer_walk_active: bool8;
-    pointer: |stored_pointer|::StoredPointer;
-    current_address: u64;
-    current_module_name: [u8; 512];
-    current_module_name_len: u64;
+    started: bool8;
     next_link_index: u64;
-    evaluated_path: [u8; 512];
-    evaluated_path_len: u64;
-    pointer_walk_had_first_hop: bool8;
-    resolved_address: u64;
-    resolved_module_name: [u8; 512];
-    resolved_module_name_len: u64;
-    // Dedup caches.
-    cached_addresses: [u64; 16];
-    cached_module_names: [[u8; 512]; 16];
-    cached_module_name_lens: [u64; 16];
-    cached_responses: [|memory_read_response|::MemoryReadResponse; 16];
-    cache_count: u64;
-    cached_eval_pointers: [|stored_pointer|::StoredPointer; 16];
-    cached_eval_has_address: [bool8; 16];
-    cached_eval_addresses: [u64; 16];
-    cached_eval_module_names: [[u8; 512]; 16];
-    cached_eval_module_name_lens: [u64; 16];
-    cached_eval_paths: [[u8; 512]; 16];
-    cached_eval_path_lens: [u64; 16];
-    eval_cache_count: u64;
+    hops: [Hop; 128];
+    hop_count: u64;
 }
 
 public machine virtual_snapshot_materializer_new(
 ) -> VirtualSnapshotMaterializer {
     VirtualSnapshotMaterializer {
         query_count: 0,
-        current_query_index: 0,
         result_count: 0,
         has_pending_request: false,
         pending_is_final_read: false,
-        pending_was_cached_insert: false,
-        pending_module_name_len: 0,
-        pointer_walk_active: false,
-        pointer: |stored_pointer|::stored_pointer_default(),
-        current_address: 0,
-        current_module_name_len: 0,
+        started: false,
         next_link_index: 0,
-        evaluated_path_len: 0,
-        pointer_walk_had_first_hop: false,
-        resolved_address: 0,
-        resolved_module_name_len: 0,
-        cache_count: 0,
-        eval_cache_count: 0,
+        hop_count: 0,
         ..
     }
 }
 
-// `begin` copies the snapshot's query list — upstream captures the Vec
-// for the spawned thread; the driver needs the same owned snapshot.
 public machine virtual_snapshot_materializer_begin(
     this: @mutable VirtualSnapshotMaterializer,
-    virtual_snapshot: @|virtual_snapshot|::VirtualSnapshot
+    snapshot: @|virtual_snapshot|::VirtualSnapshot
 ) -> bool8 {
     this.result_count = 0;
-    this.current_query_index = 0;
-    this.pointer_walk_active = false;
-    virtual_snapshot_materializer_in_flight_reset(this);
-    this.cache_count = 0;
-    this.eval_cache_count = 0;
-    transition {
-        _ -> fill(this, virtual_snapshot, 0)
+    this.query_count = 0;
+    this.started = false;
+    this.has_pending_request = false;
+    this.hop_count = 0;
+    transition snapshot.query_count <= 16 {
+        true -> capture(this, snapshot, 0),
+        false -> false
     }
 
-    machine fill(
+    machine capture(
         this: @mutable VirtualSnapshotMaterializer,
-        virtual_snapshot: @|virtual_snapshot|::VirtualSnapshot,
+        snapshot: @|virtual_snapshot|::VirtualSnapshot,
         position: u64
     ) -> bool8
-        terminates by (position, 16u64) -> |nat|::Nat::BoundedDistance {
-        let hoist1: u64 = |virtual_snapshot|::virtual_snapshot_get_query_count(virtual_snapshot);
-        transition position < hoist1 && position < 16 {
-            true -> fill_one(this, virtual_snapshot, position),
-            false -> finish(this, virtual_snapshot)
-        }
-    }
-
-    machine fill_one(
-        this: @mutable VirtualSnapshotMaterializer,
-        virtual_snapshot: @|virtual_snapshot|::VirtualSnapshot,
-        position: u64
-    ) -> bool8
-        requires position < 16
-        terminates by (position, 16u64) -> |nat|::Nat::BoundedDistance {
-        _ = |virtual_snapshot|::virtual_snapshot_copy_query(virtual_snapshot, position, @mutable this.queries[position]);
+        terminates by (position, 16u64) -> |nat|::Nat::BoundedDistance
+    {
+        match position < snapshot.query_count && position < 16 {
+            true -> {
+                |query|::virtual_snapshot_query_clone_from(@mutable this.queries[position], @snapshot.queries[position]);
+                this.query_count = position + 1;
+            },
+            false -> {}
+        };
         transition {
-            _ -> fill(this, virtual_snapshot, position + 1)
+            position < snapshot.query_count && position < 16 -> capture(this, snapshot, position + 1),
+            _ -> true
         }
-    }
-
-    machine finish(
-        this: @mutable VirtualSnapshotMaterializer,
-        virtual_snapshot: @|virtual_snapshot|::VirtualSnapshot
-    ) -> bool8 {
-        this.query_count = |virtual_snapshot|::virtual_snapshot_get_query_count(virtual_snapshot);
-        transition this.query_count > 16 {
-            true -> clamp(this),
-            false -> (true)
-        }
-    }
-
-    machine clamp(
-        this: @mutable VirtualSnapshotMaterializer
-    ) -> bool8 {
-        this.query_count = 16;
-        (true)
     }
 }
 
@@ -186,1626 +112,377 @@ public machine virtual_snapshot_materializer_get_result_id_lens(
 
 public machine virtual_snapshot_materializer_get_results(
     this: @VirtualSnapshotMaterializer
-) -> @[|virtual_snapshot_query_result|::VirtualSnapshotQueryResult; 16] {
+) -> @[|result|::VirtualSnapshotQueryResult; 16] {
     (@this.results)
 }
 
 public machine virtual_snapshot_materializer_get_is_finished(
     this: @VirtualSnapshotMaterializer
 ) -> bool8 {
-    transition this.current_query_index >= this.query_count && !this.pointer_walk_active {
-        true -> (true),
-        false -> (false),
-        _ -> (false)
-    }
+    this.result_count == this.query_count
 }
 
-// The pump — emits the next memory read needed to materialize, or false
-// when the refresh is complete.
+// A query can finish without dispatching a request, for example when a
+// previous row already read its target. Keep pumping until a real read is
+// due or the entire batch is complete. Never replace an outstanding read.
 public machine virtual_snapshot_materializer_pump_next_request(
     this: @mutable VirtualSnapshotMaterializer,
-    registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-    out_request: @mutable |memory_read_request|::MemoryReadRequest
+    registry: @|registry|::PrivilegedRegistryCache,
+    out_request: @mutable |request|::MemoryReadRequest
 ) -> bool8 {
-    transition this.pointer_walk_active && this.current_query_index < 16 {
-        true -> pump_walk(this, registry, out_request),
-        false -> advance(this, registry, out_request, 262144),
-        _ -> (false)
+    transition this.has_pending_request {
+        true -> false,
+        false -> pump(this, registry, out_request, 144)
     }
 
-    // Mid pointer-walk: the next hop is a pointer-width read at the
-    // current address/module — the walk bails on a `Symbol` link.
-    machine pump_walk(
+    // At most eight cached hops and one completion per query.
+    machine pump(
         this: @mutable VirtualSnapshotMaterializer,
-        registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest
+        registry: @|registry|::PrivilegedRegistryCache,
+        out_request: @mutable |request|::MemoryReadRequest,
+        remaining: u64
     ) -> bool8
-        requires this.current_query_index < 16 {
-        let hoist3: u64 = |stored_pointer|::stored_pointer_get_unresolvable_link_index(@this.pointer);
-        let hoist2: bool8 = |stored_pointer|::stored_pointer_get_has_unresolvable_link(@this.pointer);
-        transition hoist2 && hoist3 == this.next_link_index {
-            true -> bail_walk(this, registry, out_request),
-            false -> walk_step(this, registry, out_request)
-        }
-    }
-
-    machine walk_step(
-        this: @mutable VirtualSnapshotMaterializer,
-        registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest
-    ) -> bool8
-        requires this.current_query_index < 16 {
-        let hoist4: u64 = |stored_pointer|::stored_pointer_get_offset_count(@this.pointer);
-        transition this.next_link_index < hoist4 && this.current_query_index < 16 {
-            true -> emit_hop(this, registry, out_request),
-            false -> emit_final(this, registry, out_request)
-        }
-    }
-
-    machine emit_hop(
-        this: @mutable VirtualSnapshotMaterializer,
-        registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest
-    ) -> bool8
-        requires this.current_query_index < 16 {
-        mutable pointer_struct: |symbolic_struct_definition|::SymbolicStructDefinition = |symbolic_struct_definition|::symbolic_struct_definition_empty();
-        let hoist5: bool8 = virtual_snapshot_materializer_pointer_size_definition(this, registry, @mutable pointer_struct);
-        transition hoist5 {
-            true -> emit_hop_read(this, registry, @pointer_struct, out_request),
-            false -> bail_walk(this, registry, out_request)
-        }
-    }
-
-    machine emit_hop_read(
-        this: @mutable VirtualSnapshotMaterializer,
-        registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-        pointer_struct: @|symbolic_struct_definition|::SymbolicStructDefinition,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest
-    ) -> bool8
-        requires this.current_query_index < 16 {
-        transition this.current_module_name_len <= 512 {
-            true -> emit_hop_bounded(this, pointer_struct, out_request),
-            false -> bail_walk(this, registry, out_request)
-        }
-    }
-
-    machine emit_hop_bounded(
-        this: @mutable VirtualSnapshotMaterializer,
-        pointer_struct: @|symbolic_struct_definition|::SymbolicStructDefinition,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest
-    ) -> bool8
-        requires this.current_query_index < 16 {
-        let current_name: @[u8] = |stored_pointer|::slice_512(@this.current_module_name, this.current_module_name_len);
-        let request: |memory_read_request|::MemoryReadRequest = |memory_read_request|::memory_read_request_new(
-            this.current_address,
-            current_name,
-            |symbolic_struct_definition|::symbolic_struct_definition_clone(pointer_struct),
-            false
-        );
-        |memory_read_request|::memory_read_request_clone_from(out_request, @request);
-        this.has_pending_request = true;
-        this.pending_is_final_read = false;
-        (true)
-    }
-
-    // All hops applied — the resolved target gets the query's struct read.
-    machine emit_final(
-        this: @mutable VirtualSnapshotMaterializer,
-        registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest
-    ) -> bool8
-        requires this.current_query_index < 16 {
-        this.resolved_address = this.current_address;
-        _ = copy_slice(@this.current_module_name, this.current_module_name_len, @mutable this.resolved_module_name, @mutable this.resolved_module_name_len);
-        transition this.resolved_module_name_len <= 512 {
-            true -> emit_final_bounded(this, registry, out_request),
-            false -> (false)
-        }
-    }
-
-    machine emit_final_bounded(
-        this: @mutable VirtualSnapshotMaterializer,
-        registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest
-    ) -> bool8
-        requires this.current_query_index < 16 {
-        mutable query_struct: |symbolic_struct_definition|::SymbolicStructDefinition = |symbolic_struct_definition|::symbolic_struct_definition_empty();
-        |virtual_snapshot_query|::virtual_snapshot_query_get_symbolic_struct_definition(@this.queries[this.current_query_index], @mutable query_struct);
-        let resolved_name: @[u8] = |stored_pointer|::slice_512(@this.resolved_module_name, this.resolved_module_name_len);
-        let request: |memory_read_request|::MemoryReadRequest = |memory_read_request|::memory_read_request_new(
-            this.resolved_address,
-            resolved_name,
-            query_struct,
-            false
-        );
-        |memory_read_request|::memory_read_request_clone_from(out_request, @request);
-        this.has_pending_request = true;
-        this.pending_is_final_read = true;
-        (true)
-    }
-
-    // `??` — upstream bails the evaluation with an unresolved target.
-    machine bail_walk(
-        this: @mutable VirtualSnapshotMaterializer,
-        registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest
-    ) -> bool8 {
-        _ = append_path_segment(@mutable this.evaluated_path, @mutable this.evaluated_path_len, "??");
+        terminates by remaining
+    {
+        let position: u64 = this.result_count;
+        match remaining > 0 && position < this.query_count && position < 16 {
+            true -> step(this, position, registry, out_request),
+            false -> {}
+        };
         transition {
-            _ -> finish_walk_failed(this, registry, out_request)
+            this.has_pending_request -> true,
+            remaining > 0 && this.result_count < this.query_count -> pump(this, registry, out_request, remaining - 1),
+            _ -> false
         }
-    }
-
-    machine finish_walk_failed(
-        this: @mutable VirtualSnapshotMaterializer,
-        registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest
-    ) -> bool8 {
-        _ = virtual_snapshot_materializer_store_eval_cache(this, 0, false);
-        let position: u64 = this.current_query_index;
-        transition position < 16 {
-            true -> finish_failed_result(this, position),
-            false -> advance_finished(this, position, registry, out_request, 262144)
-        }
-    }
-
-    machine finish_failed_result(
-        this: @mutable VirtualSnapshotMaterializer,
-        position: u64
-    ) -> bool8
-        requires position < 16 {
-        let path_slice: @[u8] = |stored_pointer|::slice_512(@this.evaluated_path, this.evaluated_path_len);
-        _ = result_set_evaluated_path(@mutable this.results[position], path_slice);
-        _ = virtual_snapshot_materializer_store_result_id(this, position);
-        this.pointer_walk_active = false;
-        this.has_pending_request = false;
-        this.current_query_index = ((position as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        (false)
-    }
-
-    machine advance_finished(
-        this: @mutable VirtualSnapshotMaterializer,
-        position: u64,
-        registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest,
-        remaining: u64
-    ) -> bool8
-        terminates by remaining {
-        this.pointer_walk_active = false;
-        this.has_pending_request = false;
-        this.current_query_index = ((position as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        transition {
-            _ -> advance(this, registry, out_request, remaining)
-        }
-    }
-
-    machine advance(
-        this: @mutable VirtualSnapshotMaterializer,
-        registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest,
-        remaining: u64
-    ) -> bool8
-        terminates by remaining {
-        transition remaining > 0 && this.current_query_index < this.query_count {
-            true -> route(this, registry, out_request, remaining - 1),
-            false -> (false)
-        }
-    }
-
-    machine route(
-        this: @mutable VirtualSnapshotMaterializer,
-        registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest,
-        remaining: u64
-    ) -> bool8
-        terminates by remaining {
-        transition this.current_query_index < 16 {
-            true -> route_kind(this, registry, out_request, remaining),
-            false -> (false)
-        }
-    }
-
-    machine route_kind(
-        this: @mutable VirtualSnapshotMaterializer,
-        registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest,
-        remaining: u64
-    ) -> bool8
-        requires this.current_query_index < 16
-        terminates by remaining {
-        let hoist6: bool8 = |virtual_snapshot_query|::virtual_snapshot_query_get_is_address(@this.queries[this.current_query_index]);
-        transition hoist6 {
-            true -> address_query(this, registry, out_request, remaining),
-            false -> pointer_query(this, registry, out_request, remaining)
-        }
-    }
-
-    machine address_query(
-        this: @mutable VirtualSnapshotMaterializer,
-        registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest,
-        remaining: u64
-    ) -> bool8
-        requires this.current_query_index < 16
-        terminates by remaining {
-        let query_address: u64 = |virtual_snapshot_query|::virtual_snapshot_query_get_address(@this.queries[this.current_query_index]);
-        mutable module_name: [u8; 512];
-        mutable module_name_len: u64 = 0;
-        |virtual_snapshot_query|::virtual_snapshot_query_copy_module_name(
-            @this.queries[this.current_query_index],
-            @mutable module_name,
-            @mutable module_name_len
-        );
-        transition {
-            _ -> cache_probe(this, registry, out_request, query_address, module_name, module_name_len, 0, remaining)
-        }
-    }
-
-    // Read cache probe — on a hit the stored response fills the result
-    // and the pump advances without emitting a request.
-    machine cache_probe(
-        this: @mutable VirtualSnapshotMaterializer,
-        registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest,
-        query_address: u64,
-        module_name: [u8; 512],
-        module_name_len: u64,
-        cache_position: u64,
-        remaining: u64
-    ) -> bool8
-        requires this.current_query_index < 16
-        terminates by remaining {
-        transition remaining > 0 && cache_position < this.cache_count && cache_position < 16 {
-            true -> cache_compare(this, registry, out_request, query_address, module_name, module_name_len, cache_position, remaining - 1),
-            false -> emit_address_read(this, out_request, query_address, module_name, module_name_len)
-        }
-    }
-
-    machine cache_compare(
-        this: @mutable VirtualSnapshotMaterializer,
-        registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest,
-        query_address: u64,
-        module_name: [u8; 512],
-        module_name_len: u64,
-        cache_position: u64,
-        remaining: u64
-    ) -> bool8
-        requires cache_position < 16 && this.current_query_index < 16
-        terminates by remaining {
-        transition this.cached_addresses[cache_position] == query_address && this.cached_module_name_lens[cache_position] == module_name_len {
-            true -> cache_bytes(this, registry, out_request, query_address, module_name, module_name_len, cache_position, 0, remaining),
-            false ->
-                cache_probe(
-                    this,
-                    registry,
-                    out_request,
-                    query_address,
-                    module_name,
-                    module_name_len,
-                    ((cache_position as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping,
-                    remaining
-                )
-        }
-    }
-
-    machine cache_bytes(
-        this: @mutable VirtualSnapshotMaterializer,
-        registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest,
-        query_address: u64,
-        module_name: [u8; 512],
-        module_name_len: u64,
-        cache_position: u64,
-        index: u64,
-        remaining: u64
-    ) -> bool8
-        requires cache_position < 16 && this.current_query_index < 16
-        terminates by remaining {
-        transition remaining > 0 && index < module_name_len && index < 512 {
-            true -> cache_char(this, registry, out_request, query_address, module_name, module_name_len, cache_position, index, remaining - 1),
-            false -> serve_cached(this, registry, out_request, query_address, module_name, module_name_len, cache_position, remaining)
-        }
-    }
-
-    machine cache_char(
-        this: @mutable VirtualSnapshotMaterializer,
-        registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest,
-        query_address: u64,
-        module_name: [u8; 512],
-        module_name_len: u64,
-        cache_position: u64,
-        index: u64,
-        remaining: u64
-    ) -> bool8
-        requires cache_position < 16 && index < module_name_len && index < 512 && this.current_query_index < 16
-        terminates by remaining {
-        transition this.cached_module_names[cache_position][index] == module_name[index] {
-            true ->
-                cache_bytes(
-                    this,
-                    registry,
-                    out_request,
-                    query_address,
-                    module_name,
-                    module_name_len,
-                    cache_position,
-                    ((index as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping,
-                    remaining
-                ),
-            false ->
-                cache_probe(
-                    this,
-                    registry,
-                    out_request,
-                    query_address,
-                    module_name,
-                    module_name_len,
-                    ((cache_position as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping,
-                    remaining
-                )
-        }
-    }
-
-    machine serve_cached(
-        this: @mutable VirtualSnapshotMaterializer,
-        registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest,
-        query_address: u64,
-        module_name: [u8; 512],
-        module_name_len: u64,
-        cache_position: u64,
-        remaining: u64
-    ) -> bool8
-        requires cache_position < 16
-        terminates by remaining {
-        let cached_response: |memory_read_response|::MemoryReadResponse = |memory_read_response|::memory_read_response_clone(@this.cached_responses[cache_position]);
-        let position: u64 = this.current_query_index;
-        transition position < 16 {
-            true -> serve_cached_result(this, position, cached_response, query_address, module_name, module_name_len, registry, out_request, remaining),
-            false -> advance(this, registry, out_request, remaining)
-        }
-    }
-
-    machine serve_cached_result(
-        this: @mutable VirtualSnapshotMaterializer,
-        position: u64,
-        cached_response: |memory_read_response|::MemoryReadResponse,
-        query_address: u64,
-        module_name: [u8; 512],
-        module_name_len: u64,
-        registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest,
-        remaining: u64
-    ) -> bool8
-        requires position < 16
-        terminates by remaining {
-        |virtual_snapshot_query_result|::virtual_snapshot_query_result_set_memory_read_response(@mutable this.results[position], @cached_response);
-        |virtual_snapshot_query_result|::virtual_snapshot_query_result_set_resolved_address(@mutable this.results[position], query_address);
-        let module_name_slice: @[u8] = |stored_pointer|::slice_512(@module_name, module_name_len);
-        _ = result_set_module_name(@mutable this.results[position], module_name_slice);
-
-        this.current_query_index = ((position as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        transition {
-            _ -> advance(this, registry, out_request, remaining)
-        }
-    }
-
-    machine emit_address_read(
-        this: @mutable VirtualSnapshotMaterializer,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest,
-        query_address: u64,
-        module_name: [u8; 512],
-        module_name_len: u64
-    ) -> bool8
-        requires this.current_query_index < 16 {
-        transition module_name_len <= 512 {
-            true -> emit_address_bounded(this, out_request, query_address, module_name, module_name_len),
-            false -> (false)
-        }
-    }
-
-    machine emit_address_bounded(
-        this: @mutable VirtualSnapshotMaterializer,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest,
-        query_address: u64,
-        module_name: [u8; 512],
-        module_name_len: u64
-    ) -> bool8
-        requires this.current_query_index < 16 {
-        mutable query_struct: |symbolic_struct_definition|::SymbolicStructDefinition = |symbolic_struct_definition|::symbolic_struct_definition_empty();
-        |virtual_snapshot_query|::virtual_snapshot_query_get_symbolic_struct_definition(@this.queries[this.current_query_index], @mutable query_struct);
-        let module_name_slice: @[u8] = |stored_pointer|::slice_512(@module_name, module_name_len);
-        let request: |memory_read_request|::MemoryReadRequest = |memory_read_request|::memory_read_request_new(
-            query_address,
-            module_name_slice,
-            query_struct,
-            false
-        );
-        |memory_read_request|::memory_read_request_clone_from(out_request, @request);
-        this.has_pending_request = true;
-        this.pending_is_final_read = true;
-        this.pending_was_cached_insert = true;
-        _ = copy_slice(@module_name, module_name_len, @mutable this.pending_module_name, @mutable this.pending_module_name_len);
-        (true)
-    }
-
-    machine pointer_query(
-        this: @mutable VirtualSnapshotMaterializer,
-        registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest,
-        remaining: u64
-    ) -> bool8
-        requires this.current_query_index < 16
-        terminates by remaining {
-        _ = query_copy_pointer(@this.queries[this.current_query_index], @mutable this.pointer);
-        // Seed the evaluated path with the root display text — upstream
-        // pushes `pointer.get_root_display_text()` first (module + hex root).
-        this.evaluated_path_len = 0;
-        transition {
-            _ -> seed_root(this, registry, out_request, remaining)
-        }
-    }
-
-    machine seed_root(
-        this: @mutable VirtualSnapshotMaterializer,
-        registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest,
-        remaining: u64
-    ) -> bool8
-        requires this.current_query_index < 16
-        terminates by remaining {
-        _ = append_path_segment(@mutable this.evaluated_path, @mutable this.evaluated_path_len, |stored_pointer|::stored_pointer_get_module_name(@this.pointer));
-        _ = virtual_snapshot_materializer_append_hex_prefix(this);
-        let hoist_value_1: u64 = |stored_pointer|::stored_pointer_get_address(@this.pointer);
-        _ = virtual_snapshot_materializer_append_hex_u64(this, hoist_value_1);
-        transition {
-            _ -> eval_probe(this, registry, out_request, 0, remaining)
-        }
-    }
-
-    machine eval_probe(
-        this: @mutable VirtualSnapshotMaterializer,
-        registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest,
-        cache_position: u64,
-        remaining: u64
-    ) -> bool8
-        requires this.current_query_index < 16
-        terminates by remaining {
-        transition remaining > 0 && cache_position < this.eval_cache_count && cache_position < 16 {
-            true -> eval_compare(this, registry, out_request, cache_position, remaining - 1),
-            false -> start_walk(this)
-        }
-    }
-
-    machine eval_compare(
-        this: @mutable VirtualSnapshotMaterializer,
-        registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest,
-        cache_position: u64,
-        remaining: u64
-    ) -> bool8
-        requires cache_position < 16 && this.current_query_index < 16
-        terminates by remaining {
-        let hoist7: bool8 = |stored_pointer|::stored_pointer_equals(@this.cached_eval_pointers[cache_position], @this.pointer);
-        transition hoist7 {
-            true -> serve_eval(this, registry, out_request, cache_position, remaining),
-            false ->
-                eval_probe(
-                    this,
-                    registry,
-                    out_request,
-                    ((cache_position as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping,
-                    remaining
-                )
-        }
-    }
-
-    // Cached eval — a resolved target goes straight to the final read; a
-    // cached failure completes the query with an empty result.
-    machine serve_eval(
-        this: @mutable VirtualSnapshotMaterializer,
-        registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest,
-        cache_position: u64,
-        remaining: u64
-    ) -> bool8
-        requires cache_position < 16 && this.current_query_index < 16
-        terminates by remaining {
-        transition this.cached_eval_has_address[cache_position] {
-            true -> eval_read(this, registry, out_request, cache_position),
-            _ -> eval_miss(this, registry, out_request, cache_position, remaining)
-        }
-    }
-
-    machine eval_read(
-        this: @mutable VirtualSnapshotMaterializer,
-        registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest,
-        cache_position: u64
-    ) -> bool8
-        requires cache_position < 16 && this.current_query_index < 16 {
-        this.resolved_address = this.cached_eval_addresses[cache_position];
-        _ = copy_slice(
-            @this.cached_eval_module_names[cache_position],
-            this.cached_eval_module_name_lens[cache_position],
-            @mutable this.resolved_module_name,
-            @mutable this.resolved_module_name_len
-        );
-        _ = copy_slice(
-            @this.cached_eval_paths[cache_position],
-            this.cached_eval_path_lens[cache_position],
-            @mutable this.evaluated_path,
-            @mutable this.evaluated_path_len
-        );
-        transition {
-            _ -> emit_final(this, registry, out_request)
-        }
-    }
-
-    machine eval_miss(
-        this: @mutable VirtualSnapshotMaterializer,
-        registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-        out_request: @mutable |memory_read_request|::MemoryReadRequest,
-        cache_position: u64,
-        remaining: u64
-    ) -> bool8
-        requires cache_position < 16
-        terminates by remaining {
-        let position: u64 = this.current_query_index;
-        _ = copy_slice(
-            @this.cached_eval_paths[cache_position],
-            this.cached_eval_path_lens[cache_position],
-            @mutable this.evaluated_path,
-            @mutable this.evaluated_path_len
-        );
-        transition position < 16 {
-            true -> eval_miss_result(this, position),
-            false -> advance_finished(this, position, registry, out_request, remaining)
-        }
-    }
-
-    machine eval_miss_result(
-        this: @mutable VirtualSnapshotMaterializer,
-        position: u64
-    ) -> bool8
-        requires position < 16 {
-        let path_slice: @[u8] = |stored_pointer|::slice_512(@this.evaluated_path, this.evaluated_path_len);
-        _ = result_set_evaluated_path(@mutable this.results[position], path_slice);
-
-        this.current_query_index = ((position as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        (false)
-    }
-
-    machine start_walk(
-        this: @mutable VirtualSnapshotMaterializer
-    ) -> bool8 {
-        this.pointer_walk_active = true;
-        this.pointer_walk_had_first_hop = false;
-        this.current_address = |stored_pointer|::stored_pointer_get_address(@this.pointer);
-        |stored_pointer|::stored_pointer_copy_module_name(@this.pointer, @mutable this.current_module_name, @mutable this.current_module_name_len);
-        this.next_link_index = 0;
-        (false)
     }
 }
 
-machine virtual_snapshot_materializer_in_flight_reset(
-    this: @mutable VirtualSnapshotMaterializer
-) {
-    this.has_pending_request = false;
-    this.pending_is_final_read = false;
-    this.pending_was_cached_insert = false;
-}
-
-// `accept_response` — the composition root feeds each dispatched
-// response back; hop responses drive the next offset, final responses
-// complete the query's result.
-public machine virtual_snapshot_materializer_accept_response(
+machine step(
     this: @mutable VirtualSnapshotMaterializer,
-    response: @|memory_read_response|::MemoryReadResponse
-) {
-    this.has_pending_request = false;
-    transition this.pending_is_final_read {
-        true -> complete_query(this, response),
-        false -> apply_hop(this, response),
-        _ -> complete_query(this, response)
-    }
-
-    machine complete_query(
-        this: @mutable VirtualSnapshotMaterializer,
-        response: @|memory_read_response|::MemoryReadResponse
-    ) {
-        let position: u64 = this.current_query_index;
-        transition position < 16 {
-            true -> route_kind(this, position, response),
-            false -> done(this)
-        }
-    }
-
-    machine route_kind(
-        this: @mutable VirtualSnapshotMaterializer,
-        position: u64,
-        response: @|memory_read_response|::MemoryReadResponse
-    )
-        requires position < 16 {
-        transition this.pointer_walk_active {
-            true -> complete_pointer(this, position, response),
-            false -> complete_address(this, position, response)
-        }
-    }
-
-    machine complete_address(
-        this: @mutable VirtualSnapshotMaterializer,
-        position: u64,
-        response: @|memory_read_response|::MemoryReadResponse
-    )
-        requires position < 16 {
-        let hoist8: bool8 = |memory_read_response|::memory_read_response_get_success(response);
-        transition hoist8 {
-            true -> fill_address_result(this, position, response),
-            false -> fill_failed_result(this, position, response)
-        }
-    }
-
-    machine fill_address_result(
-        this: @mutable VirtualSnapshotMaterializer,
-        position: u64,
-        response: @|memory_read_response|::MemoryReadResponse
-    )
-        requires position < 16 {
-        |virtual_snapshot_query_result|::virtual_snapshot_query_result_set_memory_read_response(@mutable this.results[position], response);
-        |virtual_snapshot_query_result|::virtual_snapshot_query_result_set_resolved_address(
-            @mutable this.results[position],
-            |memory_read_response|::memory_read_response_get_address(response)
-        );
-        transition this.pending_module_name_len <= 512 {
-            true -> fill_address_module(this, position, response),
-            false -> fill_address_finish(this, position, response)
-        }
-    }
-
-    machine fill_address_module(
-        this: @mutable VirtualSnapshotMaterializer,
-        position: u64,
-        response: @|memory_read_response|::MemoryReadResponse
-    )
-        requires position < 16 {
-        let pending_name: @[u8] = |stored_pointer|::slice_512(@this.pending_module_name, this.pending_module_name_len);
-        _ = result_set_module_name(@mutable this.results[position], pending_name);
-        transition {
-            _ -> fill_address_finish(this, position, response)
-        }
-    }
-
-    machine fill_address_finish(
-        this: @mutable VirtualSnapshotMaterializer,
-        position: u64,
-        response: @|memory_read_response|::MemoryReadResponse
-    )
-        requires position < 16 {
-        _ = virtual_snapshot_materializer_store_read_cache(this, response);
-        this.current_query_index = ((position as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        transition {
-            _ -> done(this)
-        }
-    }
-
-    machine fill_failed_result(
-        this: @mutable VirtualSnapshotMaterializer,
-        position: u64,
-        response: @|memory_read_response|::MemoryReadResponse
-    )
-        requires position < 16 {
-        _ = virtual_snapshot_materializer_store_read_cache(this, response);
-        this.current_query_index = ((position as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        transition {
-            _ -> done(this)
-        }
-    }
-
-    machine complete_pointer(
-        this: @mutable VirtualSnapshotMaterializer,
-        position: u64,
-        response: @|memory_read_response|::MemoryReadResponse
-    )
-        requires position < 16 {
-        let hoist9: bool8 = |memory_read_response|::memory_read_response_get_success(response);
-        transition hoist9 {
-            true -> fill_pointer_result(this, position, response),
-            false -> fill_pointer_failed(this, position, response)
-        }
-    }
-
-    machine fill_pointer_result(
-        this: @mutable VirtualSnapshotMaterializer,
-        position: u64,
-        response: @|memory_read_response|::MemoryReadResponse
-    )
-        requires position < 16 {
-        |virtual_snapshot_query_result|::virtual_snapshot_query_result_set_memory_read_response(@mutable this.results[position], response);
-        |virtual_snapshot_query_result|::virtual_snapshot_query_result_set_resolved_address(@mutable this.results[position], this.resolved_address);
-        transition this.resolved_module_name_len <= 512 {
-            true -> fill_pointer_module(this, position, response),
-            false -> fill_pointer_path(this, position, response)
-        }
-    }
-
-    machine fill_pointer_module(
-        this: @mutable VirtualSnapshotMaterializer,
-        position: u64,
-        response: @|memory_read_response|::MemoryReadResponse
-    )
-        requires position < 16 {
-        let resolved_name: @[u8] = |stored_pointer|::slice_512(@this.resolved_module_name, this.resolved_module_name_len);
-        _ = result_set_module_name(@mutable this.results[position], resolved_name);
-        transition {
-            _ -> fill_pointer_path(this, position, response)
-        }
-    }
-
-    machine fill_pointer_path(
-        this: @mutable VirtualSnapshotMaterializer,
-        position: u64,
-        response: @|memory_read_response|::MemoryReadResponse
-    )
-        requires position < 16 {
-        let path_slice: @[u8] = |stored_pointer|::slice_512(@this.evaluated_path, this.evaluated_path_len);
-        _ = result_set_evaluated_path(@mutable this.results[position], path_slice);
-
-        let hoist_resolved_address_2: u64 = this.resolved_address;
-        _ = virtual_snapshot_materializer_store_eval_cache(this, hoist_resolved_address_2, true);
-        _ = virtual_snapshot_materializer_store_read_cache(this, response);
-        this.pointer_walk_active = false;
-        this.current_query_index = ((position as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        transition {
-            _ -> done(this)
-        }
-    }
-
-    machine fill_pointer_failed(
-        this: @mutable VirtualSnapshotMaterializer,
-        position: u64,
-        response: @|memory_read_response|::MemoryReadResponse
-    )
-        requires position < 16 {
-        let path_slice: @[u8] = |stored_pointer|::slice_512(@this.evaluated_path, this.evaluated_path_len);
-        _ = result_set_evaluated_path(@mutable this.results[position], path_slice);
-
-        let hoist_resolved_address_3: u64 = this.resolved_address;
-        _ = virtual_snapshot_materializer_store_eval_cache(this, hoist_resolved_address_3, true);
-        _ = virtual_snapshot_materializer_store_read_cache(this, response);
-        this.pointer_walk_active = false;
-        this.current_query_index = ((position as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        transition {
-            _ -> done(this)
-        }
-    }
-
-    // A hop response: extract the pointer value from the first field's
-    // bytes (pointer-width little/big endian), apply the offset, and
-    // advance. A failed read or overflow bails with `??`.
-    machine apply_hop(
-        this: @mutable VirtualSnapshotMaterializer,
-        response: @|memory_read_response|::MemoryReadResponse
-    ) {
-        let hoist10: bool8 = |memory_read_response|::memory_read_response_get_success(response);
-        transition hoist10 {
-            true -> read_value(this, response),
-            false -> bail(this)
-        }
-    }
-
-    machine read_value(
-        this: @mutable VirtualSnapshotMaterializer,
-        response: @|memory_read_response|::MemoryReadResponse
-    ) {
-        let valued_struct: @|valued_struct|::ValuedStruct = |memory_read_response|::memory_read_response_get_valued_struct(response);
-        let field: |valued_struct_field|::ValuedStructField = |valued_struct|::valued_struct_get_field_at(valued_struct, 0);
-        let data_value: |data_value|::DataValue = |valued_struct_field|::valued_struct_field_get_data_value(@field);
-        let bytes: @[u8] = |data_value|::data_value_get_value_bytes(@data_value);
-        let pointer_endian: |endian|::Endian = virtual_snapshot_materializer_get_pointer_endian(this);
-        let value: u64 = assemble_pointer_value(bytes, |stored_pointer|::stored_pointer_get_pointer_size(@this.pointer), pointer_endian);
-        let offset: i64 = |stored_pointer|::stored_pointer_get_offset(@this.pointer, this.next_link_index);
-        transition {
-            _ -> apply_offset(this, value, offset)
-        }
-    }
-
-    machine apply_offset(
-        this: @mutable VirtualSnapshotMaterializer,
-        value: u64,
-        offset: i64
-    ) {
-        transition offset >= 0 {
-            true -> add_offset(this, value, offset),
-            false -> sub_offset(this, value, offset)
-        }
-    }
-
-    machine add_offset(
-        this: @mutable VirtualSnapshotMaterializer,
-        value: u64,
-        offset: i64
-    )
-        requires offset >= 0 {
-        // `apply_pointer_offset` — checked_add for non-negative offsets:
-        // overflow refuses rather than wrapping.
-        let offset_magnitude: u64 = offset as u64;
-        transition offset_magnitude <= (18446744073709551615 - value) {
-            true -> apply_add(this, value, offset),
-            false -> bail(this)
-        }
-    }
-
-    machine sub_offset(
-        this: @mutable VirtualSnapshotMaterializer,
-        value: u64,
-        offset: i64
-    )
-        requires offset < 0 {
-        // Negative offset — the u64 magnitude is the wrapping negation of
-        // the two's-complement cast.
-        let magnitude: u64 = ((0 as u64 + |numeric_policy|::Wrapping) - (|numeric_conversion|::narrow_i64_to_u64_wrapping(offset) as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        transition value >= magnitude {
-            true -> apply_sub(this, value, offset),
-            false -> bail(this)
-        }
-    }
-
-    machine apply_add(
-        this: @mutable VirtualSnapshotMaterializer,
-        value: u64,
-        offset: i64
-    )
-        requires offset >= 0 {
-        this.current_address = ((value as u64 + |numeric_policy|::Wrapping) + ((offset as u64 + |numeric_policy|::Wrapping))) as - |numeric_policy|::Wrapping;
-        transition {
-            _ -> after_hop(this)
-        }
-    }
-
-    machine apply_sub(
-        this: @mutable VirtualSnapshotMaterializer,
-        value: u64,
-        offset: i64
-    )
-        requires offset < 0 {
-        let magnitude: u64 = ((0 as u64 + |numeric_policy|::Wrapping) - (|numeric_conversion|::narrow_i64_to_u64_wrapping(offset) as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        this.current_address = ((value as u64 + |numeric_policy|::Wrapping) - (magnitude as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        transition {
-            _ -> after_hop(this)
-        }
-    }
-
-    machine after_hop(
-        this: @mutable VirtualSnapshotMaterializer
-    ) {
-        // Upstream clears the module once the first offset applies.
-        this.current_module_name_len = 0;
-        this.pointer_walk_had_first_hop = true;
-        this.next_link_index = ((this.next_link_index as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        _ = append_path_segment(@mutable this.evaluated_path, @mutable this.evaluated_path_len, "0x..");
-        transition {
-            _ -> done(this)
-        }
-    }
-
-    machine bail(
-        this: @mutable VirtualSnapshotMaterializer
-    ) {
-        _ = append_path_segment(@mutable this.evaluated_path, @mutable this.evaluated_path_len, "??");
-        _ = virtual_snapshot_materializer_store_eval_cache(this, 0, false);
-        let position: u64 = this.current_query_index;
-        transition position < 16 {
-            true -> bail_result(this, position),
-            false -> done(this)
-        }
-    }
-
-    machine bail_result(
-        this: @mutable VirtualSnapshotMaterializer,
-        position: u64
-    )
-        requires position < 16 {
-        let path_slice: @[u8] = |stored_pointer|::slice_512(@this.evaluated_path, this.evaluated_path_len);
-        _ = result_set_evaluated_path(@mutable this.results[position], path_slice);
-
-        this.pointer_walk_active = false;
-        this.current_query_index = ((position as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        transition {
-            _ -> done(this)
-        }
-    }
-
-    machine done(
-        this: @mutable VirtualSnapshotMaterializer
-    ) {
-    }
-}
-
-// Byte-array helpers — copy a bounded array into another with a length.
-machine copy_slice(
-    source: @[u8; 512],
-    source_len: u64,
-    destination: @mutable [u8; 512],
-    destination_len: @mutable u64
-) -> bool8 {
+    position: u64,
+    registry: @|registry|::PrivilegedRegistryCache,
+    out_request: @mutable |request|::MemoryReadRequest
+)
+    requires position < 16
+{
+    let pointer: bool8 = this.queries[position].kind in |query|::VirtualSnapshotQueryKind::Pointer;
+    match !this.started {
+        true -> {
+            start(@mutable this.results[position], @this.queries[position], pointer);
+            this.started = true;
+            this.next_link_index = 0;
+        },
+        false -> {}
+    };
+    let invalid: bool8 = pointer && this.queries[position].pointer.has_unresolvable_link && this.queries[position].pointer.unresolvable_link_index == this.next_link_index;
+    let more: bool8 = pointer && this.next_link_index < this.queries[position].pointer.offset_count;
     transition {
-        _ -> copy(source, source_len, destination, destination_len, 0)
-    }
-
-    machine copy(
-        source: @[u8; 512],
-        source_len: u64,
-        destination: @mutable [u8; 512],
-        destination_len: @mutable u64,
-        position: u64
-    ) -> bool8
-        terminates by (position, 512u64) -> |nat|::Nat::BoundedDistance {
-        transition position < source_len && position < 512 {
-            true -> copy_one(source, source_len, destination, destination_len, position),
-            false -> finish(source_len, destination_len)
-        }
-    }
-
-    machine copy_one(
-        source: @[u8; 512],
-        source_len: u64,
-        destination: @mutable [u8; 512],
-        destination_len: @mutable u64,
-        position: u64
-    ) -> bool8
-        requires position < source_len && position < 512
-        terminates by (position, 512u64) -> |nat|::Nat::BoundedDistance {
-        destination[position] = source[position];
-        transition {
-            _ -> copy(source, source_len, destination, destination_len, position + 1)
-        }
-    }
-
-    machine finish(
-        source_len: u64,
-        destination_len: @mutable u64
-    ) -> bool8 {
-        $destination_len = source_len;
-        (true)
+        invalid || (more && this.next_link_index >= 8) -> unresolved(this, position),
+        more -> next_hop(this, position, registry, out_request),
+        _ -> final_read(this, position, out_request)
     }
 }
 
-// `read_pointer_value` — assemble the little/big-endian pointer-width
-// value from the read bytes.
-machine assemble_pointer_value(
-    bytes: @[u8],
-    pointer_size: u64,
-    endian: |endian|::Endian
-) -> u64 {
-    transition endian {
-        |endian|::Endian::Little -> assemble_le(bytes, pointer_size, 0, 0),
-        |endian|::Endian::Big -> assemble_be(bytes, pointer_size, 0, 0),
-        _ -> (0)
-    }
-
-    machine assemble_le(
-        bytes: @[u8],
-        pointer_size: u64,
-        index: u64,
-        value: u64
-    ) -> u64
-        terminates by (index, 8u64) -> |nat|::Nat::BoundedDistance {
-        transition index < pointer_size && index < bytes.length && index < 8 {
-            true -> accumulate_le(bytes, pointer_size, index, value),
-            false -> (value)
+machine start(
+    target: @mutable |result|::VirtualSnapshotQueryResult,
+    source: @|query|::VirtualSnapshotQuery,
+    pointer: bool8
+) {
+    target.has_memory_read_response = false;
+    target.has_resolved_address = true;
+    target.evaluated_pointer_path_len = 0;
+    match pointer {
+        true -> {
+            target.resolved_address = source.pointer.address;
+            target.resolved_module_name = source.pointer.module_name;
+            target.resolved_module_name_len = source.pointer.module_name_len;
+            let name: @[u8] = |stored_pointer|::stored_pointer_get_module_name(@source.pointer);
+            let width: u64 = match source.pointer.address <= 4294967295 {
+                true -> 8,
+                false -> 16
+            };
+            target.evaluated_pointer_path_len = match name.length == 0 {
+                true -> |display|::write_hex_upper_at(@mutable target.evaluated_pointer_path, source.pointer.address, 0, width),
+                false -> |display|::format_module_address(@mutable target.evaluated_pointer_path, name, source.pointer.address)
+            };
+        },
+        false -> {
+            target.resolved_address = source.address;
+            target.resolved_module_name = source.module_name;
+            target.resolved_module_name_len = source.module_name_len;
         }
-    }
-
-    // Little-endian fold: value | (byte << index*8). `index < 8` (from the
-    // requires) bounds the multiply and shift; the byte cast is a widening.
-    machine accumulate_le(
-        bytes: @[u8],
-        pointer_size: u64,
-        index: u64,
-        value: u64
-    ) -> u64
-        requires index < bytes.length && index < 8
-        terminates by (index, 8u64) -> |nat|::Nat::BoundedDistance {
-        let next_index: u64 = index + 1;
-        let next_value: u64 = value | ((bytes[index] as u64) << (index * 8));
-        transition {
-            _ -> assemble_le(bytes, pointer_size, next_index, next_value)
-        }
-    }
-
-    machine assemble_be(
-        bytes: @[u8],
-        pointer_size: u64,
-        index: u64,
-        value: u64
-    ) -> u64
-        terminates by (index, 8u64) -> |nat|::Nat::BoundedDistance {
-        transition index < pointer_size && index < bytes.length && index < 8 {
-            true -> accumulate_be(bytes, pointer_size, index, value),
-            false -> (value)
-        }
-    }
-
-    // Big-endian fold: (value << 8) | byte. The shift can legitimately
-    // discard top bits once enough bytes accumulate (a u64 read at pointer
-    // size 8 fills exactly); wrapping is the honest spelling.
-    machine accumulate_be(
-        bytes: @[u8],
-        pointer_size: u64,
-        index: u64,
-        value: u64
-    ) -> u64
-        requires index < bytes.length && index < 8
-        terminates by (index, 8u64) -> |nat|::Nat::BoundedDistance {
-        let next_index: u64 = index + 1;
-        let next_value: u64 = (((value as u64 + |numeric_policy|::Wrapping) << 8) | (bytes[index] as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        transition {
-            _ -> assemble_be(bytes, pointer_size, next_index, next_value)
-        }
-    }
+    };
 }
 
-// Insert into the read cache — keyed by (response address, module).
-machine virtual_snapshot_materializer_store_read_cache(
+machine final_read(
     this: @mutable VirtualSnapshotMaterializer,
-    response: @|memory_read_response|::MemoryReadResponse
-) -> bool8 {
-    transition this.cache_count < 16 {
-        true -> store(this, response),
-        false -> (false),
-        _ -> (false)
-    }
-
-    machine store(
-        this: @mutable VirtualSnapshotMaterializer,
-        response: @|memory_read_response|::MemoryReadResponse
-    ) -> bool8
-        requires this.cache_count < 16 {
-        let slot: u64 = this.cache_count;
-        this.cached_addresses[slot] = |memory_read_response|::memory_read_response_get_address(response);
-        |memory_read_response|::memory_read_response_clone_from(@mutable this.cached_responses[slot], response);
-        transition this.pending_was_cached_insert {
-            true -> store_module(this, slot),
-            false -> store_empty_module(this, slot)
+    position: u64,
+    out_request: @mutable |request|::MemoryReadRequest
+)
+    requires position < 16
+{
+    let cached: u64 = find_read(this, position, 0);
+    match {
+        cached < position && cached < 16 -> {
+            let saved: |response|::MemoryReadResponse = |response|::memory_read_response_clone(@this.results[cached].memory_read_response);
+            |result|::virtual_snapshot_query_result_set_memory_read_response(@mutable this.results[position], @saved);
+            publish(this, position);
+        },
+        this.results[position].resolved_module_name_len > 256 -> publish(this, position),
+        _ -> {
+            let name: @[u8] = module_name(@this.results[position]);
+            let definition: |layout|::SymbolicStructDefinition = |layout|::symbolic_struct_definition_clone(@this.queries[position].symbolic_struct_definition);
+            $out_request = |request|::memory_read_request_new(this.results[position].resolved_address, name, definition, true);
+            this.has_pending_request = true;
+            this.pending_is_final_read = true;
         }
-    }
-
-    machine store_module(
-        this: @mutable VirtualSnapshotMaterializer,
-        slot: u64
-    ) -> bool8
-        requires slot < 16 {
-        _ = copy_slice(
-            @this.pending_module_name,
-            this.pending_module_name_len,
-            @mutable this.cached_module_names[slot],
-            @mutable this.cached_module_name_lens[slot]
-        );
-        this.cache_count = ((this.cache_count as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        (true)
-    }
-
-    machine store_empty_module(
-        this: @mutable VirtualSnapshotMaterializer,
-        slot: u64
-    ) -> bool8
-        requires slot < 16 {
-        this.cached_module_name_lens[slot] = 0;
-        this.cache_count = ((this.cache_count as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        (true)
-    }
+    };
 }
 
-// `pointer_size_definition` — resolves the pointer-width data type's
-// struct layout through the registry cache.
-machine virtual_snapshot_materializer_pointer_size_definition(
+machine module_name(
+    target: @|result|::VirtualSnapshotQueryResult
+) -> @[u8] {
+    |stored_pointer|::slice_512(@target.resolved_module_name, target.resolved_module_name_len)
+}
+
+machine find_read(
     this: @VirtualSnapshotMaterializer,
-    registry: @|privileged_registry_cache|::PrivilegedRegistryCache,
-    out_definition: @mutable |symbolic_struct_definition|::SymbolicStructDefinition
-) -> bool8 {
-    let pointer_size: |pointer_scan_pointer_size|::PointerScanPointerSize = virtual_snapshot_materializer_pointer_size_value(this);
-    let data_type_ref: |data_type_ref|::DataTypeRef = |pointer_scan_pointer_size|::pointer_scan_pointer_size_to_data_type_ref(@pointer_size);
-    let hoist13: bool8 = |privileged_registry_cache|::privileged_registry_cache_resolve_struct_layout_definition(
-        registry,
-        |data_type_ref|::data_type_ref_get_data_type_id(@data_type_ref),
-        out_definition
+    position: u64,
+    previous: u64
+) -> u64
+    requires position < 16
+    terminates by (previous, 16u64) -> |nat|::Nat::BoundedDistance
+{
+    let found: bool8 = previous < position && previous < 16 && this.results[previous].has_memory_read_response && this.results[previous].resolved_address == this.results[position].resolved_address
+        && |slice_ops|::bytes_equal(module_name(@this.results[previous]), module_name(@this.results[position])) && |query|::same_layout(
+        @this.queries[previous].symbolic_struct_definition,
+        @this.queries[position].symbolic_struct_definition
     );
-    (hoist13)
-}
-
-machine virtual_snapshot_materializer_pointer_size_value(
-    this: @VirtualSnapshotMaterializer
-) -> |pointer_scan_pointer_size|::PointerScanPointerSize {
-    let hoist11: u64 = |stored_pointer|::stored_pointer_get_pointer_size(@this.pointer);
-    transition hoist11 == 4 {
-        true -> (|pointer_scan_pointer_size|::PointerScanPointerSize::Pointer32),
-        false -> check_three(this),
-        _ -> (|pointer_scan_pointer_size|::PointerScanPointerSize::Pointer64)
-    }
-
-    machine check_three(
-        this: @VirtualSnapshotMaterializer
-    ) -> |pointer_scan_pointer_size|::PointerScanPointerSize {
-        let hoist12: u64 = |stored_pointer|::stored_pointer_get_pointer_size(@this.pointer);
-        transition hoist12 == 3 {
-            true -> (|pointer_scan_pointer_size|::PointerScanPointerSize::Pointer24),
-            false -> (|pointer_scan_pointer_size|::PointerScanPointerSize::Pointer64)
-        }
+    transition {
+        found -> previous,
+        previous < position && previous < 16 -> find_read(this, position, previous + 1),
+        _ -> 16
     }
 }
 
-// Records the query's id alongside its result slot.
-machine virtual_snapshot_materializer_store_result_id(
+machine publish(
     this: @mutable VirtualSnapshotMaterializer,
     position: u64
-) -> bool8 {
-    transition position < 16 {
-        true -> store_id(this, position),
-        false -> (false),
-        _ -> (false)
-    }
-
-    machine store_id(
-        this: @mutable VirtualSnapshotMaterializer,
-        position: u64
-    ) -> bool8
-        requires position < 16 {
-        mutable query_id: [u8; 128];
-        mutable query_id_len: u64 = 0;
-        |virtual_snapshot_query|::virtual_snapshot_query_copy_query_id_into(@this.queries[position], @mutable query_id, @mutable query_id_len);
-        this.result_ids[position] = query_id;
-        this.result_id_lens[position] = query_id_len;
-        transition this.result_count < 16 {
-            true -> bump(this, position),
-            false -> (true)
-        }
-    }
-
-    machine bump(
-        this: @mutable VirtualSnapshotMaterializer,
-        position: u64
-    ) -> bool8
-        requires position < 16 {
-        transition position == this.result_count {
-            true -> bump_it(this),
-            false -> (true)
-        }
-    }
-
-    machine bump_it(
-        this: @mutable VirtualSnapshotMaterializer
-    ) -> bool8 {
-        this.result_count = ((this.result_count as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        (true)
-    }
+)
+    requires position < 16
+{
+    this.result_ids[position] = this.queries[position].query_id;
+    this.result_id_lens[position] = this.queries[position].query_id_len;
+    this.result_count = position + 1;
+    this.started = false;
 }
 
-// Upstream `cached_pointer_query_evaluations.insert` — dedup by pointer.
-machine virtual_snapshot_materializer_store_eval_cache(
+machine next_hop(
     this: @mutable VirtualSnapshotMaterializer,
-    resolved_address: u64,
-    has_address: bool8
-) -> bool8 {
-    transition this.eval_cache_count < 16 {
-        true -> store_eval(this, resolved_address, has_address),
-        false -> (false),
-        _ -> (false)
-    }
-
-    machine store_eval(
-        this: @mutable VirtualSnapshotMaterializer,
-        resolved_address: u64,
-        has_address: bool8
-    ) -> bool8
-        requires this.eval_cache_count < 16 {
-        let slot: u64 = this.eval_cache_count;
-        |stored_pointer|::stored_pointer_clone_from(@mutable this.cached_eval_pointers[slot], @this.pointer);
-        this.cached_eval_has_address[slot] = has_address;
-        this.cached_eval_addresses[slot] = resolved_address;
-        transition has_address {
-            true -> store_eval_module(this, slot),
-            false -> store_eval_path_only(this, slot)
+    position: u64,
+    registry: @|registry|::PrivilegedRegistryCache,
+    out_request: @mutable |request|::MemoryReadRequest
+)
+    requires position < 16
+{
+    let width: u64 = this.queries[position].pointer.pointer_size;
+    let target: @|result|::VirtualSnapshotQueryResult = @this.results[position];
+    let cached: u64 = find_hop(this, target, width, 0);
+    let type_id: @[u8] = match width {
+        3 -> "u24",
+        4 -> "u32",
+        8 -> "u64",
+        _ -> ""
+    };
+    match {
+        cached < 128 -> {
+            let readable: bool8 = this.hops[cached].readable;
+            let value: u64 = this.hops[cached].value;
+            advance_hop(this, position, readable, value);
+        },
+        target.resolved_module_name_len > 256 || type_id.length == 0 -> unresolved(this, position),
+        _ -> {
+            mutable definition: |layout|::SymbolicStructDefinition;
+            let found: bool8 = |registry|::privileged_registry_cache_resolve_struct_layout_definition(registry, type_id, @mutable definition);
+            match found {
+                true -> {
+                    let name: @[u8] = module_name(target);
+                    $out_request = |request|::memory_read_request_new(target.resolved_address, name, definition, true);
+                    this.has_pending_request = true;
+                    this.pending_is_final_read = false;
+                },
+                false -> unresolved(this, position)
+            };
         }
-    }
+    };
+}
 
-    machine store_eval_module(
-        this: @mutable VirtualSnapshotMaterializer,
-        slot: u64
-    ) -> bool8
-        requires slot < 16 {
-        _ = copy_slice(
-            @this.resolved_module_name,
-            this.resolved_module_name_len,
-            @mutable this.cached_eval_module_names[slot],
-            @mutable this.cached_eval_module_name_lens[slot]
-        );
-        _ = copy_slice(@this.evaluated_path, this.evaluated_path_len, @mutable this.cached_eval_paths[slot], @mutable this.cached_eval_path_lens[slot]);
-        this.eval_cache_count = ((this.eval_cache_count as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        (true)
-    }
-
-    machine store_eval_path_only(
-        this: @mutable VirtualSnapshotMaterializer,
-        slot: u64
-    ) -> bool8
-        requires slot < 16 {
-        this.cached_eval_module_name_lens[slot] = 0;
-        _ = copy_slice(@this.evaluated_path, this.evaluated_path_len, @mutable this.cached_eval_paths[slot], @mutable this.cached_eval_path_lens[slot]);
-        this.eval_cache_count = ((this.eval_cache_count as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        (true)
+machine find_hop(
+    this: @VirtualSnapshotMaterializer,
+    target: @|result|::VirtualSnapshotQueryResult,
+    width: u64,
+    index: u64
+) -> u64
+    terminates by (index, 128u64) -> |nat|::Nat::BoundedDistance
+{
+    let hit: bool8 = index < this.hop_count && index < 128 && this.hops[index].width == width && this.hops[index].address == target.resolved_address
+        && |slice_ops|::bytes_equal(|stored_pointer|::slice_512(@this.hops[index].module_name, this.hops[index].module_name_len), module_name(target));
+    transition {
+        hit -> index,
+        index < this.hop_count && index < 128 -> find_hop(this, target, width, index + 1),
+        _ -> 128
     }
 }
 
-// Appends " -> <text>" (or the leading segment) to evaluated_path —
-// upstream `evaluated_path_segments.join(" -> ")`.
-machine append_path_segment(
-    path: @mutable [u8; 512],
-    path_len: @mutable u64,
+public machine virtual_snapshot_materializer_accept_response(
+    this: @mutable VirtualSnapshotMaterializer,
+    response: @|response|::MemoryReadResponse
+) {
+    let position: u64 = this.result_count;
+    match this.has_pending_request && position < this.query_count && position < 16 {
+        true -> {
+            this.has_pending_request = false;
+            match this.pending_is_final_read {
+                true -> {
+                    // A failed final read still carries a response. Its
+                    // resolved target is independent of the read outcome.
+                    |result|::virtual_snapshot_query_result_set_memory_read_response(@mutable this.results[position], response);
+                    publish(this, position);
+                },
+                false -> accept_hop(this, position, response)
+            };
+        },
+        false -> {}
+    };
+}
+
+machine accept_hop(
+    this: @mutable VirtualSnapshotMaterializer,
+    position: u64,
+    response: @|response|::MemoryReadResponse
+)
+    requires position < 16
+{
+    let width: u64 = this.queries[position].pointer.pointer_size;
+    let field: |values|::DataValue = match response.success && response.valued_struct.field_count > 0 {
+        true -> |fields|::valued_struct_field_get_data_value(@response.valued_struct.fields[0]),
+        false -> |values|::data_value_default()
+    };
+    let bytes: @[u8] = |values|::data_value_get_value_bytes(@field);
+    let readable: bool8 = bytes.length == width && width > 0;
+    let value: u64 = match readable {
+        true -> decode(bytes, 0, 0),
+        false -> 0
+    };
+    let index: u64 = this.hop_count;
+    match index < 128 {
+        true -> {
+            this.hops[index].address = this.results[position].resolved_address;
+            this.hops[index].module_name = this.results[position].resolved_module_name;
+            this.hops[index].module_name_len = this.results[position].resolved_module_name_len;
+            this.hops[index].width = width;
+            this.hops[index].readable = readable;
+            this.hops[index].value = value;
+            this.hop_count = index + 1;
+        },
+        false -> {}
+    };
+    advance_hop(this, position, readable, value);
+
+    // StoredPointer currently represents little-endian widths only.
+    machine decode(
+        bytes: @[u8],
+        index: u64,
+        value: u64
+    ) -> u64
+        terminates by (index, 8u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition {
+            index < bytes.length && index < 8 -> decode(bytes, index + 1, value | ((bytes[index] as u64) << (index * 8))),
+            _ -> value
+        }
+    }
+}
+
+machine advance_hop(
+    this: @mutable VirtualSnapshotMaterializer,
+    position: u64,
+    readable: bool8,
+    pointer_value: u64
+)
+    requires position < 16
+{
+    let offset: i64 = |stored_pointer|::stored_pointer_get_offset(@this.queries[position].pointer, this.next_link_index);
+    let next: |option|::Optional<u64> = match readable {
+        true -> |chain|::symbolic_pointer_chain_apply_pointer_offset(pointer_value, offset),
+        false -> |option|::Optional::None
+    };
+    match next {
+        |option|::Optional::Some { value } -> {
+            this.results[position].resolved_address = value;
+            this.results[position].resolved_module_name_len = 0;
+            this.next_link_index = this.next_link_index +| 1;
+            mutable text: [u8; 18];
+            text[0] = 48;
+            text[1] = 120;
+            let count: u64 = |radix|::base_system_conversions_emit_radix(value, 16, true, @mutable text[..], 2);
+            match count <= 16 {
+                true -> append_segment(@mutable this.results[position], @text[0..count + 2]),
+                false -> {}
+            };
+        },
+        |option|::Optional::None -> unresolved(this, position)
+    };
+}
+
+machine unresolved(
+    this: @mutable VirtualSnapshotMaterializer,
+    position: u64
+)
+    requires position < 16
+{
+    this.results[position].has_resolved_address = false;
+    this.results[position].resolved_address = 0;
+    this.results[position].resolved_module_name_len = 0;
+    append_segment(@mutable this.results[position], "??");
+    publish(this, position);
+}
+
+machine append_segment(
+    target: @mutable |result|::VirtualSnapshotQueryResult,
     text: @[u8]
-) -> bool8 {
-    transition $path_len == 0 {
-        true -> append_text(path, path_len, text),
-        false -> sep(path, path_len, text),
-        _ -> append_text(path, path_len, text)
-    }
+) {
+    let start: u64 = target.evaluated_pointer_path_len;
+    match start <= 508 && text.length <= 508 - start {
+        true -> {
+            target.evaluated_pointer_path[start] = 32;
+            target.evaluated_pointer_path[start + 1] = 45;
+            target.evaluated_pointer_path[start + 2] = 62;
+            target.evaluated_pointer_path[start + 3] = 32;
+            target.evaluated_pointer_path_len = start + 4;
+            copy(target, text, 0);
+        },
+        false -> {}
+    };
 
-    machine sep(
-        path: @mutable [u8; 512],
-        path_len: @mutable u64,
-        text: @[u8]
-    ) -> bool8 {
-        transition $path_len <= 508 {
-            true -> write_sep(path, path_len, text),
-            false -> (false)
-        }
-    }
-
-    machine write_sep(
-        path: @mutable [u8; 512],
-        path_len: @mutable u64,
-        text: @[u8]
-    ) -> bool8
-        requires $path_len <= 508 {
-        let current_len: u64 = $path_len;
-        let index_one: u64 = current_len + 1;
-        let index_two: u64 = current_len + 2;
-        let index_three: u64 = current_len + 3;
-        transition current_len < 512 && index_one < 512 && index_two < 512 && index_three < 512 {
-            true -> write_sep_bounded(path, path_len, text, current_len, index_one, index_two, index_three),
-            _ -> (false)
-        }
-    }
-
-    machine write_sep_bounded(
-        path: @mutable [u8; 512],
-        path_len: @mutable u64,
-        text: @[u8],
-        current_len: u64,
-        index_one: u64,
-        index_two: u64,
-        index_three: u64
-    ) -> bool8
-        requires current_len <= 508 && index_one < 512 && index_two < 512 && index_three < 512 {
-        path[current_len] = 32;
-        path[index_one] = 45;
-        path[index_two] = 62;
-        path[index_three] = 32;
-        $path_len = current_len + 4;
-        transition {
-            _ -> append_text(path, path_len, text)
-        }
-    }
-
-    machine append_text(
-        path: @mutable [u8; 512],
-        path_len: @mutable u64,
-        text: @[u8]
-    ) -> bool8 {
-        transition {
-            _ -> loop_copy(path, path_len, text, 0)
-        }
-    }
-
-    machine loop_copy(
-        path: @mutable [u8; 512],
-        path_len: @mutable u64,
+    machine copy(
+        target: @mutable |result|::VirtualSnapshotQueryResult,
         text: @[u8],
         index: u64
-    ) -> bool8
-        terminates by (index, text.length) -> |nat|::Nat::BoundedDistance {
-        let current_len: u64 = $path_len;
-        transition index < text.length && current_len < 512 {
-            true -> copy_char(path, path_len, text, index, current_len),
-            false -> (true)
-        }
-    }
-
-    machine copy_char(
-        path: @mutable [u8; 512],
-        path_len: @mutable u64,
-        text: @[u8],
-        index: u64,
-        current_len: u64
-    ) -> bool8
-        requires index < text.length && current_len < 512
-        terminates by (index, text.length) -> |nat|::Nat::BoundedDistance {
-        path[current_len] = text[index];
-        $path_len = ((current_len as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
+    )
+        terminates by (index, text.length) -> |nat|::Nat::BoundedDistance
+    {
+        let at: u64 = target.evaluated_pointer_path_len;
+        match at < 512 && index < text.length {
+            true -> {
+                target.evaluated_pointer_path[at] = text[index];
+                target.evaluated_pointer_path_len = at + 1;
+            },
+            false -> {}
+        };
         transition {
-            _ -> loop_copy(path, path_len, text, index + 1)
+            at < 512 && index < text.length -> copy(target, text, index + 1),
+            _ -> {}
         }
     }
-}
-
-// Appends the "0x" prefix onto the evaluated path.
-machine virtual_snapshot_materializer_append_hex_prefix(
-    this: @mutable VirtualSnapshotMaterializer
-) -> bool8 {
-    transition this.evaluated_path_len <= 510 {
-        true -> write(this),
-        false -> (false),
-        _ -> (false)
-    }
-
-    machine write(
-        this: @mutable VirtualSnapshotMaterializer
-    ) -> bool8
-        requires this.evaluated_path_len <= 510 {
-        let index_one: u64 = this.evaluated_path_len + 1;
-        transition index_one < 512 {
-            true -> write_bounded(this, index_one),
-            _ -> (false)
-        }
-    }
-
-    machine write_bounded(
-        this: @mutable VirtualSnapshotMaterializer,
-        index_one: u64
-    ) -> bool8
-        requires this.evaluated_path_len <= 510 && index_one < 512 {
-        this.evaluated_path[this.evaluated_path_len] = 48;
-        this.evaluated_path[index_one] = 120;
-        this.evaluated_path_len = this.evaluated_path_len + 2;
-        (true)
-    }
-}
-
-// Appends an uppercase hex rendering — upstream `format!("{:X}", address)`.
-// Zero renders as a single '0'.
-machine virtual_snapshot_materializer_append_hex_u64(
-    this: @mutable VirtualSnapshotMaterializer,
-    value: u64
-) -> bool8 {
-    transition {
-        _ -> walk(this, 15, value)
-    }
-
-    machine walk(
-        this: @mutable VirtualSnapshotMaterializer,
-        nibble: u64,
-        value: u64
-    ) -> bool8 {
-        transition nibble > 0 {
-            true -> check_leading(this, nibble, value),
-            false -> last_digit(this, value)
-        }
-    }
-
-    machine check_leading(
-        this: @mutable VirtualSnapshotMaterializer,
-        nibble: u64,
-        value: u64
-    ) -> bool8
-        requires nibble > 0
-        terminates by nibble {
-        // The nibble cursor walks 15 down to 0 upstream — the `nibble * 4`
-        // shift count needs the bound re-spelled so it reaches the multiply
-        // and shift obligations inside the dominated state.
-        transition nibble <= 15 {
-            true -> check_leading_bounded(this, nibble, value),
-            _ -> step_down(this, nibble, value)
-        }
-    }
-
-    machine check_leading_bounded(
-        this: @mutable VirtualSnapshotMaterializer,
-        nibble: u64,
-        value: u64
-    ) -> bool8
-        requires nibble <= 15 && nibble > 0
-        terminates by nibble {
-        transition (value >>(nibble * 4)) & 15 != 0 {
-            true -> write_nibble(this, nibble, value),
-            false -> step_down(this, nibble, value)
-        }
-    }
-
-    machine step_down(
-        this: @mutable VirtualSnapshotMaterializer,
-        nibble: u64,
-        value: u64
-    ) -> bool8
-        requires nibble > 0
-        terminates by nibble {
-        let next_nibble: u64 = nibble - 1;
-        transition {
-            _ -> walk_from(this, next_nibble, value)
-        }
-    }
-
-    machine walk_from(
-        this: @mutable VirtualSnapshotMaterializer,
-        nibble: u64,
-        value: u64
-    ) -> bool8
-        terminates by nibble {
-        transition nibble > 0 {
-            true -> check_leading(this, nibble, value),
-            false -> last_digit(this, value)
-        }
-    }
-
-    machine write_nibble(
-        this: @mutable VirtualSnapshotMaterializer,
-        nibble: u64,
-        value: u64
-    ) -> bool8 {
-        transition nibble <= 15 {
-            true -> write_nibble_bounded(this, nibble, value),
-            _ -> (true)
-        }
-    }
-
-    machine write_nibble_bounded(
-        this: @mutable VirtualSnapshotMaterializer,
-        nibble: u64,
-        value: u64
-    ) -> bool8
-        requires nibble <= 15 {
-        _ = virtual_snapshot_materializer_append_hex_digit(this, ((value >>(nibble * 4)) & 15) as u8);
-        transition nibble > 0 {
-            true -> write_step(this, nibble, value),
-            false -> (true)
-        }
-    }
-
-    machine write_step(
-        this: @mutable VirtualSnapshotMaterializer,
-        nibble: u64,
-        value: u64
-    ) -> bool8
-        requires nibble <= 15 && nibble > 0
-        terminates by nibble {
-        let next_nibble: u64 = nibble - 1;
-        transition {
-            _ -> write_rest(this, next_nibble, value)
-        }
-    }
-
-    machine write_rest(
-        this: @mutable VirtualSnapshotMaterializer,
-        nibble: u64,
-        value: u64
-    ) -> bool8
-        terminates by nibble {
-        transition nibble <= 15 {
-            true -> write_rest_bounded(this, nibble, value),
-            _ -> (true)
-        }
-    }
-
-    machine write_rest_bounded(
-        this: @mutable VirtualSnapshotMaterializer,
-        nibble: u64,
-        value: u64
-    ) -> bool8
-        requires nibble <= 15
-        terminates by nibble {
-        _ = virtual_snapshot_materializer_append_hex_digit(this, ((value >>(nibble * 4)) & 15) as u8);
-        transition nibble > 0 {
-            true -> write_step(this, nibble, value),
-            false -> (true)
-        }
-    }
-
-    machine last_digit(
-        this: @mutable VirtualSnapshotMaterializer,
-        value: u64
-    ) -> bool8 {
-        _ = virtual_snapshot_materializer_append_hex_digit(this, (value & 15) as u8);
-        (true)
-    }
-}
-
-machine virtual_snapshot_materializer_append_hex_digit(
-    this: @mutable VirtualSnapshotMaterializer,
-    digit: u8
-) -> bool8 {
-    transition digit < 10 {
-        true -> numeric(this, digit),
-        false -> letter(this, digit),
-        _ -> letter(this, digit)
-    }
-
-    machine numeric(
-        this: @mutable VirtualSnapshotMaterializer,
-        digit: u8
-    ) -> bool8
-        requires digit < 10 {
-        transition this.evaluated_path_len < 512 {
-            true -> write_digit(this, digit + 48),
-            false -> (false)
-        }
-    }
-
-    machine letter(
-        this: @mutable VirtualSnapshotMaterializer,
-        digit: u8
-    ) -> bool8 {
-        transition digit >= 10 && digit < 16 && this.evaluated_path_len < 512 {
-            true -> write_letter(this, digit),
-            false -> (false)
-        }
-    }
-
-    machine write_letter(
-        this: @mutable VirtualSnapshotMaterializer,
-        digit: u8
-    ) -> bool8
-        requires digit >= 10 && digit < 16 && this.evaluated_path_len < 512 {
-        this.evaluated_path[this.evaluated_path_len] = digit + 55;
-        this.evaluated_path_len = ((this.evaluated_path_len as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        (true)
-    }
-
-    machine write_digit(
-        this: @mutable VirtualSnapshotMaterializer,
-        byte: u8
-    ) -> bool8
-        requires this.evaluated_path_len < 512 {
-        this.evaluated_path[this.evaluated_path_len] = byte;
-        this.evaluated_path_len = ((this.evaluated_path_len as u64 + |numeric_policy|::Wrapping) + (1 as u64 + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping;
-        (true)
-    }
-}
-
-// Indexed-element receivers do not parse under `_ =` — these helpers take
-// the element as an argument instead.
-machine result_set_evaluated_path(
-    result: @mutable |virtual_snapshot_query_result|::VirtualSnapshotQueryResult,
-    path: @[u8]
-) -> bool8 {
-    let hoist14: bool8 = |virtual_snapshot_query_result|::virtual_snapshot_query_result_set_evaluated_pointer_path(result, path);
-    (hoist14)
-}
-
-machine result_set_module_name(
-    result: @mutable |virtual_snapshot_query_result|::VirtualSnapshotQueryResult,
-    module_name: @[u8]
-) -> bool8 {
-    let hoist15: bool8 = |virtual_snapshot_query_result|::virtual_snapshot_query_result_set_resolved_module_name(result, module_name);
-    (hoist15)
-}
-
-machine query_copy_pointer(
-    query: @|virtual_snapshot_query|::VirtualSnapshotQuery,
-    pointer: @mutable |stored_pointer|::StoredPointer
-) -> bool8 {
-    let hoist16: bool8 = |virtual_snapshot_query|::virtual_snapshot_query_copy_pointer(query, pointer);
-    (hoist16)
-}
-
-// Record-machine counterpart of the hop-endian probe (internal states are
-// transition destinations, not value callees). Upstream reads hops in the
-// process endianness — the materializer tracks it per walk today as the
-// pointer-size default; the real source lands with the executor leg's
-// OpenedProcess plumbing (documented approximation).
-machine virtual_snapshot_materializer_get_pointer_endian(
-    this: @VirtualSnapshotMaterializer
-) -> |endian|::Endian {
-    (|endian|::Endian::Little)
 }

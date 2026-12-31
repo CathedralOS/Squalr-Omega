@@ -30,7 +30,6 @@ use src/registries/privileged_registry_cache.omg;
 use src/virtual_snapshots/virtual_snapshot.omg;
 use src/virtual_snapshots/virtual_snapshot_materializer.omg;
 use src/virtual_snapshots/virtual_snapshot_query.omg;
-use src/virtual_snapshots/virtual_snapshot_query_result.omg;
 
 // Port of engine_unprivileged_state.rs — the session-side engine surface:
 // project manager, plugin registry, privileged-registry cache, virtual
@@ -1281,8 +1280,9 @@ public machine engine_unprivileged_state_set_virtual_snapshot_queries(
     queries: @[|virtual_snapshot_query|::VirtualSnapshotQuery; 16],
     query_count: u64
 ) -> bool8 {
-    transition {
-        _ -> find(this, virtual_snapshot_id, refresh_interval_millis, queries, query_count, 0)
+    transition query_count <= 16 && virtual_snapshot_id.length <= 64 {
+        true -> find(this, virtual_snapshot_id, refresh_interval_millis, queries, query_count, 0),
+        false -> false
     }
 
     machine find(
@@ -1329,8 +1329,7 @@ public machine engine_unprivileged_state_set_virtual_snapshot_queries(
         requires position < 8
     {
         |virtual_snapshot|::virtual_snapshot_set_refresh_interval(@mutable this.virtual_snapshot_values[position], refresh_interval_millis);
-        _ = snapshot_set_queries(@mutable this.virtual_snapshot_values[position], queries, query_count);
-        (true)
+        |virtual_snapshot|::virtual_snapshot_set_queries(@mutable this.virtual_snapshot_values[position], queries, query_count)
     }
 
     machine insert(
@@ -1358,10 +1357,10 @@ public machine engine_unprivileged_state_set_virtual_snapshot_queries(
         let slot: u64 = this.virtual_snapshot_count;
         let written: u64 = copy_key64(virtual_snapshot_id, @mutable this.virtual_snapshot_keys[slot]);
         this.virtual_snapshot_key_lens[slot] = written;
-        this.virtual_snapshot_values[slot] = |virtual_snapshot|::virtual_snapshot_new(refresh_interval_millis);
-        _ = snapshot_set_queries(@mutable this.virtual_snapshot_values[slot], queries, query_count);
+        |virtual_snapshot|::initialize(@mutable this.virtual_snapshot_values[slot], refresh_interval_millis);
+        let accepted: bool8 = |virtual_snapshot|::virtual_snapshot_set_queries(@mutable this.virtual_snapshot_values[slot], queries, query_count);
         this.virtual_snapshot_count = this.virtual_snapshot_count + 1;
-        (true)
+        accepted
     }
 }
 
@@ -1571,9 +1570,8 @@ public machine engine_unprivileged_state_request_virtual_snapshot_refresh_with_m
     }
 }
 
-// Upstream's spawned-thread tail — applies the materializer's results under
-// the version taken at `start` (a newer `set_queries` drops the stale
-// results exactly as upstream's `apply_refresh_results` version check).
+// Only a completed batch can satisfy the outstanding refresh version.
+// A query change during that batch leaves the snapshot due for another read.
 public machine engine_unprivileged_state_finish_virtual_snapshot_refresh(
     this: @mutable EngineUnprivilegedState,
     virtual_snapshot_id: @[u8],
@@ -1581,8 +1579,10 @@ public machine engine_unprivileged_state_finish_virtual_snapshot_refresh(
     materializer: @|virtual_snapshot_materializer|::VirtualSnapshotMaterializer,
     now_millis: u64
 ) -> bool8 {
-    transition {
-        _ -> find(this, virtual_snapshot_id, refresh_query_version, materializer, now_millis, 0)
+    let finished: bool8 = |virtual_snapshot_materializer|::virtual_snapshot_materializer_get_is_finished(materializer);
+    transition finished {
+        true -> find(this, virtual_snapshot_id, refresh_query_version, materializer, now_millis, 0),
+        false -> false
     }
 
     machine find(
@@ -1628,27 +1628,18 @@ public machine engine_unprivileged_state_finish_virtual_snapshot_refresh(
     ) -> bool8
         requires position < 8
     {
-        mutable result_ids: [[u8; 128]; 16];
-        mutable result_id_lens: [u64; 16];
-        mutable query_results: [|virtual_snapshot_query_result|::VirtualSnapshotQueryResult; 16];
         let count: u64 = |virtual_snapshot_materializer|::virtual_snapshot_materializer_get_result_count(materializer);
-        _ = copy_result_ids(
-            |virtual_snapshot_materializer|::virtual_snapshot_materializer_get_result_ids(materializer),
-            |virtual_snapshot_materializer|::virtual_snapshot_materializer_get_result_id_lens(materializer),
-            @mutable result_ids,
-            @mutable result_id_lens
-        );
-        _ = copy_results(|virtual_snapshot_materializer|::virtual_snapshot_materializer_get_results(materializer), @mutable query_results);
-        _ = snapshot_apply_refresh_results(
+        let ids: @[[u8; 128]; 16] = |virtual_snapshot_materializer|::virtual_snapshot_materializer_get_result_ids(materializer);
+        let lengths: @[u64; 16] = |virtual_snapshot_materializer|::virtual_snapshot_materializer_get_result_id_lens(materializer);
+        |virtual_snapshot|::virtual_snapshot_apply_refresh_results(
             @mutable this.virtual_snapshot_values[position],
             refresh_query_version,
-            @result_ids,
-            @result_id_lens,
-            @query_results,
+            ids,
+            lengths,
+            @materializer.results,
             count,
             now_millis
-        );
-        (true)
+        )
     }
 }
 
@@ -2412,119 +2403,4 @@ machine key_equals(
             false -> (false)
         }
     }
-}
-
-// Copies the materializer's result-id parallel tables for the snapshot's
-// apply call (bounded [128] ids).
-machine copy_result_ids(
-    source_ids: @[[u8; 128]; 16],
-    source_lens: @[u64; 16],
-    out_ids: @mutable [[u8; 128]; 16],
-    out_lens: @mutable [u64; 16]
-) -> bool8 {
-    transition {
-        _ -> walk(source_ids, source_lens, out_ids, out_lens, 0)
-    }
-
-    machine walk(
-        source_ids: @[[u8; 128]; 16],
-        source_lens: @[u64; 16],
-        out_ids: @mutable [[u8; 128]; 16],
-        out_lens: @mutable [u64; 16],
-        position: u64
-    ) -> bool8
-        terminates by (position, 16u64) -> |nat|::Nat::BoundedDistance
-    {
-        transition position < 16 {
-            true -> step(source_ids, source_lens, out_ids, out_lens, position),
-            false -> (true)
-        }
-    }
-
-    machine step(
-        source_ids: @[[u8; 128]; 16],
-        source_lens: @[u64; 16],
-        out_ids: @mutable [[u8; 128]; 16],
-        out_lens: @mutable [u64; 16],
-        position: u64
-    ) -> bool8
-        requires position < 16
-        terminates by (position, 16u64) -> |nat|::Nat::BoundedDistance
-    {
-        out_ids[position] = source_ids[position];
-        out_lens[position] = source_lens[position];
-        let next_position: u64 = position + 1;
-        transition {
-            _ -> walk(source_ids, source_lens, out_ids, out_lens, next_position)
-        }
-    }
-}
-
-// Copies the materializer's bounded result table for the snapshot apply.
-machine copy_results(
-    source_results: @[|virtual_snapshot_query_result|::VirtualSnapshotQueryResult; 16],
-    out_results: @mutable [|virtual_snapshot_query_result|::VirtualSnapshotQueryResult; 16]
-) -> bool8 {
-    transition {
-        _ -> walk(source_results, out_results, 0)
-    }
-
-    machine walk(
-        source_results: @[|virtual_snapshot_query_result|::VirtualSnapshotQueryResult; 16],
-        out_results: @mutable [|virtual_snapshot_query_result|::VirtualSnapshotQueryResult; 16],
-        position: u64
-    ) -> bool8
-        terminates by (position, 16u64) -> |nat|::Nat::BoundedDistance
-    {
-        transition position < 16 {
-            true -> step(source_results, out_results, position),
-            false -> (true)
-        }
-    }
-
-    machine step(
-        source_results: @[|virtual_snapshot_query_result|::VirtualSnapshotQueryResult; 16],
-        out_results: @mutable [|virtual_snapshot_query_result|::VirtualSnapshotQueryResult; 16],
-        position: u64
-    ) -> bool8
-        requires position < 16
-        terminates by (position, 16u64) -> |nat|::Nat::BoundedDistance
-    {
-        |virtual_snapshot_query_result|::virtual_snapshot_query_result_clone_from(@mutable out_results[position], @source_results[position]);
-        let next_position: u64 = position + 1;
-        transition {
-            _ -> walk(source_results, out_results, next_position)
-        }
-    }
-}
-
-// Indexed-element receivers do not parse under `_ =` — element helpers.
-machine snapshot_set_queries(
-    snapshot: @mutable |virtual_snapshot|::VirtualSnapshot,
-    queries: @[|virtual_snapshot_query|::VirtualSnapshotQuery; 16],
-    query_count: u64
-) -> bool8 {
-    let hoist46: bool8 = |virtual_snapshot|::virtual_snapshot_set_queries(snapshot, queries, query_count);
-    (hoist46)
-}
-
-machine snapshot_apply_refresh_results(
-    snapshot: @mutable |virtual_snapshot|::VirtualSnapshot,
-    refresh_query_version: u64,
-    result_ids: @[[u8; 128]; 16],
-    result_id_lens: @[u64; 16],
-    query_results: @[|virtual_snapshot_query_result|::VirtualSnapshotQueryResult; 16],
-    query_result_count: u64,
-    now_millis: u64
-) -> bool8 {
-    let hoist47: bool8 = |virtual_snapshot|::virtual_snapshot_apply_refresh_results(
-        snapshot,
-        refresh_query_version,
-        result_ids,
-        result_id_lens,
-        query_results,
-        query_result_count,
-        now_millis
-    );
-    (hoist47)
 }

@@ -2521,6 +2521,22 @@ engine's freeze handler. Address and pointer rows start with the stored
 freeze value or `??`, matching the initial Rust tree. Pointer targets and
 live previews from virtual snapshots are pending.
 
+The session's [virtual snapshot resolver](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-session/src/virtual_snapshots/virtual_snapshot_resolver.rs)
+accepts one read response at a time. Within a refresh, completed rows
+supply identical reads by requested address, module and full symbolic
+layout. Two queries can share a read and retain distinct IDs and pointer
+paths. A failed final read retains the resolved target and its failed
+response. An unresolved pointer ends its path in `??` and has neither.
+The session publishes a complete batch against the version that started
+it. A query change during a refresh leaves another refresh due.
+
+Each snapshot still holds 16 queries with IDs of up to 128 bytes.
+Stored pointers support eight offsets and little-endian widths of
+three, four or eight bytes when the corresponding layout is registered.
+The read request allows a 256-byte module name. The resolver skips a
+read that would truncate the name. The desktop and TUI still need to
+schedule these reads and apply their results to the visible rows.
+
 On Linux and Windows the tree uses the name editor for new folders and scans
 the target's children for the first free name in the sequence
 `New Folder`, `New Folder 2`, and so on. It applies the same name limits
