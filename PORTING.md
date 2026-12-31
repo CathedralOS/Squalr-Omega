@@ -668,6 +668,22 @@ uses signed 32-bit pixel positions. Details Viewer builds paths such as
 Details Viewer projects the selected row's catalog metadata. A child
 selection follows the parent name, entry kind and offset when earlier
 rows change. If the field disappears, selection returns to the module.
+The [pinned Symbol Tree controller](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/symbol_tree/symbol_tree_runtime_data_controller.rs#L558-L710)
+refreshes previews every 250 ms. The software desktop requests the
+selected symbol and visible rows in batches of 16. One growable page
+buffer holds the visible text. The tree and Project Explorer reuse the
+same snapshot reader with separate query IDs. Reads are synchronous
+and skipped during interactive resizing. A process change discards
+the previous samples. No value is written back to the project.
+
+The [Rust projection](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/structures/projects/symbol_tree/details/symbol_tree_details_projection.rs#L49-L78)
+includes a locator and status when a scalar read fails. Expandable
+structures show their fields on expansion. For arrays the port uses
+the same three-element preview in the row and Details Viewer. Rust
+uses a separate value viewer for the selection. Symbol values are
+read-only here. Live data depends on the Linux byte provider and
+the existing memory reader's supported types.
+
 Type and location rows are read-only. Rename a stored field in Symbol
 Tree. The port removes one stored field by its exact locator, including
 when the field's size is unknown. The pinned GUI uses a byte range for

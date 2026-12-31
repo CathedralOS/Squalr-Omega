@@ -1321,6 +1321,15 @@ on a field with a saved layout to see its members. For an array of
 layouts, expand an index such as `[1]` to see that element's fields.
 Nested rows are read-only. Change the layout in **Symbol Layout Editor**.
 
+With a process open on Linux, the tree refreshes visible values every
+250 ms. Expand a layout to see its individual fields. For example, a
+field saved with hexadecimal formatting can show `BEEF` alongside its
+name. An array preview shows up to three elements. Select a row for its
+value in **Details Viewer**, which follows the selection even if you
+scroll it out of the tree. An unreadable scalar leaves the preview blank
+and shows its locator and status in Details Viewer. Closing the process
+clears the sampled values.
+
 The tree uses saved expressions for offsets, array lengths, previews and
 union conditions even when no target is open. For example, if `pair`
 evaluates to 2, `cells:Cell[4] display resolver(pair)` shows two elements
@@ -2728,6 +2737,17 @@ using its full path.
 omega build --profile desktop_scan_project_check --build-dir build/desktop-scan-project squalr/build.omg
 program="$PWD/build/desktop-scan-project/squalr"
 work=$(mktemp -d) && (cd "$work" && "$program")
+```
+
+The Symbol Tree check uses supplied bytes on Windows and Linux. It
+checks absolute and module-relative symbols, multiple snapshot batches,
+a nested layout, scrolling, read failures and process changes. It also
+compares the rendered area with and without preview text at 100% and
+150% scale. On Windows run `build\desktop-symbol\squalr.exe`.
+
+```sh
+omega build --profile desktop_symbol_check --build-dir build/desktop-symbol squalr/build.omg
+./build/desktop-symbol/squalr
 ```
 
 General, Memory and Scan settings are saved beside the executable.
