@@ -2757,6 +2757,24 @@ The terminal updates the process selector and plugin list on engine
 notifications. Closing a process restores the selector in the project
 workspace without switching away from another workspace.
 
+Press F6 to open **Memory Viewer**. With a process open on Linux, the
+viewer starts on the first module's page when available. The grid shows
+16 bytes per row, with `??` for unreadable bytes. Press `r` to reload
+the pages, `[` or `]` to change pages, and Home or End to jump to the
+first or last page. The cursor keeps its offset where possible.
+
+Use the arrow keys or Page Up and Page Down to move. Hold Shift to
+extend a selection. Ctrl+A selects up to 2 MiB on the page. Escape
+clears the selection. Press `g` or `/` to seek, Ctrl+U to clear the
+address, then type hexadecimal digits with an optional `0x` prefix.
+Enter goes to the closest mapped byte. Escape cancels.
+
+Run `omega build --profile memory_check --build-dir build/tui-memory squalr-tui/build.omg`
+and launch `build/tui-memory/squalr_tui` with the platform's executable
+suffix. The check uses supplied pages on Windows and Linux. It prints
+the terminal grid and `PASS terminal memory viewer`. Interactive live
+memory on Windows and macOS still needs a native provider.
+
 Press Tab or Shift+Tab to focus **Output** on any workspace. The pane
 shows the latest session messages with their log levels. Press `r` to
 refresh and see the line count. Press `+` or `=` to raise the limit by 25

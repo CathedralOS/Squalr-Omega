@@ -1,0 +1,334 @@
+use {squalr_engine_api}/src/commands/memory/query/memory_query_response.omg as response;
+use {squalr_engine_api}/src/commands/memory/query/page_location.omg;
+use {squalr_engine_api}/src/conversions/base_system_conversions.omg as radix;
+use src/views/entry_row_viewport.omg as viewport;
+use src/terminal/input.omg;
+
+public const BYTES_PER_ROW: u64 = 16;
+public const CHUNK_SIZE: u64 = 256;
+public const MAX_SELECTION_SIZE: u64 = 2097152;
+
+public data Status [copy] {
+    case Ready;
+    case ProcessChanged;
+    case Unsupported;
+    case Failed;
+    case Loaded;
+    case Seeking;
+    case Canceled;
+    case Invalid;
+    case Empty;
+    case Focused;
+}
+
+public data Chunk {
+    bytes: [u8; 256];
+    length: u64;
+}
+
+public data Byte [copy] {
+    present: bool8;
+    value: u8;
+}
+
+public data MemoryViewerPaneState {
+    attached: bool8;
+    process_id: u32;
+    handle: u64;
+    unsupported: bool8;
+    refresh: bool8;
+    queried: bool8;
+    last_query: u64;
+    pages: |response|::MemoryQueryResponse;
+    page: u64;
+    base: u64;
+    size: u64;
+    capacity: u64;
+    // A terminal can expose at most 65535 rows of 16 bytes. Reserve
+    // enough chunks for unaligned ends and one neighbor on each side.
+    // These live in the zeroed session pages, never on the native stack.
+    chunks: [Chunk; 4099];
+    first_chunk: u64;
+    chunk_count: u64;
+    refreshed: u64;
+    unreadable: bool8;
+    selected: bool8;
+    anchor: u64;
+    active: u64;
+    cursor: u64;
+    seeking: bool8;
+    pending: [u8; 256];
+    length: u64;
+    requested: u64;
+    status: Status;
+}
+
+public machine byte_at(
+    view: @MemoryViewerPaneState,
+    offset: u64
+) -> Byte {
+    let chunk: u64 = offset / CHUNK_SIZE;
+    let index: u64 = chunk -| view.first_chunk;
+    let at: u64 = offset % CHUNK_SIZE;
+    let result: Byte = match offset < view.size && chunk >= view.first_chunk && index < view.chunk_count && index < view.chunks.length && at < 256
+            && at < view.chunks[index].length {
+        true -> Byte { present: true, value: view.chunks[index].bytes[at] },
+        false -> Byte { .. }
+    };
+    result
+}
+
+public machine rows(
+    view: @MemoryViewerPaneState
+) -> u64 {
+    transition view.size > 0 {
+        true -> (view.size - 1) / BYTES_PER_ROW +| 1,
+        false -> 0
+    }
+}
+
+public machine first_row(
+    view: @MemoryViewerPaneState
+) -> u64 {
+    let count: u64 = rows(view);
+    |viewport|::viewport_start(count, view.cursor / BYTES_PER_ROW, view.capacity)
+}
+
+public machine first(
+    view: @MemoryViewerPaneState
+) -> u64 {
+    transition view.anchor < view.active {
+        true -> view.anchor,
+        false -> view.active
+    }
+}
+
+public machine last(
+    view: @MemoryViewerPaneState
+) -> u64 {
+    transition view.anchor > view.active {
+        true -> view.anchor,
+        false -> view.active
+    }
+}
+
+public machine clear_selection(
+    view: @mutable MemoryViewerPaneState
+) {
+    view.selected = false;
+    view.cursor = 0;
+    view.anchor = 0;
+    view.active = 0;
+}
+
+machine select(
+    view: @mutable MemoryViewerPaneState,
+    target: u64,
+    extend: bool8
+) {
+    let position: u64 = match target < view.size {
+        true -> target,
+        false -> view.size -| 1
+    };
+    match !extend || !view.selected {
+        true -> {
+            view.anchor = position;
+        },
+        false -> {}
+    };
+    // The edit cursor may travel beyond the 2 MiB selection boundary.
+    let limit: u64 = MAX_SELECTION_SIZE -| 1;
+    view.active = match {
+        position -| view.anchor > limit -> view.anchor +| limit,
+        view.anchor -| position > limit -> view.anchor -| limit,
+        _ -> position
+    };
+    view.selected = view.size > 0;
+    view.cursor = position;
+}
+
+public machine set_page(
+    view: @mutable MemoryViewerPaneState,
+    page: u64,
+    offset: u64
+) {
+    let count: u64 = view.pages.virtual_page_count;
+    let index: u64 = match page < count {
+        true -> page,
+        false -> count -| 1
+    };
+    match index < count && index < view.pages.virtual_pages.length {
+        true -> {
+            view.page = index;
+            view.base = view.pages.virtual_pages[index].base_address;
+            view.size = view.pages.virtual_pages[index].region_size;
+        },
+        false -> {
+            view.page = 0;
+            view.base = 0;
+            view.size = 0;
+        }
+    };
+    view.chunk_count = 0;
+    view.unreadable = false;
+    select(view, offset, false);
+}
+
+public machine apply(
+    view: @mutable MemoryViewerPaneState,
+    pages: |response|::MemoryQueryResponse
+) {
+    let previous: |page_location|::Location = |page_location|::nearest(@pages, view.base);
+    let initial: |page_location|::Location = match pages.module_count > 0 {
+        true -> |page_location|::nearest(@pages, pages.modules[0].base_region.base_address),
+        false -> |page_location|::Location { .. }
+    };
+    let page: u64 = match {
+        view.size > 0 && previous.found && previous.distance == 0 -> previous.page,
+        initial.found && initial.distance == 0 -> initial.page,
+        _ -> 0
+    };
+    view.pages = move pages;
+    view.status = Status::Loaded;
+    set_page(view, page, 0);
+}
+
+machine begin_seek(
+    view: @mutable MemoryViewerPaneState
+) {
+    view.seeking = true;
+    view.status = Status::Seeking;
+    let address: u64 = view.base +| view.cursor;
+    let width: u64 = match address <= 4294967295 {
+        true -> 8,
+        false -> 16
+    };
+    view.length = match view.selected {
+        true -> |radix|::base_system_conversions_emit_fixed_radix(address, 16, width, true, @mutable view.pending[..], 0),
+        false -> 0
+    };
+}
+
+machine commit(
+    view: @mutable MemoryViewerPaneState
+) {
+    let length: u64 = view.length;
+    let prefix: bool8 = length >= 2 && view.pending[0] == 48 && (view.pending[1] == 88 || view.pending[1] == 120);
+    let start: u64 = match prefix {
+        true -> 2,
+        false -> 0
+    };
+    // As in the pinned parser all accepted unprefixed digits are hex.
+    let parsed: |radix|::RadixParse = match start < length && length <= view.pending.length {
+        true -> |radix|::parse_unsigned(@view.pending[start..length], 16, 18446744073709551615),
+        false -> |radix|::parse_unsigned("", 16, 18446744073709551615)
+    };
+    let location: |page_location|::Location = |page_location|::nearest(@view.pages, parsed.value);
+    match {
+        !(parsed.status in |radix|::IntegerStatus::Parsed) -> {
+            view.status = Status::Invalid;
+        },
+        !location.found -> {
+            view.status = Status::Empty;
+        },
+        _ -> {
+            set_page(view, location.page, location.offset);
+            view.requested = parsed.value;
+            view.status = Status::Focused;
+            view.seeking = false;
+            view.length = 0;
+        }
+    };
+}
+
+machine edit(
+    view: @mutable MemoryViewerPaneState,
+    byte: u8
+) {
+    let length: u64 = view.length;
+    let digit: bool8 = (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 70) || (byte >= 97 && byte <= 102) || byte == 120 || byte == 88;
+    match {
+        byte == 13 || byte == 10 -> commit(view),
+        byte == 21 -> {
+            view.length = 0;
+        },
+        byte == 8 || byte == 127 -> {
+            view.length = length -| 1;
+        },
+        digit && length < view.pending.length -> {
+            view.pending[length] = byte;
+            view.length = length + 1;
+        },
+        digit -> {
+            view.length = length +| 1;
+            view.status = Status::Invalid;
+        },
+        _ -> {}
+    };
+}
+
+public machine handle_key(
+    view: @mutable MemoryViewerPaneState,
+    pressed: |input|::Key
+) -> bool8 {
+    let extend: bool8 = pressed in |input|::Key::ShiftLeft || pressed in |input|::Key::ShiftRight || pressed in |input|::Key::ShiftUp || pressed in |input|::Key::ShiftDown
+        || pressed in |input|::Key::ShiftPageUp || pressed in |input|::Key::ShiftPageDown;
+    let key: |input|::Key = |input|::navigation(pressed);
+    let cursor: u64 = view.cursor;
+    let page: u64 = view.page;
+    let jump: u64 = match view.capacity > 0 {
+        true -> view.capacity *| BYTES_PER_ROW,
+        false -> BYTES_PER_ROW
+    };
+    mutable handled: bool8 = true;
+    match {
+        view.seeking -> {
+            match key {
+                |input|::Key::Character { byte } -> edit(view, byte),
+                |input|::Key::Escape -> {
+                    view.length = 0;
+                    view.seeking = false;
+                    view.status = Status::Canceled;
+                },
+                _ -> {}
+            };
+        },
+        _ -> {
+            match key {
+                |input|::Key::Left -> select(view, cursor -| 1, extend),
+                |input|::Key::Right -> select(view, cursor +| 1, extend),
+                |input|::Key::Up -> select(view, cursor -| BYTES_PER_ROW, extend),
+                |input|::Key::Down -> select(view, cursor +| BYTES_PER_ROW, extend),
+                |input|::Key::PageUp -> select(view, cursor -| jump, extend),
+                |input|::Key::PageDown -> select(view, cursor +| jump, extend),
+                |input|::Key::Home -> set_page(view, 0, cursor),
+                |input|::Key::End -> set_page(view, 18446744073709551615, cursor),
+                |input|::Key::Escape -> clear_selection(view),
+                |input|::Key::Character { byte } -> {
+                    match byte {
+                        114 -> {
+                            view.refresh = true;
+                        },
+                        103 -> begin_seek(view),
+                        47 -> begin_seek(view),
+                        91 -> set_page(view, page -| 1, cursor),
+                        93 -> set_page(view, page +| 1, cursor),
+                        1 -> {
+                            select(view, 0, false);
+                            let end: u64 = view.size -| 1;
+                            select(view, end, true);
+                            view.cursor = 0;
+                        },
+                        _ -> {
+                            handled = false;
+                        }
+                    };
+                },
+                _ -> {
+                    handled = false;
+                }
+            };
+        }
+    };
+    handled
+}
