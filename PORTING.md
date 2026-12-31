@@ -153,8 +153,8 @@ changes the format while keeping the digits, selection and caret. Outside
 an edit, the latter opens a draft from the current display. Only writable
 fields offer this action. The pinned viewer also saves a display
 preference on address and pointer items. Windows Output and the Linux
-CLI can edit `freeze_display_format` directly. Connecting the viewer
-menu to this hidden property still requires runtime value projection.
+CLI can edit `freeze_display_format` directly. The viewer uses the same
+property for the typed value preview.
 
 The desktop uses the searchable type selector for a writable text
 property named `symbolic_struct_definition_reference`. As in the pinned
@@ -2557,10 +2557,15 @@ The session publishes a complete batch against the version that started
 it. A query change during a refresh leaves another refresh due.
 
 Each snapshot holds 16 queries. Query IDs can contain a full 512-byte
-project item path.
-Stored pointers support eight offsets. Each step uses the declared 24-,
-32- or 64-bit unsigned type with its byte order, provided that layout
-is registered. As in the [pinned resolver](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-session/src/virtual_snapshots/virtual_snapshot_resolver.rs#L194-L222),
+project item path. Snapshot pointers hold all 64 offsets supported by the
+project chain. An address item's first link supplies its root, leaving
+up to 63 offsets. The formatted path has room for a 512-byte root and
+64 full-width hexadecimal addresses with separators. The intermediate
+read cache refers back to the query for the module name, which keeps
+the cache from storing a copy of that name at every step.
+
+Each step uses the declared 24-, 32- or 64-bit unsigned type with its
+byte order, provided that layout is registered. As in the [pinned resolver](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-session/src/virtual_snapshots/virtual_snapshot_resolver.rs#L194-L222),
 a short read fails the step. The cache distinguishes little-endian and
 big-endian pointers at the same address.
 The read request allows a 256-byte module name. The resolver skips a
@@ -3263,8 +3268,9 @@ type and container, then applies the saved display format. Unsupported
 preferences fall back to the type default. Empty or invalid text stays
 as supplied. The preview uses a read-only typed field in the view.
 The format menu and Left or Right send a `DisplayFormat` details edit
-to each selected address or pointer item. This works with saved previews.
-Live refresh and runtime value writes remain pending.
+to each selected address or pointer item. When a live sample is available,
+the viewer applies the preference to its typed bytes. Unreadable samples
+use the preview text instead. Runtime value writes remain pending.
 
 For address items, `--property module` follows the pinned
 [module setter](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/structures/projects/project_items/built_in_types/project_item_type_address.rs#L145-L180).

@@ -367,7 +367,10 @@ reads retain each row's ID and pointer path, and a failed read leaves the
 next row available. It also checks that a changed field or pointer offset
 triggers a refresh. It decodes 24-, 32- and 64-bit pointers in both byte
 orders, rejects short reads and checks that changing only the byte order
-invalidates a cached result. No running target is required.
+invalidates a cached result. A batch of 64-offset chains checks that
+module-relative and absolute reads stay distinct, the final offset
+affects the result and oversized chains cannot produce a root read.
+No running target is required.
 
 ```sh
 omega build --profile virtual_snapshot --build-dir build/virtual-snapshot squalr-tests/build.omg
@@ -2709,10 +2712,11 @@ It drives the preview timer with supplied memory, checks the selected
 item in Details Viewer and covers unreadable memory and detachment.
 The offscreen selection spans several reads and includes an array,
 an instruction and pointers in both byte orders. The same fixture checks
-a 101-row project list with all previews, an empty filter and selected paths.
-It resolves a named address and a named pointer offset through the project
-catalog. A missing symbol leaves a blank value. A raw pointer with a
-symbolic step keeps the resolved prefix of its path.
+a 102-row project list with all previews, an empty filter and selected paths.
+A 64-offset pointer reports its final value and a 648-byte path in the tree
+and the item list. Other rows resolve a named address and a named pointer
+offset through the project catalog. A missing symbol leaves a blank value.
+A raw pointer with a symbolic step keeps the resolved prefix of its path.
 An unreadable pointer reports the failed step. A pointer with an unknown
 type still shows its path. The check verifies that stored values survive
 each request.

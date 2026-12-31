@@ -21,11 +21,11 @@ use src/registries/privileged_registry_cache.omg as registry;
 // One refresh owns its input queries. Completed slots serve as the final
 // read cache, keyed by requested address, module and symbolic layout.
 // Intermediate pointer reads have a distinct key in the Rust resolver.
-// A snapshot holds at most 16 chains of eight offsets each.
+// Only the first hop may be module-relative. Keep the owning query
+// index for these names so each cached hop need not copy 512 bytes.
 data Hop {
     address: u64;
-    module_name: [u8; 512];
-    module_name_len: u64;
+    module_query: u64;
     size: |sizes|::PointerScanPointerSize;
     value: |scalar|::ScalarIntegerRead;
 }
@@ -41,7 +41,8 @@ public data VirtualSnapshotMaterializer {
     pending_is_final_read: bool8;
     started: bool8;
     next_link_index: u64;
-    hops: [Hop; 128];
+    // 16 queries with up to 64 distinct intermediate reads apiece.
+    hops: [Hop; 1024];
     hop_count: u64;
 }
 
@@ -142,10 +143,10 @@ public machine virtual_snapshot_materializer_pump_next_request(
 ) -> bool8 {
     transition this.has_pending_request {
         true -> false,
-        false -> pump(this, registry, out_request, 144)
+        false -> pump(this, registry, out_request, this.hops.length +| this.queries.length)
     }
 
-    // At most eight cached hops and one completion per query.
+    // Allow every query to consume a full cached chain and publish.
     machine pump(
         this: @mutable VirtualSnapshotMaterializer,
         registry: @|registry|::PrivilegedRegistryCache,
@@ -187,7 +188,7 @@ machine step(
     let invalid: bool8 = pointer && this.queries[position].pointer.has_unresolvable_link && this.queries[position].pointer.unresolvable_link_index == this.next_link_index;
     let more: bool8 = pointer && this.next_link_index < this.queries[position].pointer.offset_count;
     transition {
-        invalid || (more && this.next_link_index >= 8) -> unresolved(this, position),
+        invalid || (more && this.next_link_index >= this.queries[position].pointer.offsets.length) -> unresolved(this, position),
         more -> next_hop(this, position, registry, out_request),
         pointer && this.queries[position].symbolic_struct_definition.field_count == 0 -> publish(this, position),
         _ -> final_read(this, position, out_request)
@@ -212,9 +213,16 @@ machine start(
                 true -> 8,
                 false -> 16
             };
-            target.evaluated_pointer_path_len = match name.length == 0 {
-                true -> |display|::write_hex_upper_at(@mutable target.evaluated_pointer_path, source.pointer.address, 0, width),
-                false -> |display|::format_module_address(@mutable target.evaluated_pointer_path, name, source.pointer.address)
+            mutable root: [u8; 512];
+            let length: u64 = match name.length == 0 {
+                true -> |display|::write_hex_upper_at(@mutable root, source.pointer.address, 0, width),
+                false -> |display|::format_module_address(@mutable root, name, source.pointer.address)
+            };
+            match length <= root.length {
+                true -> {
+                    _ = |result|::virtual_snapshot_query_result_set_evaluated_pointer_path(target, @root[0..length]);
+                },
+                false -> {}
             };
         },
         false -> {
@@ -302,7 +310,7 @@ machine next_hop(
     let data_type: |types|::DataTypeRef = |sizes|::pointer_scan_pointer_size_to_data_type_ref(@size);
     let type_id: @[u8] = |types|::data_type_ref_get_data_type_id(@data_type);
     match {
-        cached < 128 -> {
+        cached < this.hops.length -> {
             let value: |scalar|::ScalarIntegerRead = this.hops[cached].value;
             advance_hop(this, position, value);
         },
@@ -329,14 +337,37 @@ machine find_hop(
     size: |sizes|::PointerScanPointerSize,
     index: u64
 ) -> u64
-    terminates by (index, 128u64) -> |nat|::Nat::BoundedDistance
+    terminates by (index, this.hops.length) -> |nat|::Nat::BoundedDistance
 {
-    let hit: bool8 = index < this.hop_count && index < 128 && |sizes|::pointer_scan_pointer_size_equals(@this.hops[index].size, @size) && this.hops[index].address == target.resolved_address
-        && |slice_ops|::bytes_equal(|stored_pointer|::slice_512(@this.hops[index].module_name, this.hops[index].module_name_len), module_name(target));
+    let hit: bool8 = index < this.hop_count && index < this.hops.length && |sizes|::pointer_scan_pointer_size_equals(@this.hops[index].size, @size)
+        && this.hops[index].address == target.resolved_address && same_module(this, this.hops[index].module_query, target);
     transition {
         hit -> index,
-        index < this.hop_count && index < 128 -> find_hop(this, target, size, index + 1),
-        _ -> 128
+        index < this.hop_count && index < this.hops.length -> find_hop(this, target, size, index + 1),
+        _ -> this.hops.length
+    }
+}
+
+machine same_module(
+    this: @VirtualSnapshotMaterializer,
+    source: u64,
+    target: @|result|::VirtualSnapshotQueryResult
+) -> bool8 {
+    transition source < this.queries.length {
+        true -> compare(this, source, target),
+        false -> target.resolved_module_name_len == 0
+    }
+
+    machine compare(
+        this: @VirtualSnapshotMaterializer,
+        source: u64,
+        target: @|result|::VirtualSnapshotQueryResult
+    ) -> bool8
+        requires source < this.queries.length
+    {
+        let cached: @[u8] = |stored_pointer|::stored_pointer_get_module_name(@this.queries[source].pointer);
+        let current: @[u8] = module_name(target);
+        |slice_ops|::bytes_equal(cached, current)
     }
 }
 
@@ -378,11 +409,13 @@ machine accept_hop(
         false -> |scalar|::ScalarIntegerRead::Refused
     };
     let index: u64 = this.hop_count;
-    match index < 128 {
+    match index < this.hops.length {
         true -> {
             this.hops[index].address = this.results[position].resolved_address;
-            this.hops[index].module_name = this.results[position].resolved_module_name;
-            this.hops[index].module_name_len = this.results[position].resolved_module_name_len;
+            this.hops[index].module_query = match this.results[position].resolved_module_name_len > 0 {
+                true -> position,
+                false -> this.queries.length
+            };
             this.hops[index].size = size;
             this.hops[index].value = value;
             this.hop_count = index + 1;
@@ -440,7 +473,8 @@ machine append_segment(
     text: @[u8]
 ) {
     let start: u64 = target.evaluated_pointer_path_len;
-    match start <= 508 && text.length <= 508 - start {
+    let limit: u64 = target.evaluated_pointer_path.length - 4;
+    match start <= limit && text.length <= limit - start {
         true -> {
             target.evaluated_pointer_path[start] = 32;
             target.evaluated_pointer_path[start + 1] = 45;
@@ -460,7 +494,7 @@ machine append_segment(
         terminates by (index, text.length) -> |nat|::Nat::BoundedDistance
     {
         let at: u64 = target.evaluated_pointer_path_len;
-        match at < 512 && index < text.length {
+        match at < target.evaluated_pointer_path.length && index < text.length {
             true -> {
                 target.evaluated_pointer_path[at] = text[index];
                 target.evaluated_pointer_path_len = at + 1;
@@ -468,7 +502,7 @@ machine append_segment(
             false -> {}
         };
         transition {
-            at < 512 && index < text.length -> copy(target, text, index + 1),
+            at < target.evaluated_pointer_path.length && index < text.length -> copy(target, text, index + 1),
             _ -> {}
         }
     }
