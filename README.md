@@ -1786,6 +1786,17 @@ item count and each item's display name, type and stored path. The list
 includes the project root and the contents of collapsed folders. Listing
 keeps the current selection and expansion state in Project Explorer.
 
+To activate an item, copy its stored path from `pi list` and submit
+`pi activate -p '<stored path>' -a`. Omit `-a` to deactivate it.
+Selecting a folder also affects its descendants. Activation is temporary.
+Check Output for freeze failures even when the item changed state.
+
+For a direct address item, `pi write-value -p Team/Score.json -v '77;decimal;'`
+writes the typed value at the item's address. The path is relative to
+`project_items`. Live writes and freezes require a connected memory
+provider, currently available on Linux. Named fields in custom layouts
+and indirect targets are pending.
+
 With a scan and project open, use `pi add -s 0 5` in Output to save two
 scan results at the project root. To choose an existing folder, use
 `project-items add -s 0 5 --target-directory-path=project_items/Team`.
@@ -2641,7 +2652,12 @@ second page. It also submits Output commands with explicit result indices,
 then reopens the project to verify each item's folder, address and type.
 It puts 64 stale references between two valid rows in one command and
 checks that both rows survive. It also checks that an empty request and
-an oversized folder path leave the tree alone.
+an oversized folder path leave the tree alone. The same check activates a
+saved byte, repeats activation, deactivates it and edits the supplied value
+through Output. It verifies the freeze width, checks for a warning after
+detachment and confirms that an unknown field or out-of-range value leaves
+the byte unchanged. A separate check keeps the direct entry intact when
+an indirect target shares its base address.
 Run it in a fresh directory. It refuses to reuse `scan_project_check`.
 On Windows, run `build\desktop-scan-project\squalr.exe` from that directory
 using its full path.
