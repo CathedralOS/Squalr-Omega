@@ -2783,6 +2783,20 @@ suffix. The check uses supplied pages on Windows and Linux. It prints
 the grid, interpretations and `PASS terminal memory viewer`. Interactive
 live memory on Windows and macOS still needs a native provider.
 
+Press F7 to open **Code Viewer**. Use Up and Down to move one instruction
+at a time, or Page Up and Page Down to move by the number of visible
+rows. Press `[` or `]` for the previous or next page, Home or End for
+the first or last page, and `r` to refresh the page list. The viewer
+shows the instruction address, bytes, assembly, length and any branch
+destination reported by the decoder. It uses the enabled instruction
+plugin for the open process. The code and memory panes keep separate
+selections.
+
+Run `omega build --profile code_check --build-dir build/tui-code squalr-tui/build.omg`
+and launch `build/tui-code/squalr_tui` or `build/tui-code/squalr_tui.exe`.
+On Linux and Windows the check prints the instruction rows from supplied
+pages followed by `PASS terminal code viewer`.
+
 Press Tab or Shift+Tab to focus **Output** on any workspace. The pane
 shows the latest session messages with their log levels. Press `r` to
 refresh and see the line count. Press `+` or `=` to raise the limit by 25
@@ -2906,7 +2920,7 @@ collapsed folder, rejects a stale selection and verifies that reopening
 clears activation. Look for `Activated. Failed freeze targets=4` after
 detaching. The check removes and remaps a symbol in memory. The selected
 preview must clear and then show the new value. It opens the item and
-the symbol in Memory Viewer and verifies their distinct positions and
+the symbol in both viewers and verifies their distinct positions and
 bytes. Finally it saves a `u16` from Interpretation and checks the type,
 folder and module offset after reopening the project. The check writes
 terminal escape sequences.
@@ -3048,11 +3062,14 @@ the first and last item. Right or `l` expands a directory. Left or `h`
 collapses it or selects the visible parent. Press `r` to refresh from the
 running engine or `c` to close the project and return to the list.
 
-Press `o` on an address item or a symbol claim to jump to **Memory
-Viewer**. The viewer selects the nearest mapped byte. An address item
-uses the first offset in its chain. If that offset is symbolic, open
-the claim from the symbol list to jump to the symbol itself. F1 takes
-you back to the project.
+Press `o` on an address item or symbol claim to jump to **Memory Viewer**,
+or `v` to open **Code Viewer**. Memory Viewer selects the nearest mapped
+byte. Code Viewer reports unmapped addresses. For a byte inside an
+instruction it highlights the next instruction, or the last row if
+there is no next instruction.
+An address item uses the first offset in its chain. If that offset is
+symbolic, open the claim from the symbol list to jump to the symbol
+itself. F1 takes you back to the project.
 
 With a process open on Linux, the TUI refreshes the values of visible
 items and the selected item at the project read interval. Unreadable

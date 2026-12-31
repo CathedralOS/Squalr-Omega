@@ -1,0 +1,208 @@
+use {squalr_engine_api}/src/commands/memory/query/memory_query_response.omg as response;
+use {squalr_engine_api}/src/commands/memory/query/page_location.omg;
+use {squalr_engine_api}/src/structures/processes/target_architecture.omg as architecture;
+use {squalr_engine_session}/src/plugins/instruction_window.omg as instructions;
+use {squalr_engine_session}/src/plugins/instruction_decoder.omg as decoder;
+use {squalr_engine_session}/src/virtual_snapshots/page_cache.omg;
+use src/terminal/input.omg;
+
+public data Status [copy] {
+    case Ready;
+    case ProcessChanged;
+    case Unsupported;
+    case Failed;
+    case Loaded;
+    case FocusedItem;
+    case FocusedClaim;
+    case ItemOutside;
+    case ClaimOutside;
+}
+
+public data CodeViewerPaneState {
+    attached: bool8;
+    process_id: u32;
+    handle: u64;
+    unsupported: bool8;
+    architecture: |architecture|::TargetArchitecture;
+    enabled: bool8;
+    refresh: bool8;
+    queried: bool8;
+    last_query: u64;
+    pages: |response|::MemoryQueryResponse;
+    page: u64;
+    base: u64;
+    size: u64;
+    cache: |page_cache|::PageCache;
+    // All offsets are relative to the page except instruction starts,
+    // which are relative to the 4 KiB window.
+    window: u64;
+    cursor: u64;
+    starts: [u16; 4096];
+    count: u64;
+    end: u64;
+    capacity: u64;
+    status: Status;
+}
+
+public machine window_end(
+    view: @CodeViewerPaneState
+) -> u64 {
+    let limit: u64 = view.window +| |instructions|::WINDOW;
+    transition limit <= view.size {
+        true -> limit,
+        false -> view.size
+    }
+}
+
+public machine at(
+    view: @CodeViewerPaneState,
+    index: u64
+) -> u64 {
+    transition index < view.count && index < view.starts.length {
+        true -> view.window +| (view.starts[index] as u64),
+        false -> view.end
+    }
+}
+
+public machine line(
+    view: @CodeViewerPaneState,
+    index: u64
+) -> |decoder|::Instruction {
+    let position: u64 = at(view, index);
+    let next: u64 = at(view, index +| 1);
+    |instructions|::line(@view.cache, view.base, view.architecture, position, next)
+}
+
+public machine rebuild(
+    view: @mutable CodeViewerPaneState
+) {
+    let rows: |instructions|::Decoded = match view.enabled && view.size > 0 && view.cache.length > 0 {
+        true -> |instructions|::rebuild(@view.cache, view.base, view.window, view.architecture, @mutable view.starts),
+        false -> |instructions|::Decoded { .. }
+    };
+    view.count = rows.count;
+    view.end = rows.end;
+}
+
+// When a focus address is inside an instruction, Rust highlights the
+// first row at or after it. Keep the requested address until navigation.
+public machine selected(
+    view: @CodeViewerPaneState
+) -> u64 {
+    let next: u64 = |instructions|::lower_bound(@view.starts, view.count, view.window, view.cursor);
+    transition next < view.count {
+        true -> next,
+        false -> view.count -| 1
+    }
+}
+
+public machine set_page(
+    view: @mutable CodeViewerPaneState,
+    page: u64
+) {
+    let count: u64 = view.pages.virtual_page_count;
+    let index: u64 = match page < count {
+        true -> page,
+        false -> count -| 1
+    };
+    match index < count && index < view.pages.virtual_pages.length {
+        true -> {
+            view.page = index;
+            view.base = view.pages.virtual_pages[index].base_address;
+            view.size = view.pages.virtual_pages[index].region_size;
+        },
+        false -> {
+            view.page = 0;
+            view.base = 0;
+            view.size = 0;
+        }
+    };
+    view.cursor = 0;
+    view.window = 0;
+    view.cache.length = 0;
+    view.cache.unreadable = false;
+    view.end = 0;
+    view.count = 0;
+}
+
+public machine focus_address(
+    view: @mutable CodeViewerPaneState,
+    address: u64,
+    module_name: @[u8]
+) -> bool8 {
+    let resolved: |page_location|::ResolvedAddress = |page_location|::resolve(@view.pages, address, module_name);
+    let location: |page_location|::Location = match resolved.found {
+        true -> |page_location|::nearest(@view.pages, resolved.address),
+        false -> |page_location|::Location { .. }
+    };
+    let mapped: bool8 = location.found && location.distance == 0;
+    match mapped {
+        true -> {
+            set_page(view, location.page);
+            view.cursor = location.offset;
+            let desired: u64 = location.offset -| |instructions|::WINDOW / 4;
+            let maximum: u64 = view.size -| |instructions|::WINDOW;
+            view.window = match desired < maximum {
+                true -> desired,
+                false -> maximum
+            };
+        },
+        false -> {}
+    };
+    mapped
+}
+
+public machine handle_key(
+    view: @mutable CodeViewerPaneState,
+    key: |input|::Key
+) -> bool8 {
+    let page: u64 = view.page;
+    mutable handled: bool8 = true;
+    match key {
+        |input|::Key::Home -> set_page(view, 0),
+        |input|::Key::End -> set_page(view, view.pages.virtual_page_count -| 1),
+        |input|::Key::Up -> navigate(view, false, 1),
+        |input|::Key::Down -> navigate(view, true, 1),
+        |input|::Key::PageUp -> navigate(view, false, view.capacity),
+        |input|::Key::PageDown -> navigate(view, true, view.capacity),
+        |input|::Key::Character { byte } -> {
+            match byte {
+                91 -> set_page(view, page -| 1),
+                93 -> set_page(view, page +| 1),
+                114 -> {
+                    view.refresh = true;
+                },
+                _ -> {
+                    handled = false;
+                }
+            };
+        },
+        _ -> {
+            handled = false;
+        }
+    };
+    handled
+
+    machine navigate(
+        view: @mutable CodeViewerPaneState,
+        forward: bool8,
+        step: u64
+    ) {
+        let current: u64 = selected(view);
+        let jump: u64 = match step > 0 {
+            true -> step,
+            false -> 1
+        };
+        let row: u64 = match {
+            !forward -> current -| jump,
+            current +| jump >= view.count -> view.count -| 1,
+            _ -> current +| jump
+        };
+        match row < view.count {
+            true -> {
+                view.cursor = at(view, row);
+            },
+            false -> {}
+        };
+    }
+}
