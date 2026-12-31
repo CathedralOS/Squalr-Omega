@@ -1,0 +1,213 @@
+use {system}/virtual_memory/pages.omg;
+use {system}/virtual_memory/virtual_memory.omg as vm;
+use {squalr_engine_api}/src/structures/memory/memory_interpretation.omg as interpretation;
+use src/virtual_snapshots/page_cache.omg as window;
+use src/virtual_snapshots/retained_page_cache.omg as history;
+
+public const MAX_SELECTION_BYTES: u64 = 2 * 1024 * 1024;
+
+// Offsets are page-relative. The generation changes on a new page
+// query, even if its first page has the same address as before.
+public data Window [copy] {
+    process_id: u32;
+    handle: u64;
+    revision: u64;
+    base: u64;
+    size: u64;
+    start: u64;
+    length: u64;
+    selected: bool8;
+    first: u64;
+    last: u64;
+}
+// The grid still reads its small contiguous window. Only a selection
+// extending outside that window needs a second contiguous view.
+public data Selection [linear] {
+    chunks: |history|::PageCache;
+    contents: |pages|::PageBuffer<u8>;
+    prefixes: |pages|::PageBuffer<u64>;
+    process_id: u32;
+    handle: u64;
+    revision: u64;
+    base: u64;
+    start: u64;
+    length: u64;
+    first: u64;
+    last: u64;
+}
+
+public machine empty(
+) -> Selection
+    reaches |vm|::OsPageMemory
+    crashes? Trap
+{
+    let chunks: |history|::PageCache = |history|::empty();
+    let contents: |pages|::PageBuffer<u8> = column::<u8>();
+    let prefixes: |pages|::PageBuffer<u64> = column::<u64>();
+    Selection {
+        chunks: move chunks,
+        contents: move contents,
+        prefixes: move prefixes,
+        ..
+    }
+
+    machine column<T>(
+    ) -> |pages|::PageBuffer<T>
+        crashes? Trap
+    {
+        let allocation: |pages|::ZeroedAllocation<T> = |pages|::allocate_empty_zeroed::<T>();
+        transition allocation {
+            |pages|::ZeroedAllocation::<T>::Ready { storage } -> move storage,
+            |pages|::ZeroedAllocation::<T>::Failed -> {
+                crash Trap;
+            }
+        }
+    }
+}
+
+public machine release(
+    selection: Selection
+)
+    reaches |vm|::OsPageMemory
+{
+    |history|::release(move selection.chunks);
+    |pages|::release_plain(move selection.prefixes);
+    |pages|::release_plain(move selection.contents);
+}
+
+machine reset(
+    selection: @mutable Selection,
+    view: Window
+)
+    reaches |vm|::OsPageMemory
+    crashes? Trap
+{
+    let next: Selection = empty();
+    let previous: Selection = move $selection;
+    $selection = move next;
+    release(move previous);
+    selection.process_id = view.process_id;
+    selection.handle = view.handle;
+    selection.revision = view.revision;
+}
+
+machine reserve<T>(
+    buffer: @mutable |pages|::PageBuffer<T>,
+    count: u64
+) -> bool8
+    reaches |vm|::OsPageMemory
+{
+    let enough: bool8 = match count > buffer.count {
+        true -> {
+            let size: u64 = buffer.count *| 2;
+            let capacity: u64 = match size > count {
+                true -> size,
+                false -> count
+            };
+            let allocation: |pages|::ZeroedAllocation<T> = |pages|::allocate_zeroed::<T>(capacity);
+            match allocation {
+                |pages|::ZeroedAllocation::<T>::Ready { storage } -> {
+                    let prior: |pages|::PageBuffer<T> = move $buffer;
+                    $buffer = move storage;
+                    |pages|::release_plain(move prior);
+                    true
+                },
+                |pages|::ZeroedAllocation::<T>::Failed -> false
+            }
+        },
+        false -> true
+    };
+    enough
+}
+
+machine same_pages(
+    selection: @Selection,
+    view: Window
+) -> bool8 {
+    selection.process_id == view.process_id && selection.handle == view.handle && selection.revision == view.revision
+}
+
+public machine current(
+    selection: @Selection,
+    view: Window
+) -> bool8 {
+    view.selected && same_pages(selection, view) && selection.base == view.base && selection.length > 0 && view.first == selection.first && view.last == selection.last
+}
+
+// Both viewers refresh only the chunks in their visible windows. A
+// selection can span any number of old windows without issuing reads.
+public machine update(
+    selection: @mutable Selection,
+    view: Window,
+    contents: @[u8],
+    prefixes: @[u64],
+    refreshed: bool8,
+    options: |interpretation|::PreviewOptions,
+    preview: @mutable |interpretation|::Preview
+) -> bool8
+    reaches |vm|::OsPageMemory
+    crashes? Trap
+{
+    let changed: bool8 = !same_pages(selection, view);
+    match changed {
+        true -> reset(selection, view),
+        false -> {}
+    };
+    let store: bool8 = (refreshed || changed) && view.length > 0;
+    let saved: bool8 = !store || |history|::remember(@mutable selection.chunks, view.base, view.start, view.length, contents, prefixes);
+    let valid: bool8 = view.selected && view.first <= view.last && view.last < view.size && view.last -| view.first < MAX_SELECTION_BYTES;
+    let local: bool8 = view.first >= view.start && view.last -| view.start < view.length;
+    let touched: bool8 = store && view.start <= view.last && view.first -| view.start < view.length;
+    let retained: bool8 = match {
+        !saved -> {
+            reset(selection, view);
+            false
+        },
+        !valid || local -> {
+            selection.length = 0;
+            false
+        },
+        !touched && current(selection, view) -> true,
+        _ -> assemble(selection, view.base, view.first, view.last, options, preview)
+    };
+    retained
+}
+
+machine assemble(
+    selection: @mutable Selection,
+    base: u64,
+    first: u64,
+    last: u64,
+    options: |interpretation|::PreviewOptions,
+    preview: @mutable |interpretation|::Preview
+) -> bool8
+    reaches |vm|::OsPageMemory
+{
+    let start: u64 = first / |window|::CHUNK_BYTES *| |window|::CHUNK_BYTES;
+    let chunks: u64 = (last -| start) / |window|::CHUNK_BYTES +| 1;
+    let length: u64 = chunks *| |window|::CHUNK_BYTES;
+    let ready: bool8 = reserve::<u8>(@mutable selection.contents, length) && reserve::<u64>(@mutable selection.prefixes, chunks);
+    let contents: @mutable [u8] = |pages|::as_mut_slice(@mutable selection.contents);
+    let prefixes: @mutable [u64] = |pages|::as_mut_slice(@mutable selection.prefixes);
+    let gathered: bool8 = ready && length <= contents.length && chunks <= prefixes.length && |history|::gather(
+        @selection.chunks,
+        base,
+        start,
+        @mutable contents[0..length],
+        @mutable prefixes[0..chunks]
+    );
+    match gathered {
+        true -> {
+            selection.start = start;
+            selection.base = base;
+            selection.length = length;
+            selection.first = first;
+            selection.last = last;
+            |interpretation|::preview(preview, contents, prefixes, |window|::CHUNK_BYTES, start, length, first, last, options);
+        },
+        false -> {
+            selection.length = 0;
+        }
+    };
+    gathered
+}

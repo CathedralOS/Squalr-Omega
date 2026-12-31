@@ -68,8 +68,7 @@ and upstream.json.
   Support remaining field types and live value updates in Struct
   Viewer.
   Port the project store to macOS.
-  Add hex editing in F6. Lift the seek input and page limits and support
-  cached selections across visible windows.
+  Add hex editing in F6. Lift the seek input and page limits.
   Verify interactive terminal modes and resize events on macOS and
   ARM64 hosts.
 - **GUI.** Finish Output dispatch for the remaining commands.
@@ -108,7 +107,6 @@ and upstream.json.
   Move Memory Viewer reads off the event thread, lift the 64-page and
   module limits and enable Windows and macOS byte providers.
   Finish Memory Viewer editing and paste support.
-  Support long selections across cache windows.
   Finish Code Viewer editing, paste and breakpoint actions.
   Extend x86 instruction coverage and supply address-aware ARM, Thumb
   and PowerPC block disassembly with branch targets.

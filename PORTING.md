@@ -1758,9 +1758,19 @@ Escape clears the grid selection or cancels the active address or page input.
 The [copy shortcut](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/memory_viewer/memory_viewer_view.rs#L134-L148)
 uses the complete selected range. It formats each cached byte once, with
 `??` for gaps, into a page buffer sized for two digits per byte and one
-space per separator. Copy never reads additional target bytes. As a result,
-an address outside the current cache can appear as `??` even when Rust
-still holds its chunk. With no selection the clipboard stays unchanged.
+space per separator. Copy never reads additional target bytes. With no
+selection the clipboard stays unchanged.
+
+Memory Viewer and F6 share the engine session's selection cache. Like the
+[pinned desktop](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/memory_viewer/view_data/memory_viewer_view_data.rs#L1458-L1487)
+and [terminal](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/views/memory_viewer/pane_state.rs#L33-L55),
+they index visited chunks by page base and offset. A sparse table grows
+with visited chunks. Only a selection extending outside the grid's
+current window needs a contiguous buffer for interpretation and copy.
+A fresh page query or a change of process clears the table. Rust can
+retain a previous sample after a read fails. The port discards the
+unreadable suffix on each refresh to keep the grid and selection in
+agreement.
 
 The [vertical scrollbar](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/memory_viewer/memory_viewer_view.rs#L748-L757)
 tracks the first visible row. The software renderer snaps to whole
@@ -2390,10 +2400,10 @@ The terminal reads the visible 256-byte chunks and one neighboring chunk
 on either side through the same synchronous byte range reader as the
 desktop. The window refreshes every 500 ms and when its bounds change.
 Each chunk records its readable prefix. A failed refresh discards the
-previous bytes in that chunk. Rust retains per-page caches across page
-changes. Omega keeps the current window in session pages and reloads on a
-page change. Closing a process or changing its ID or handle invalidates
-the cache and pending seek even when F6 is hidden.
+previous bytes in that chunk. Returning to a page refreshes the visible
+window and preserves the other cached chunks for interpretation. Closing
+a process or changing its ID or handle invalidates the cache and pending
+seek even when F6 is hidden.
 
 The engine currently returns up to 64 pages and 64 modules. Seek drafts
 hold 256 bytes. On short terminals the grid takes precedence over the
@@ -2403,9 +2413,9 @@ summary. Hex editing remains unported.
 shares the desktop byte decoder. The terminal shows up to 16 hex bytes,
 six array elements and 32 characters of escaped UTF-8. The desktop keeps
 its eight-element and 80-character previews and its pointer row. Both
-escape NUL as `\0` so a zero byte stays visible. If the selection extends
-outside the current cache, unavailable bytes appear as `??` and numeric
-rows are withheld. The terminal preserves the selected label across
+escape NUL as `\0` so a zero byte stays visible. Unavailable bytes appear
+as `??` and numeric rows are withheld until all selected bytes are
+cached. The terminal preserves the selected label across
 refreshes, including the array length. Adding a typed row uses the lowest
 selected address, relative to its module when possible, and creates the
 item in the selected folder without an initial preview.
