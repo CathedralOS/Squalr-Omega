@@ -573,6 +573,13 @@ Repeated indices produce repeated rows. Missing and deleted indices are skipped.
 The Linux command driver checks the count and order of 65 returned rows
 from a 67-reference request against a supplied snapshot.
 
+On Linux, `results freeze -f -s 7 3` freezes the selected results.
+Omit `-f` to unfreeze them. Use
+`results set-property -f value -v '77;decimal;' -s 7 3` to write a value.
+Both commands accept selections beyond 64 references. The freeze registry
+still holds up to 64 distinct addresses and reports failed references in
+request order.
+
 Build Rust `squalr-cli` from the exact revision in [upstream.json](upstream.json)
 with its pinned toolchain and lockfile. Set `RUST_CLI` to the absolute path
 of that binary. The native verifier runs 91 checks per CLI with the controlled

@@ -3479,11 +3479,16 @@ borrow a request-sized array for a single command. The engine skips
 missing and deleted indices and retains each resolved row through both
 JSON passes. The reply carries the rows in
 `scan_results_refresh_response.scan_results` without page metadata.
-The CLI sizes refresh storage from the option value count. As in the
+
+The CLI and desktop Output prompt size their reference storage from
+the option value count. As in the
 [pinned Rust parser](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/commands/command_line/scan_results.rs),
-`-r` and `--scan-result-refs` accept repeated decimal indices. The CLI
-and desktop Output prompt retain the decoded selection until dispatch
-returns, even if the expanded command text was released earlier.
+all four commands accept repeated decimal indices with `--scan-result-refs`.
+Refresh uses `-r`. Delete, Freeze and SetProperty use `-s`.
+The decoder checks the entire list before dispatch and lends only the
+initialized references to one command. The references stay valid after
+the expanded text is released. The desktop Output session currently
+executes Delete and reports the other result commands as unavailable.
 
 The CLI follows the [pinned handlers](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-cli/src/response_handlers/scan_results/mod.rs).
 List logs each result at Info. An empty list produces no output.
@@ -3504,10 +3509,9 @@ Windows CLI and HTTP still reject target edits at dispatch. The native
 HTTP tests use a supplied snapshot for the stored result dispatcher
 and supplied memory for the shared edit executors.
 
-The CLI sizes `Delete` storage from the argument count, including
-repeated `-s` and `--scan-result-refs` options. The HTTP decoder keeps
-up to 64 references inline. For larger requests it validates the complete
-array before allocating and decoding the IDs for synchronous dispatch.
+The HTTP decoder keeps up to 64 references inline. For larger requests
+it validates the complete array before allocating and decoding the IDs
+for synchronous dispatch.
 The terminal and desktop borrow the selected handles for a single deletion.
 The snapshot's range and filter limits still apply to the pending edits.
 
