@@ -2518,8 +2518,7 @@ children to precede their parent in the manifest. A single synthetic
 `project_items` root is hidden only when it has children. On Linux, Space calls the
 same activation executor as the CLI. Numeric address targets use the
 engine's freeze handler. Address and pointer rows start with the stored
-freeze value or `??`, matching the initial Rust tree. Pointer targets and
-live previews from virtual snapshots are pending.
+freeze value or `??`, matching the initial Rust tree.
 
 The session's [virtual snapshot resolver](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-session/src/virtual_snapshots/virtual_snapshot_resolver.rs)
 accepts one read response at a time. Within a refresh, completed rows
@@ -2530,12 +2529,27 @@ response. An unresolved pointer ends its path in `??` and has neither.
 The session publishes a complete batch against the version that started
 it. A query change during a refresh leaves another refresh due.
 
-Each snapshot still holds 16 queries with IDs of up to 128 bytes.
+Each snapshot holds 16 queries. Query IDs can contain a full 512-byte
+project item path.
 Stored pointers support eight offsets and little-endian widths of
 three, four or eight bytes when the corresponding layout is registered.
 The read request allows a 256-byte module name. The resolver skips a
-read that would truncate the name. The desktop and TUI still need to
-schedule these reads and apply their results to the visible rows.
+read that would truncate the name.
+
+While Project Explorer is visible, the desktop schedules visible rows
+and the selection, including selected rows outside the viewport. The
+controller visits up to 16 queries per event loop pass. Reads run
+synchronously on the UI thread. The configured interval is clamped
+to 50–5000 ms. The live provider runs on Linux. Desktop checks also run
+on Windows with a supplied byte source. Both sources read the requested
+field width within the engine's 64-byte field limit.
+
+The preview uses the first field of the resolved layout, limits arrays
+to four elements and decodes the first instruction for instruction items.
+The tree owns the formatted text, evaluated pointer path and bytes for
+the Details Viewer format menu. Detaching or changing processes clears
+samples. Saved values and freeze targets stay intact. Symbolic pointer
+links and big-endian chains still need support in the snapshot resolver.
 
 On Linux and Windows the tree uses the name editor for new folders and scans
 the target's children for the first free name in the sequence
