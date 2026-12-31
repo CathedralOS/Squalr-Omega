@@ -2558,8 +2558,11 @@ it. A query change during a refresh leaves another refresh due.
 
 Each snapshot holds 16 queries. Query IDs can contain a full 512-byte
 project item path.
-Stored pointers support eight offsets and little-endian widths of
-three, four or eight bytes when the corresponding layout is registered.
+Stored pointers support eight offsets. Each step uses the declared 24-,
+32- or 64-bit unsigned type with its byte order, provided that layout
+is registered. As in the [pinned resolver](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-session/src/virtual_snapshots/virtual_snapshot_resolver.rs#L194-L222),
+a short read fails the step. The cache distinguishes little-endian and
+big-endian pointers at the same address.
 The read request allows a 256-byte module name. The resolver skips a
 read that would truncate the name.
 
@@ -2576,7 +2579,7 @@ to four elements and decodes the first instruction for instruction items.
 The tree owns the formatted text, evaluated pointer path and bytes for
 the Details Viewer format menu. Detaching or changing processes clears
 samples. Saved values and freeze targets stay intact. Symbolic pointer
-links and big-endian chains still need support in the snapshot resolver.
+links still need support in the snapshot resolver.
 
 On Linux and Windows the tree uses the name editor for new folders and scans
 the target's children for the first free name in the sequence

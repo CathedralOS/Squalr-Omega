@@ -365,7 +365,9 @@ The virtual snapshot check drives a session with supplied memory read
 responses. It checks that two types at one address stay distinct, shared
 reads retain each row's ID and pointer path, and a failed read leaves the
 next row available. It also checks that a changed field or pointer offset
-triggers a refresh. No running target is required.
+triggers a refresh. It decodes 24-, 32- and 64-bit pointers in both byte
+orders, rejects short reads and checks that changing only the byte order
+invalidates a cached result. No running target is required.
 
 ```sh
 omega build --profile virtual_snapshot --build-dir build/virtual-snapshot squalr-tests/build.omg
@@ -2706,10 +2708,10 @@ collapsed folder, individual checkboxes, a mixed selection and more than
 It drives the preview timer with supplied memory, checks the selected
 item in Details Viewer and covers unreadable memory and detachment.
 The offscreen selection spans several reads and includes an array,
-an instruction and a pointer. The same fixture checks a 96-row project
-list with all previews, an empty filter and selected paths. It verifies
-that an unreadable pointer reports the failed step, that a pointer with
-an unknown type still shows its path and that the stored values survive
+an instruction and pointers in both byte orders. The same fixture checks
+a 97-row project list with all previews, an empty filter and selected paths.
+An unreadable pointer reports the failed step. A pointer with an unknown
+type still shows its path. The check verifies that stored values survive
 each request.
 Run it in a fresh directory. It refuses to reuse `scan_project_check`.
 On Windows, run `build\desktop-scan-project\squalr.exe` from that directory

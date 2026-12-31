@@ -91,7 +91,7 @@ and upstream.json.
   the reader has timed out or Squalr has closed.
   Verify live editor copy and paste on Windows and macOS.
   Move Project Explorer reads off the desktop event thread. Resolve
-  symbolic links and big-endian pointers in virtual snapshots.
+  symbolic links in virtual snapshots.
   Verify native folder selection on macOS and KDialog fallback on Linux.
   Test export folder opening in the Linux and macOS desktop sessions.
   Add Struct Viewer runtime properties.
