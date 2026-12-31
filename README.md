@@ -535,6 +535,13 @@ Restart the CLI, run `project open -n Sample`, then `pi list` and
 `ps list`. Look for `Points.json`, the `example` module and the
 two-field `Stats` layout.
 
+To activate an item, copy its path from `pi list` and run
+`pi activate -p '<stored path>' -a`. Omit `-a` to deactivate it. A folder
+includes every descendant. Windows accepts both `/` and `\` as path
+separators. Activation lasts until the project closes. Windows reports
+failed freeze requests for live addresses. The item stays active even
+when the freeze fails.
+
 ### Linux CLI comparison
 
 The Linux CLI links against GLib, GObject, GIO and GdkPixbuf. It works
@@ -1170,8 +1177,7 @@ also show the saved path beside the name when there is room. Hover over
 the row to read its name and path in a tooltip that can extend beyond
 the pane. A missing value appears as `??` unless the row is an instruction,
 which stays blank.
-These previews come from the project file. Double-clicking the value
-selects the item without starting a rename.
+Double-clicking the value selects the item without starting a rename.
 
 Choose the **+** button and then **New Address** or **New Folder**. The new
 item goes inside the selected folder, beside the selected file, or at
@@ -2848,7 +2854,10 @@ four items. It then changes the supplied bytes and checks timed previews
 for a collapsed folder, a three-row viewport and a hidden selection. It
 also checks unreadable memory, detachment, reattachment and tree reload.
 Expect `value=73` on the three visible rows and the same value in
-Struct Viewer. The check writes terminal escape sequences.
+Struct Viewer. The check also presses Space on a single item and a
+collapsed folder, rejects a stale selection and verifies that reopening
+clears activation. Look for `Activated. Failed freeze targets=4` after
+detaching. The check writes terminal escape sequences.
 
 To check navigation without changing saved settings, start on Project
 Workspace, press Tab to focus Output and press `+`. Check that
@@ -3034,9 +3043,10 @@ clear the staged item. A refused move leaves it staged for another try.
 If Windows moved the item but could not save the new order, reopen the
 project to check its contents.
 
-On Linux, Space toggles activation for the selection and its descendants. The
-checkboxes show activation even when a freeze fails. Check the status
-line for failed targets.
+On Windows and Linux, press Space to toggle the selected item and all
+its descendants, including those in collapsed folders. The checkboxes
+show activation even when a freeze fails. Check the status line for the
+number of failed targets. Live freezing requires the Linux memory provider.
 
 Struct Viewer on Windows and Linux starts with the selected field's
 current value. Type to append, use Backspace to remove one Unicode

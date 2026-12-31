@@ -56,8 +56,7 @@ and upstream.json.
 - **CROSS-HOST-NATIVE-TARGETS.** Connect the remaining Windows CLI command
   groups, including live scans, fresh process values, result edits, pointer scan
   start and validation, memory, patches
-  and debugger commands. Support item activation, live writes and
-  symbol plugin actions.
+  and debugger commands. Support live writes and symbol plugin actions.
   Run the CLI on Windows ARM64.
   Verify settings storage, TUI persistence and the default project root
   with and without `HOME` on native macOS.
@@ -69,7 +68,7 @@ and upstream.json.
   Output and Project Explorer.
   Support remaining field types and live value updates in Struct
   Viewer. Add memory and code viewer commands for items and symbols.
-  Port activation to Windows and the project store to macOS.
+  Port the project store to macOS.
   Clear memory and code viewer state on process changes as those
   panes come online.
   Verify interactive terminal modes and resize events on macOS and
