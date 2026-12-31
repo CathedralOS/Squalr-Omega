@@ -69,8 +69,7 @@ and upstream.json.
   Output and Project Explorer.
   Support remaining field types and live value updates in Struct
   Viewer. Add memory and code viewer commands for items and symbols.
-  Connect live item previews to virtual snapshots. Port activation to
-  Windows and the project store to macOS.
+  Port activation to Windows and the project store to macOS.
   Clear memory and code viewer state on process changes as those
   panes come online.
   Verify interactive terminal modes and resize events on macOS and
