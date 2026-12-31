@@ -360,6 +360,17 @@ on Windows and under `/tmp` on Unix. The full `squalr-tests` executable
 also creates `squalr_portable_settings` in the same location. Both tests
 refuse to reuse existing directories. Run one copy at a time per location.
 
+The virtual snapshot check drives a session with supplied memory read
+responses. It checks that two types at one address stay distinct, shared
+reads retain each row's ID and pointer path, and a failed read leaves the
+next row available. It also checks that a changed field or pointer offset
+triggers a refresh. No running target is required.
+
+```sh
+omega build --profile virtual_snapshot --build-dir build/virtual-snapshot squalr-tests/build.omg
+./build/virtual-snapshot/squalr_virtual_snapshot
+```
+
 The Linux command storage profile supplies eight zero bytes to a standalone
 engine. It checks that unused buffer slots contribute no results and that
 two successive validations preserve the session after each call releases
