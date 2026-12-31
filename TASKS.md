@@ -66,7 +66,7 @@ and upstream.json.
   summaries and entry lists beyond Plugins, Settings, Process Selector,
   Output and Project Explorer.
   Support remaining field types and live value updates in Struct
-  Viewer. Add memory and code viewer commands for items and symbols.
+  Viewer. Add Code Viewer commands for items and symbols.
   Port the project store to macOS.
   Add hex editing in F6. Lift the seek input and page limits and support
   cached selections across visible windows.

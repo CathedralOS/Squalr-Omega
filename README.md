@@ -2905,10 +2905,11 @@ Struct Viewer. The check also presses Space on a single item and a
 collapsed folder, rejects a stale selection and verifies that reopening
 clears activation. Look for `Activated. Failed freeze targets=4` after
 detaching. The check removes and remaps a symbol in memory. The selected
-preview must clear and then show the new value. Finally it adds a `u16`
-from Memory Interpretation and verifies the type, folder and module
-offset after reopening the project. The check writes terminal escape
-sequences.
+preview must clear and then show the new value. It opens the item and
+the symbol in Memory Viewer and verifies their distinct positions and
+bytes. Finally it saves a `u16` from Interpretation and checks the type,
+folder and module offset after reopening the project. The check writes
+terminal escape sequences.
 
 To check navigation without changing saved settings, start on Project
 Workspace, press Tab to focus Output and press `+`. Check that
@@ -3046,6 +3047,12 @@ item tree. Up and Down wrap through visible items. Home and End jump to
 the first and last item. Right or `l` expands a directory. Left or `h`
 collapses it or selects the visible parent. Press `r` to refresh from the
 running engine or `c` to close the project and return to the list.
+
+Press `o` on an address item or a symbol claim to jump to **Memory
+Viewer**. The viewer selects the nearest mapped byte. An address item
+uses the first offset in its chain. If that offset is symbolic, open
+the claim from the symbol list to jump to the symbol itself. F1 takes
+you back to the project.
 
 With a process open on Linux, the TUI refreshes the values of visible
 items and the selected item at the project read interval. Unreadable
