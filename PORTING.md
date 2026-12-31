@@ -2405,9 +2405,12 @@ window and preserves the other cached chunks for interpretation. Closing
 a process or changing its ID or handle invalidates the cache and pending
 seek even when F6 is hidden.
 
-The engine currently returns up to 64 pages and 64 modules. Seek drafts
-hold 256 bytes. On short terminals the grid takes precedence over the
-summary. Hex editing remains unported.
+The seek editor keeps the full draft as it grows and displays its trailing
+digits on narrow terminals. As in the pinned parser, the value must fit
+in an unsigned 64-bit address. Leading zeroes do not count toward overflow.
+The engine currently returns up to 64 pages and 64 modules. On short
+terminals the grid takes precedence over the summary. Hex editing remains
+unported.
 
 [Memory Interpretation](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/views/memory_interpretation/pane_state.rs#L145-L315)
 shares the desktop byte decoder. The terminal shows up to 16 hex bytes,

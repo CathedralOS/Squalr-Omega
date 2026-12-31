@@ -2801,7 +2801,8 @@ Use the arrow keys or Page Up and Page Down to move. Hold Shift to
 extend a selection. Ctrl+A selects up to 2 MiB on the page. Escape
 clears the selection. Press `g` or `/` to seek, Ctrl+U to clear the
 address, then type hexadecimal digits with an optional `0x` prefix.
-Enter goes to the closest mapped byte. Escape cancels.
+Enter goes to the closest mapped byte. If the address exceeds 64 bits,
+the input stays open so you can correct it. Escape cancels.
 
 Tab to **Interpretation** to see the range, byte count, hex, UTF-8
 and numeric values for the selection. Use Up, Down, Home and End to
