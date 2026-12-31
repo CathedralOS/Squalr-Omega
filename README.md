@@ -2769,11 +2769,19 @@ clears the selection. Press `g` or `/` to seek, Ctrl+U to clear the
 address, then type hexadecimal digits with an optional `0x` prefix.
 Enter goes to the closest mapped byte. Escape cancels.
 
+Tab to **Interpretation** to see the range, byte count, hex, UTF-8
+and numeric values for the selection. Use Up, Down, Home and End to
+choose a row. Press `r` to refresh. The hex row marks missing bytes with
+`??` and the pane hides typed values. With a project open, press Enter
+or `a` on a `+` row to save the selection in the current project folder.
+An array keeps its full type and length even when the preview shows
+only the first six values.
+
 Run `omega build --profile memory_check --build-dir build/tui-memory squalr-tui/build.omg`
 and launch `build/tui-memory/squalr_tui` with the platform's executable
 suffix. The check uses supplied pages on Windows and Linux. It prints
-the terminal grid and `PASS terminal memory viewer`. Interactive live
-memory on Windows and macOS still needs a native provider.
+the grid, interpretations and `PASS terminal memory viewer`. Interactive
+live memory on Windows and macOS still needs a native provider.
 
 Press Tab or Shift+Tab to focus **Output** on any workspace. The pane
 shows the latest session messages with their log levels. Press `r` to
@@ -2896,9 +2904,11 @@ Expect `value=73` on the three visible rows and the same value in
 Struct Viewer. The check also presses Space on a single item and a
 collapsed folder, rejects a stale selection and verifies that reopening
 clears activation. Look for `Activated. Failed freeze targets=4` after
-detaching. Finally the check removes and remaps a symbol in memory.
-The selected preview must clear and then show the new value. The check
-writes terminal escape sequences.
+detaching. The check removes and remaps a symbol in memory. The selected
+preview must clear and then show the new value. Finally it adds a `u16`
+from Memory Interpretation and verifies the type, folder and module
+offset after reopening the project. The check writes terminal escape
+sequences.
 
 To check navigation without changing saved settings, start on Project
 Workspace, press Tab to focus Output and press `+`. Check that
