@@ -3695,6 +3695,15 @@ fields and rejects repeated known fields and extra enum tags. Missing
 and null settings leave values unchanged. `false` and `0` are explicit
 updates. Result page size must fit Rust's `u32`.
 
+The [pinned scan responses](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/commands/scan/scan_response.rs)
+nest each result under its variant and response field. New and Reset
+return `scan_new_response` and `scan_reset_response`. CollectValues and
+ElementScan include `scan_results_metadata` in `scan_value_collector_response`
+and `element_scan_response` respectively. A delivered command can report
+`success: false` inside a successful HTTP reply. The registry catalog is
+null. The port's SuppliedBytes extension keeps both counts directly on
+its response.
+
 Results `List` and `Query` require a `u64` page index. An omitted or null
 `data_type_filters` selects all types. An empty array selects no rows.
 Counts by type and total collected bytes describe the whole snapshot in

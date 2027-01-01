@@ -272,6 +272,9 @@ required flags, numeric bounds and a 132-ID icon request. The native
 entry checks complete replies for all four process commands, including
 an RGBA image and a missing icon. It verifies the response headers for
 success and error replies against the pinned HTTP server.
+Scan reply tests check every variant, including 64-bit counts and the
+supplied-byte extension. The native entry compares the complete reply
+for a failed collection in both inline and allocated buffers.
 The native entry registers two tasks and checks that cancellation removes
 only the exact ID. A 257-byte request leaves its 256-byte prefix registered.
 It compares complete error bodies for nested project modules, layout

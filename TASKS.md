@@ -28,7 +28,7 @@ and upstream.json.
   edits.
   Support result values wider than eight bytes in HTTP pages.
   Lift the registry's 256-byte limit on data type icon IDs.
-  Serialize the remaining memory, scan and pointer scan HTTP responses
+  Serialize the remaining memory and pointer scan HTTP responses
   beyond the fixed buffers. Preserve an icon supplied by an opened
   process in Open, Close and plugin replies and in process change events.
   Support asynchronous HTTP event delivery beyond the session's 64-event
