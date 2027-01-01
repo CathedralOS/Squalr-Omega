@@ -1262,11 +1262,12 @@ the saved values. Preview reads never change the project on disk.
 
 To inspect an array, select a single address or pointer item and
 choose **Open in Memory Viewer** on its **Value** row in Details
-Viewer. You can also focus the row and press Enter. The viewer uses
-the latest preview location and the full array length. For example,
-`u16[5]` selects ten bytes even though the preview shows four elements.
-The highlight stops at the page boundary or 2 MiB. If you see
-**Retry**, check the process and pointer path in Project Explorer.
+Viewer. You can also focus the row and press Enter. The viewer follows
+the pointer when you open the array, even if it has moved since the
+last preview. A `u16[5]` selects ten bytes even though the preview
+shows four elements. The highlight stops at the page boundary or
+2 MiB. If the pointer is unreadable, the previous selection stays
+intact. Choose **Retry** to check the pointer again immediately.
 
 Use the checkbox beside an item to toggle activation. Clicking a selected
 row's checkbox applies its new state to all selected rows in the expanded
@@ -2742,9 +2743,10 @@ It drives the preview timer with supplied memory, checks the selected
 item in Details Viewer and covers unreadable memory and detachment.
 The offscreen selection spans several reads and includes an array,
 an instruction and pointers in both byte orders. The check opens
-absolute, module-relative and pointer arrays and rejects stale
-and unresolved locations. The same fixture checks
-a 102-row project list with all previews, an empty filter and selected paths.
+absolute, module-relative and pointer arrays. It moves a pointer
+between preview updates, checks failed lookups and retries, and
+rejects stale process handles. The same fixture checks a 102-row
+project list with all previews, an empty filter and selected paths.
 A 64-offset pointer reports its final value and a 648-byte path in the tree
 and the item list. Other rows resolve a named address and a named pointer
 offset through the project catalog. A missing symbol leaves a blank value.

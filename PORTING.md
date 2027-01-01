@@ -2688,12 +2688,13 @@ samples. Saved values and freeze targets stay intact.
 For one selected address or pointer array, Details Viewer uses the
 [declared element size and count](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/struct_viewer/struct_viewer_view.rs#L806-L820)
 to open Memory Viewer. Instruction types keep their separate presentation.
-[Rust resolves the pointer on activation](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/struct_viewer/struct_viewer_view.rs#L676-L705).
-The port uses the location from the latest project preview so that
-the button opens the bytes the user saw. A pointer can move between
-refreshes. A failed pointer lookup clears the location. The action
-rechecks the process handle, project selection and symbol generation,
-then resolves the module against a fresh page list.
+As in [Rust](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/struct_viewer/struct_viewer_view.rs#L676-L727),
+activation resolves the current item after checking the process handle,
+project selection and symbol generation. Direct addresses need only a
+fresh page list. A pointer uses the existing snapshot reader with an
+empty field list. This reads just the pointer chain, discards cached
+hops and leaves the periodic preview alone. A failed lookup preserves
+the previous selection. Retry resolves the target again immediately.
 
 For an address item, the desktop, terminal and list command resolve the
 root and every named offset in a private copy of the target. As in
