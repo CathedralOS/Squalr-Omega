@@ -1855,6 +1855,22 @@ branch targets yet. Unsupported encodings in those plugins appear as
 `??`. The two viewers share the same Linux, page count and synchronous
 read limitations. Code editing and debugger actions are pending.
 
+The [Debugger Trace pane](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/debugger_trace/debugger_trace_view.rs)
+uses the engine's active sessions. It keeps the [Rust ordering and selection keys](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/debugger_trace/view_data/debugger_trace_view_data.rs).
+When a session changes, the pane copies just the fields needed to draw
+each row. Register snapshots stay in the engine. The session service
+currently holds 16 sessions with 16 records each. Reading those groups
+directly avoids truncating the entire view to the list command's first
+16 records. A revision on the trace store tracks new and repeated hits
+even when the event queue is full or another listener drains it.
+Reopening the tab refreshes the groups.
+
+Pause, resume and stop call the in-process engine synchronously by
+session ID. The desktop still lacks the attach prompt, native trace
+collection, live value previews, type and format pickers and row context
+actions. The Value column shows `??` for unavailable previews and stays
+blank for an instruction trace without an accessed address.
+
 On Windows and Linux the desktop Process Selector uses the same process
 list executors as the TUI. The [pinned toolbar](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/process_selector/process_selector_toolbar_view.rs)
 offers Refresh and Windowed. The [28-point process rows](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/process_selector/process_entry_view.rs)
