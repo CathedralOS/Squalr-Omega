@@ -2522,6 +2522,12 @@ to resize columns across sessions. Instructions without text show their
 bytes. The Address column shows the accessed address when available,
 otherwise the instruction address.
 
+Double-click a trace row or right-click it and choose **Add to Project**.
+With the row selected, Enter adds it and Shift+F10 opens the menu.
+Project Explorer selects the new item in the current folder. A row with
+an accessed address creates an `i32` data item. Other rows with a known
+instruction address save the instruction and its preview.
+
 The pane displays sessions already in the engine. Starting a live trace
 from the desktop and reading live values are still pending. A value of
 `??` means no preview is available.
@@ -2753,8 +2759,10 @@ code 0 on success.
 
 The Debugger Trace check supplies two sessions to the engine and draws
 the pane offscreen. It checks row ordering, selection after a refresh,
-scrolling, column resizing, pause, resume and stop. It runs without a
-target process on Linux and Windows.
+scrolling, column resizing, pause, resume and stop. It also exercises the
+docked window and reopens a project to verify the items it saved. Run
+the executable from a directory without an existing `trace_project_check`
+folder. It uses supplied records on Linux and Windows.
 
 ```sh
 omega build --profile desktop_trace_check --build-dir build/desktop-trace squalr/build.omg

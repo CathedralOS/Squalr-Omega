@@ -1867,9 +1867,19 @@ Reopening the tab refreshes the groups.
 
 Pause, resume and stop call the in-process engine synchronously by
 session ID. The desktop still lacks the attach prompt, native trace
-collection, live value previews, type and format pickers and row context
-actions. The Value column shows `??` for unavailable previews and stays
-blank for an instruction trace without an accessed address.
+collection, live value previews and type and format pickers. The Value
+column shows `??` for unavailable previews and stays blank for an
+instruction trace without an accessed address.
+
+The [trace project action](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/debugger_trace/debugger_trace_view.rs#L1209-L1316)
+uses the selected folder and the engine's address resolver. It saves a
+module offset when possible. An accessed address takes precedence over
+the instruction address and creates an `i32` item named after the offset
+or absolute address. Instructions use the architecture on the record,
+then the opened process architecture, then the unknown 64-bit default.
+Their preview uses the same text or hexadecimal bytes as the row. The
+trace action rejects names over the project's 256-byte limit. The menu closes when its
+target disappears. The Rust patch and restore actions remain pending.
 
 On Windows and Linux the desktop Process Selector uses the same process
 list executors as the TUI. The [pinned toolbar](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/process_selector/process_selector_toolbar_view.rs)
