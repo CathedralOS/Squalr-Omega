@@ -3065,7 +3065,9 @@ first for a new list and then for at least 65 entries. It filters down to
 the last allocated row, verifies that the first project path remains intact
 and releases the allocation. It also checks Struct Viewer display formats
 after a refresh, a field reorder and a change of field type. It needs no
-saved projects. Exit code 0 means all checks passed.
+saved projects. It also checks the Info panel's project path with Windows
+and POSIX separators, repeated slashes and Unicode names. Exit code 0
+means all checks passed.
 
 To run the same check under Psi, use Omega with the
 [standalone exit fix](https://github.com/CathedralOS/Omega/pull/24921).
@@ -3168,7 +3170,11 @@ Windows uses the same `project_settings.json` and Documents fallback as
 the desktop. The macOS TUI still reports the project list as unavailable.
 
 On Linux and Windows, press Enter or `o` to open the selected project's
-item tree. Up and Down wrap through visible items. Home and End jump to
+item tree. The Info panel shows the active project name and folder on
+every page. Long paths show the last two folders, as in
+`[PROJ] Game | .../projects/Game.`
+
+Up and Down wrap through visible items. Home and End jump to
 the first and last item. Right or `l` expands a directory. Left or `h`
 collapses it or selects the visible parent. Press `r` to refresh from the
 running engine or `c` to close the project and return to the list.
