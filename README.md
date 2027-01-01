@@ -274,8 +274,11 @@ The order tests include a registered plugin after 65 unknown IDs.
 The process command tests cover escaped names, absent and empty filters,
 required flags, numeric bounds and a 132-ID icon request. The native
 entry checks complete replies for all four process commands, including
-an RGBA image and a missing icon. It verifies the response headers for
-success and error replies against the pinned HTTP server.
+an RGBA image and a missing icon. It checks supplied icons in Open,
+Close and all three plugin replies, then replays two process changes
+after releasing the original pixels. A truncated second image must leave
+the batch queued for retry. The entry also checks the response headers
+for success and error replies against the pinned HTTP server.
 Scan reply tests check every variant, including 64-bit counts and the
 supplied-byte extension. The native entry compares the complete reply
 for a failed collection in both inline and allocated buffers.
