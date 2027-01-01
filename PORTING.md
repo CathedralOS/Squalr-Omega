@@ -1701,6 +1701,12 @@ to the same set-property command. As in Rust, the response carries no
 per-row status. The port immediately requests a fresh page to show the
 observed values. It shortens the empty field's hint as the column narrows.
 
+The [Rust results shortcuts](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/results/element_scanner_results_view.rs#L670-L685)
+use the window focus manager to keep Space and Delete out of text editors.
+The software desktop scopes these shortcuts to the results table. Space
+on a focused button activates that button. The page field keeps its draft
+until Enter commits it or Escape cancels it.
+
 The [row and selection freeze commands](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/element_scanner/results/view_data/element_scanner_results_view_data.rs#L1220-L1335)
 send the page's global handles and refresh the displayed state from the
 engine. A row checkbox leaves the selection alone. The action bar shows
