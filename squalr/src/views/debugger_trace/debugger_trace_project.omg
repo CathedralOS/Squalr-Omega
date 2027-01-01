@@ -1,0 +1,170 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {system}/virtual_memory/virtual_memory.omg as vm;
+use {squalr_engine}/src/squalr_engine.omg as engine;
+use {squalr_engine_session}/src/engine_privileged_state.omg as privileged;
+use {squalr_engine_api}/src/commands/project_items/create/project_items_create_request.omg as request;
+use {squalr_engine_api}/src/commands/project_items/create/project_items_create_response.omg as response;
+use {squalr_engine_api}/src/structures/memory/normalized_module.omg as modules;
+use {squalr_engine_api}/src/structures/processes/target_architecture.omg as architecture;
+use {squalr_engine_api}/src/utils/json_codec.omg as json;
+use src/views/debugger_trace/view_data/debugger_trace_view_data.omg as model;
+use src/views/debugger_trace/debugger_trace_entry_view.omg as entry;
+use src/views/project_explorer/project_explorer_view.omg as explorer;
+use src/views/project_explorer/project_selector/project_selector_view.omg as selector;
+use src/views/project_explorer/project_hierarchy/project_item_destination.omg as destination;
+use src/views/project_explorer/item_store.omg;
+
+// Resolve the selected record after the regular trace refresh. Never submit
+// the command twice or let a replacement at the same row inherit the action.
+public machine dispatch(
+    view: @mutable |model|::DebuggerTraceViewData,
+    engine: @mutable |engine|::SqualrEngine,
+    pane: @mutable |selector|::ProjectSelector
+) -> bool8
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation + |vm|::OsPageMemory
+    blocks?
+    terminates?
+    crashes? Abort
+    crashes? Trap
+{
+    let requested: bool8 = view.menu.requested;
+    view.menu.requested = false;
+    let current: bool8 = requested && view.initialized && view.revision == engine.engine_bindings.engine_privileged_state.debugger_service.trace_revision
+        && |model|::current_record(view);
+    let index: u64 = |model|::locate(view, view.selected);
+    let created: bool8 = match current && index < view.count && index < 16 && pane.tree.active && engine.engine_unprivileged_state.project_manager.has_opened_project {
+        true -> {
+            let row: u64 = view.selected -| view.groups[index].first -| 2;
+            match row < view.groups[index].count && row < 16 {
+                true -> blocks? create(@view.groups[index].rows[row], engine, pane),
+                false -> false
+            }
+        },
+        false -> false
+    };
+    created
+}
+
+machine create(
+    record: @|model|::Instruction,
+    engine: @mutable |engine|::SqualrEngine,
+    pane: @mutable |selector|::ProjectSelector
+) -> bool8
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation + |vm|::OsPageMemory
+    blocks?
+    terminates?
+    crashes? Abort
+    crashes? Trap
+{
+    let folder: |destination|::Directory = |destination|::selected(
+        @pane.tree,
+        @engine.engine_unprivileged_state.project_manager.opened_project.project_root_ref
+    );
+    let length: u64 = folder.length;
+    mutable command: |request|::ProjectItemsCreateRequest = |request|::project_items_create_request_new();
+    let valid: bool8 = folder.valid && length <= 512 && describe(record, @mutable engine.engine_bindings.engine_privileged_state, @mutable command);
+    let saved: bool8 = match valid && length <= 512 {
+        true -> {
+            |request|::project_items_create_request_set_parent_directory_path(@mutable command, @folder.path[0..length]);
+            let result: |response|::ProjectItemsCreateResponse = blocks? |item_store|::ItemStore::create(@mutable engine.engine_unprivileged_state, @command);
+            result.success && |explorer|::show_created(engine, pane, @result)
+        },
+        false -> false
+    };
+    saved
+}
+
+// The accessed address denotes data even when the record also has an
+// instruction address. Only instruction items get an initial preview.
+machine describe(
+    record: @|model|::Instruction,
+    state: @mutable |privileged|::EnginePrivilegedState,
+    command: @mutable |request|::ProjectItemsCreateRequest
+) -> bool8
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    terminates?
+{
+    let absolute: u64 = match record.accessed {
+        true -> record.accessed_address,
+        false -> record.address
+    };
+    mutable found: |modules|::NormalizedModule = |modules|::NormalizedModule { .. };
+    let mapped: bool8 = (record.accessed || record.addressed) && |privileged|::engine_privileged_state_resolve_address_to_module(
+        state,
+        absolute,
+        @mutable found
+    );
+    let length: u64 = found.module_name_len;
+    let relative: bool8 = mapped && length > 0 && length <= 256 && absolute >= found.base_region.base_address;
+    let address: u64 = match relative {
+        true -> absolute -| found.base_region.base_address,
+        false -> absolute
+    };
+    let instruction_set: |architecture|::TargetArchitecture = match {
+        record.has_architecture -> record.architecture,
+        state.has_opened_process -> state.opened_process.target_architecture,
+        _ -> |architecture|::TargetArchitecture::Unknown64Le
+    };
+    transition {
+        !record.accessed && !record.addressed -> false,
+        relative && length <= 256 -> populate(record, instruction_set, @found.module_name[0..length], address, command),
+        _ -> populate(record, instruction_set, "", absolute, command)
+    }
+}
+
+machine populate(
+    record: @|model|::Instruction,
+    instruction_set: |architecture|::TargetArchitecture,
+    module_name: @[u8],
+    address: u64,
+    command: @mutable |request|::ProjectItemsCreateRequest
+) -> bool8 {
+    mutable name: [u8; 512];
+    mutable writer: |json|::JsonWriter = |json|::json_writer_new(false);
+    match record.accessed {
+        true -> {
+            |request|::project_items_create_request_set_data_type_id(command, "i32");
+            |json|::json_writer_write_raw(@mutable writer, @mutable name[..], "Accessed ");
+        },
+        false -> {
+            let kind: @[u8] = |architecture|::target_architecture_get_instruction_data_type_id(@instruction_set);
+            |request|::project_items_create_request_set_data_type_id(command, kind);
+            mutable preview: [u8; 512];
+            let size: u64 = |entry|::instruction_text(record, @mutable preview);
+            match size <= 512 {
+                true -> {
+                    match size > 0 {
+                        true -> |json|::json_writer_write_raw(@mutable writer, @mutable name[..], @preview[0..size]),
+                        false -> |json|::json_writer_write_raw(@mutable writer, @mutable name[..], "Instruction")
+                    };
+                    |request|::project_items_create_request_set_initial_preview_value(command, @preview[0..size]);
+                },
+                false -> {}
+            };
+            |json|::json_writer_write_raw(@mutable writer, @mutable name[..], " ");
+            match module_name.length > 0 {
+                true -> {
+                    |json|::json_writer_write_raw(@mutable writer, @mutable name[..], module_name);
+                    |json|::json_writer_write_raw(@mutable writer, @mutable name[..], "+");
+                },
+                false -> {}
+            };
+        }
+    };
+    let fits: bool8 = !writer.overflowed && writer.cursor <= 256;
+    match fits {
+        true -> |entry|::hex(@mutable writer, @mutable name, address),
+        false -> {}
+    };
+    let count: u64 = writer.cursor;
+    let valid: bool8 = fits && count <= 256;
+    match valid && count <= 256 {
+        true -> {
+            |request|::project_items_create_request_set_address(command, address);
+            |request|::project_items_create_request_set_project_item_name(command, @name[0..count]);
+            |request|::project_items_create_request_set_module_name(command, module_name);
+        },
+        false -> {}
+    };
+    valid
+}
