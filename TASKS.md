@@ -108,7 +108,9 @@ and upstream.json.
   Finish Code Viewer editing, paste and breakpoint actions.
   Extend x86 instruction coverage and supply address-aware ARM, Thumb
   and PowerPC block disassembly with branch targets.
-  Implement Debugger Trace and Pointer Scanner.
+  Connect native trace producers and the attach prompt to Debugger Trace.
+  Add trace value previews with type and format controls, context actions
+  and lift the engine's per-session trace bounds. Implement Pointer Scanner.
   Connect live memory view instances to the session's active plugin ID.
   Support keyboard navigation in the remaining panes,
   IME composition and Linux, macOS and Windows ARM64 presentation.

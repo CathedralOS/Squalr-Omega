@@ -2515,6 +2515,17 @@ byte count. For example, a one-byte x64 instruction followed by a
 two-byte instruction becomes `i_x64[3]`. The first instruction supplies
 the initial preview.
 
+**Debugger Trace** lists active sessions by ID. The square stops a
+session. The neighboring button pauses or resumes collection. Click a
+row to select it, use the arrow keys to navigate, or drag the dividers
+to resize columns across sessions. Instructions without text show their
+bytes. The Address column shows the accessed address when available,
+otherwise the instruction address.
+
+The pane displays sessions already in the engine. Starting a live trace
+from the desktop and reading live values are still pending. A value of
+`??` means no preview is available.
+
 On Windows and Linux, **Process Selector** starts loading in the background
 when the desktop opens. Check **Windowed** to show only programs with windows.
 Click Refresh or press F5 to pick up changes. A spinner replaces the rows
@@ -2739,6 +2750,19 @@ omega build --profile desktop_code_check --build-dir build/desktop-code squalr/b
 
 On Windows, run `build/desktop-code/squalr.exe`. The check exits with
 code 0 on success.
+
+The Debugger Trace check supplies two sessions to the engine and draws
+the pane offscreen. It checks row ordering, selection after a refresh,
+scrolling, column resizing, pause, resume and stop. It runs without a
+target process on Linux and Windows.
+
+```sh
+omega build --profile desktop_trace_check --build-dir build/desktop-trace squalr/build.omg
+./build/desktop-trace/squalr
+```
+
+On Windows, run `build/desktop-trace/squalr.exe`. A successful run exits
+with code 0.
 
 On Linux and Windows, the project check saves a filtered range from the
 second page. It also submits Output commands with explicit result indices,
