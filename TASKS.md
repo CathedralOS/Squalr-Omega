@@ -16,8 +16,9 @@ and upstream.json.
   HTTP name resolution and listener bind failures. Lift remaining
   command-specific token limits, symbolic struct bounds and field error
   length limits.
-  Lift the five-comparison and four-type limits on element scan requests
-  and their per-type execution plans.
+  Lift the five-comparison limit on element scans and the four-type and
+  32-byte type ID limits on scan requests and per-type execution plans.
+  Match nested comparison diagnostics for HTTP element scan requests.
   Verify command-specific request construction against the pinned definitions.
   Keep HTTP health checks and socket deadlines responsive during long
   engine commands.
