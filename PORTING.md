@@ -261,9 +261,13 @@ the valid prefix of an incomplete scalar and leaving the next character
 for the following step. If expansion would exceed the 4,096-byte display
 buffer, the codec reports an error instead of returning a partial string.
 
-A string edit retains the original type identifier, including its flags,
-and stores the new UTF-8 bytes without appending a terminator. Type
-identifiers still have a 32-byte limit.
+The editors follow the [pinned string conversion](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/structures/data_types/built_in_types/primitive_data_type_string.rs#L15-L31)
+by encoding edits with the field's codec. The port also supports the
+UTF-16, Shift JIS and Windows-1252 types in Omega. Plain
+`string_utf16` uses little-endian code units. The editor preserves
+the type identifier and its flags, with no added terminator. An edit
+fails if a character has no representation or the encoded value exceeds
+4,096 bytes. Type identifiers still have a 32-byte limit.
 
 Names use the Project Explorer rename command. A batch retains the
 returned paths across project reloads and restores the selection after
@@ -2771,9 +2775,9 @@ index to the available formats. Selecting a nested field clears the
 choice for its name. Clearing item focus clears the history. These
 choices leave the project's saved preview settings unchanged.
 
-The editor supports UTF-8 strings, integers and floats in either byte
-order, fixed arrays of those numbers, and single `bool8` and `bool32`
-values. The pinned TUI submits decimal input with `ContainerType::None`.
+The editor supports UTF-8, UTF-16, Shift JIS and Windows-1252 strings,
+integers and floats in either byte order, fixed arrays of those numbers,
+and single `bool8` and `bool32` values. The pinned TUI submits decimal input with `ContainerType::None`.
 This port keeps the field’s numeric element count as the desktop does,
 so entering a single number cannot collapse an array. Backspace removes
 one scalar like Rust's `String::pop`. The pending line scrolls by

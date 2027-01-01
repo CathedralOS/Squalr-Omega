@@ -1728,6 +1728,12 @@ other properties leave its bytes intact. Saving a replacement string
 writes exactly the new UTF-8 text, without a terminator or any bytes
 that followed it.
 
+For UTF-16, Shift JIS and Windows-1252 fields, both viewers save your
+text in the field's original encoding. The editor rejects an edit if
+that encoding cannot represent a character or the encoded value would
+exceed 4,096 bytes. For example, you can save `€` in Windows-1252,
+but `😀` won’t fit that encoding.
+
 For an integer or floating-point array, enter the same number of values
 separated by commas or whitespace. For example, enter `1, -2.5, 0` for
 three decimal floats. Use decimal for negative integers. The hex and
@@ -2325,8 +2331,9 @@ bits before switching to hexadecimal. It checks that a shared edit
 refuses different array lengths and that entering one value for six
 leaves both files intact. It opens a shared null-terminated string with
 one click, replaces malformed UTF-8 and saves with the check mark.
-After reopening, it checks the saved text
-and the bytes of big-endian integers and floats on both files.
+It also saves an emoji in a UTF-16 caption. After reopening,
+it checks the saved bytes for both strings and for the big-endian
+integers and floats in both files.
 It also checks sibling reordering,
 nested and root drops, insertion across folders, moving a selection and
 refusing a name collision. It scrolls the item deletion list in a short
@@ -3148,7 +3155,8 @@ For Booleans, `]` cycles from words to binary, decimal, hexadecimal and
 back. All three numeric views show `1` or `0`. Boolean lists are read-only.
 Shift+Tab returns to the tree. A `string_utf8{null_terminated}` property displays
 only the text before its first zero byte. Saving it replaces the entire
-value with the new text.
+value with the new text. UTF-16, Shift JIS and Windows-1252 fields
+keep their encoding when you save them.
 
 On Linux and Windows, press `n` in the tree to create a folder in the
 selected directory or beside the selected file. Enter accepts the suggested
