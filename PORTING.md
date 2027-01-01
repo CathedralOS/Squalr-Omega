@@ -3062,6 +3062,12 @@ The Scan page size follows the pinned u32 input range before clamping to
 at the effective value when a file omits alignment. Linux, Windows
 and macOS load and save the executable-relative files.
 
+The Info panel reads the active project's directory from `ProjectInfo`
+on each draw. Like the [pinned session header](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/app/app_shell.rs#L197-L254),
+it replaces backslashes with slashes. With at most two nonempty path
+components it preserves all separators. Otherwise it displays `.../`
+and the last two components. The stored path stays unchanged.
+
 Blocks use the pinned workspace split percentages and the TuiTheme palette.
 The terminal renderer rounds cumulative pane boundaries to whole cells.
 The event loop checks for dimension changes after input and after a 100 ms
