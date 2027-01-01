@@ -3655,8 +3655,9 @@ The CLI decodes the pinned Rust `PrivilegedCommand` tags for process
 `Open`, `List`, `Icon` and `Close`, registry
 `GetMetadata` and `SetProjectSymbols`, plugin `List`, `SetEnabled` and
 `SetOrder`, trackable task `List` and `Cancel`, results `List`, `Query`,
-`Refresh`, `Freeze`, `SetProperty` and `Delete`,
-and `List` and `Set` in the general, memory and scan settings scopes.
+`Refresh`, `Freeze`, `SetProperty` and `Delete`, scan `New`, `Reset`,
+`CollectValues` and `ElementScan`, and `List` and `Set` in the general,
+memory and scan settings scopes.
 These requests enter the engine as typed commands. The text command form
 remains a port extension.
 
@@ -3694,6 +3695,16 @@ order. It records field positions in the body, ignores unknown object
 fields and rejects repeated known fields and extra enum tags. Missing
 and null settings leave values unchanged. `false` and `0` are explicit
 updates. Result page size must fit Rust's `u32`.
+
+The [pinned scan commands](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/commands/scan/scan_command.rs)
+select the operation by its enum tag. A field inside a Reset request can
+contain the string `New` without changing the operation. CollectValues
+and ElementScan require `data_type_refs` and preserve its order and
+duplicates. ElementScan also requires `scan_constraints`. Empty arrays
+are valid at the HTTP boundary. The port rejects requests with more
+than four types, type IDs outside 1 to 32 bytes, or more than five
+constraints. Invalid nested comparisons still receive a general
+constraint error.
 
 The [pinned scan responses](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/commands/scan/scan_response.rs)
 nest each result under its variant and response field. New and Reset
