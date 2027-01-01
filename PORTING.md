@@ -1279,7 +1279,7 @@ Details Viewer draft. Restoring text revalidates the draft or filters the
 list. Restoring only the selection leaves validation and previews alone.
 Undo never submits a command to write project data.
 
-The desktop uses the window package's AppKit backend ID to select
+The desktop uses Omega's AppKit backend ID to select
 `SUPER` for Command shortcuts and selection clicks. Wayland, X11 and
 Win32 use `CONTROL`. Single-line editors keep Control and Alt separate
 from that shortcut modifier, following egui 0.33.3's
@@ -1404,7 +1404,7 @@ or a further resize leaves the pending paint intact.
 
 The frame check and desktop use the same viewport selection. On Linux
 and macOS the viewport follows the client size reported by Omega's
-window package. One Wayland surface unit or AppKit point maps to one
+window backend. One Wayland surface unit or AppKit point maps to one
 layout unit. Squalr requests the pinned 512 × 256 minimum before the
 first frame. X11 uses `WM_NORMAL_HINTS` and Wayland uses
 `xdg_toplevel.set_min_size`. If the desktop chooses a smaller size,
@@ -2157,7 +2157,7 @@ file. Closing the maximized tab also restores the layout.
 
 The desktop requests the pinned [divider cursors](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/docking/docked_window_view.rs#L106-L148)
 and [drop feedback](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/docking/dock_root_view.rs#L150-L152)
-through Omega's window package. The split keeps its resize axis during
+through Omega's window API. The split keeps its resize axis during
 capture. As in the pinned [dock footer](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/ui/widgets/docking/docked_window_footer_view.rs),
 pressing an inactive tab leaves the selected pane and alerts intact.
 Releasing on the original tab selects it. Once the drag crosses the
@@ -2193,8 +2193,11 @@ selector or the open tree. Exit uses normal desktop shutdown.
 
 The [main title bar](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/main_window/main_title_bar_view.rs)
 uses the original 24-pixel logo, a 32-point bar and three 36-point
-controls. The desktop requests a client frame from Omega's bundled
-`window` package. It handles clicks, capture and cancellation locally
+controls. The desktop requests a client frame through
+[`{system}/window/window.omg`](https://github.com/CathedralOS/Omega/blob/8fed63a5f9c48ae01a6e12c1bd7ecead436d850f/source/library/system/window/README.md).
+The standalone window tests share the desktop's bundled `system`
+dependency. Their service list excludes clipboard and process listing.
+Squalr handles clicks, capture and cancellation locally
 and delegates native movement, sizing, minimize and maximize to the
 window manager. On Windows the first left press in the title area
 starts native move tracking before Squalr takes pointer capture. The

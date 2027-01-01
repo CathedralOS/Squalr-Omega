@@ -738,6 +738,11 @@ outside the port.
 
 ### Graphical desktop
 
+The desktop and standalone window checks require Omega's
+[unified system package](https://github.com/CathedralOS/Omega/pull/30975).
+Use a matching compiler and bundled library. The portable window API is
+`{system}/window/window.omg`.
+
 For Windows desktop builds, use an Omega compiler that includes the
 [native buffer access fix](https://github.com/CathedralOS/Omega/pull/24702)
 and [checked provider argument fix](https://github.com/CathedralOS/Omega/pull/24777).
@@ -779,7 +784,7 @@ destinations accept a drop. The command bar and active text editors
 use the text cursor. On Wayland this requires cursor shape support
 from the compositor.
 The command bar groups undo steps using [input timestamps](https://github.com/CathedralOS/Omega/pull/25351)
-from the window package. Queued input keeps its event time even if a
+from the window backend. Queued input keeps its event time even if a
 project operation delays delivery.
 The desktop [waits for window activity](https://github.com/CathedralOS/Omega/pull/25385)
 after draining the event queue and repainting. While a visible tab pulses,
@@ -815,7 +820,7 @@ uses [Omega’s RandR bindings](https://github.com/CathedralOS/Omega/pull/30196)
 and falls back to 96 DPI if the monitor dimensions are unavailable.
 
 At 144 DPI the client starts at 1920 × 1260 pixels and requests a
-768 × 384 minimum. The [Omega window package](https://github.com/CathedralOS/Omega/pull/26528)
+768 × 384 minimum. The [Omega X11 backend](https://github.com/CathedralOS/Omega/pull/26528)
 uses `libX11-xcb.so.1` when available to read XSettings. Without that
 library, the override and resource still work.
 
