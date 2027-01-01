@@ -3068,6 +3068,12 @@ it replaces backslashes with slashes. With at most two nonempty path
 components it preserves all separators. Otherwise it displays `.../`
 and the last two components. The stored path stays unchanged.
 
+The [Project Explorer summary](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-tui/src/views/project_explorer/summary.rs#L22-L58)
+uses the original directory in Hierarchy and Symbols. The selected name
+comes from the filtered project list. The active name and directory come
+from the open project. In Hierarchy the visible item count follows the
+selected path so the project row has room for the directory.
+
 Blocks use the pinned workspace split percentages and the TuiTheme palette.
 The terminal renderer rounds cumulative pane boundaries to whole cells.
 The event loop checks for dimension changes after input and after a 100 ms

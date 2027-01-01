@@ -3172,7 +3172,9 @@ the desktop. The macOS TUI still reports the project list as unavailable.
 On Linux and Windows, press Enter or `o` to open the selected project's
 item tree. The Info panel shows the active project name and folder on
 every page. Long paths show the last two folders, as in
-`[PROJ] Game | .../projects/Game.`
+`[PROJ] Game | .../projects/Game.` In the hierarchy and symbols views,
+the project summary shows the selected name, active name and directory.
+The directory keeps the original separators and clips to the pane width.
 
 Up and Down wrap through visible items. Home and End jump to
 the first and last item. Right or `l` expands a directory. Left or `h`
