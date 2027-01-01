@@ -2647,8 +2647,9 @@ when you select from bottom to top. Press F2 to edit **Value** or
 Address, Module and Module Offset are read-only. A missing value
 appears as `?` and cannot be edited.
 
-On Linux, click a row's checkbox to freeze its current value. The checkbox
-below the table applies to the selected rows. A dash means some of those
+On Linux, click a row's checkbox to freeze its current value. Press Space
+with the table focused or use the checkbox below the table to toggle
+freezing for the selected rows. A dash means some of those
 rows are frozen. Clicking a checked or mixed box unfreezes the selection.
 In narrow panes, use the box below the table for a single row too.
 
