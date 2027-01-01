@@ -1866,10 +1866,26 @@ even when the event queue is full or another listener drains it.
 Reopening the tab refreshes the groups.
 
 Pause, resume and stop call the in-process engine synchronously by
-session ID. The desktop still lacks the attach prompt, native trace
-collection, live value previews and type and format pickers. The Value
-column shows `??` for unavailable previews and stays blank for an
-instruction trace without an accessed address.
+session ID. The desktop still lacks the attach prompt and native trace
+collection.
+
+The [value preview](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/debugger_trace/debugger_trace_view.rs#L377-L459)
+uses the watched address for a data breakpoint and the accessed address
+for an instruction trace. An instruction with no accessed address has
+an empty value cell. An unavailable value shows `??`. Every header
+edits the same type and format. The pane starts with `i32` and its
+registered default format. Changing the type keeps a supported format
+or selects the first available format.
+
+The pane combines and sorts unique addresses across sessions for the
+`debugger_trace_preview` virtual snapshot. The desktop reads up to 16
+addresses per event loop pass using the same scratch space as Project
+Explorer and Symbol Tree. A refresh starts every 250 ms while visible.
+Repeated hits with unchanged addresses leave the pending batch intact.
+New or removed addresses keep samples for the remaining keys. A process
+or type change clears the old samples. The shared preview formatter
+handles registered primitive types. Rust's fallback for unsupported
+custom types is still pending.
 
 The [trace project action](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/debugger_trace/debugger_trace_view.rs#L1209-L1316)
 uses the selected folder and the engine's address resolver. It saves a
