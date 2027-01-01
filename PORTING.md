@@ -1883,9 +1883,15 @@ addresses per event loop pass using the same scratch space as Project
 Explorer and Symbol Tree. A refresh starts every 250 ms while visible.
 Repeated hits with unchanged addresses leave the pending batch intact.
 New or removed addresses keep samples for the remaining keys. A process
-or type change clears the old samples. The shared preview formatter
-handles registered primitive types. Rust's fallback for unsupported
-custom types is still pending.
+or type change clears the old samples.
+
+When a successful read has bytes but the shared formatter returns no
+text, the [trace fallback](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/debugger_trace/debugger_trace_view.rs#L461-L525)
+uses the first 16 bytes. Type IDs ending in `be` select big endian.
+An initial `i` selects signed decimal, and `f32` and `f64` use the
+existing float formatter when enough bytes are present. Hexadecimal
+and address formats show the float's bits. A sample holds up to 130
+characters for the `0b` prefix and 128 binary digits.
 
 The [trace project action](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr/src/views/debugger_trace/debugger_trace_view.rs#L1209-L1316)
 uses the selected folder and the engine's address resolver. It saves a
