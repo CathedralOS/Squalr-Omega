@@ -122,5 +122,5 @@ and upstream.json.
   - Restore `omega packages update --target windows_x86_64 --offline` in
     `squalr-engine-api`. Review stops at `SnapshotRegionFilterEquality` when
     retaining its conformance. Recheck `tools/verify-instructions` afterward.
-  - Provide the missing Psi host binding for
-    `LinuxStripThreadIo::pthread_create_strip` and verify headless execution.
+  - Verify headless scans under Psi with the hosted `strip_pool`
+    package's POSIX and Windows thread callbacks.

@@ -9,6 +9,12 @@ pagination, cancellations and partial target-read failures. Preserve performance
 architecture: RLE filters, independently produced result batches, shared snapshot
 storage, scalar/SIMD dispatch and region-level parallel work.
 
+Squalr queries the logical CPU count through `system/thread`. The scan
+planner bounds the requested partition count to 1–64 and honors the
+single-threaded setting. Omega's hosted `strip_pool` package owns native
+thread startup and the eight reusable worker slots. The scan packages
+select Squalr's SIMD task for each host and keep its per-strip output.
+
 Rust-specific async, trait-object, closure and allocation spellings may translate
 to Omega's ordinary mechanisms. Such translation is not permission to weaken a
 contract, serially flatten output or delete a supported mode. Unavailable library
