@@ -213,7 +213,9 @@ The `HttpRequests` tests use the CLI decoder and HTTP error writer. They
 check the command values and complete JSON error bodies, including requests
 with several bad fields. Scan cases cover escaped operation names, ignored
 fields, positional requests, repeated type IDs, empty arrays and type
-limits. Run the request tests without starting the server
+limits. They check all three comparison families, unescaping in a
+positional operand and the location of nested type and tag errors.
+Run the request tests without starting the server
 by giving Omega the Build entry, the tests and their HTTP modules. The
 entry imports the normal engine API package.
 

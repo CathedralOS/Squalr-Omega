@@ -3703,8 +3703,15 @@ and ElementScan require `data_type_refs` and preserve its order and
 duplicates. ElementScan also requires `scan_constraints`. Empty arrays
 are valid at the HTTP boundary. The port rejects requests with more
 than four types, type IDs outside 1 to 32 bytes, or more than five
-constraints. Invalid nested comparisons still receive a general
-constraint error.
+constraints.
+
+The [pinned scan constraint](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/structures/scanning/constraints/anonymous_scan_constraint.rs)
+has a required comparison, an optional operand and a pattern flag that
+defaults to false. HTTP accepts named fields and positional records.
+The operand uses the same text, format and container decoder as result
+edits. A relative comparison can omit the operand or use null. The port
+rejects a missing operand for an immediate or delta comparison before
+dispatch. Rust can deserialize that record because its operand is optional.
 
 The [pinned scan responses](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine-api/src/commands/scan/scan_response.rs)
 nest each result under its variant and response field. New and Reset
