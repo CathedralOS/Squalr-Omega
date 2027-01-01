@@ -2528,9 +2528,14 @@ Project Explorer selects the new item in the current folder. A row with
 an accessed address creates an `i32` data item. Other rows with a known
 instruction address save the instruction and its preview.
 
+Use the type and format buttons above the values to change how all
+sessions display them. The initial type is `i32`. An address trace shows
+the watched value. An instruction trace shows the value at each accessed
+address and leaves the cell empty when the record has no accessed
+address. A value of `??` means no preview is available.
+
 The pane displays sessions already in the engine. Starting a live trace
-from the desktop and reading live values are still pending. A value of
-`??` means no preview is available.
+from the desktop is still pending.
 
 On Windows and Linux, **Process Selector** starts loading in the background
 when the desktop opens. Check **Windowed** to show only programs with windows.
@@ -2759,10 +2764,11 @@ code 0 on success.
 
 The Debugger Trace check supplies two sessions to the engine and draws
 the pane offscreen. It checks row ordering, selection after a refresh,
-scrolling, column resizing, pause, resume and stop. It also exercises the
-docked window and reopens a project to verify the items it saved. Run
+scrolling, column resizing, pause, resume and stop. It clicks the docked
+type and format controls, checks refresh timing and value retention
+across two batches, and reopens a project to verify saved items. Run
 the executable from a directory without an existing `trace_project_check`
-folder. It uses supplied records on Linux and Windows.
+folder. It uses supplied records and memory on Linux and Windows.
 
 ```sh
 omega build --profile desktop_trace_check --build-dir build/desktop-trace squalr/build.omg

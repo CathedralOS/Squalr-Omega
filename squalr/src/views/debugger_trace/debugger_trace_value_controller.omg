@@ -1,0 +1,283 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {squalr_engine}/src/squalr_engine.omg as engine;
+use {squalr_engine}/src/services/projects/project_item_preview.omg as preview;
+use {squalr_engine}/src/services/projects/project_item_preview_batch.omg as batch;
+use {squalr_engine_api}/src/commands/command_line/args_utils.omg as bytes;
+use {squalr_engine_api}/src/structures/data_types/data_type_ref.omg as types;
+use {squalr_engine_api}/src/structures/data_values/anonymous_value_string_format.omg as format;
+use {squalr_engine_api}/src/structures/data_values/container_type.omg as containers;
+use {squalr_engine_api}/src/structures/structs/symbolic_field_definition.omg as definition;
+use {squalr_engine_api}/src/structures/structs/symbolic_struct_definition.omg as layout;
+use {squalr_engine_api}/src/utils/json_codec.omg as json;
+use {squalr_engine_session}/src/os/engine_os_provider.omg as providers;
+use {squalr_engine_session}/src/engine_privileged_state.omg as privileged;
+use {squalr_engine_session}/src/engine_unprivileged_state.omg as session;
+use {squalr_engine_session}/src/virtual_snapshots/virtual_snapshot_query.omg as query;
+use src/ui/widgets/controls/data_type_selector/data_type_selection.omg as selection;
+use src/views/debugger_trace/view_data/debugger_trace_view_data.omg as model;
+use src/views/debugger_trace/view_data/debugger_trace_values.omg as cache;
+use src/views/debugger_trace/debugger_trace_entry_view.omg as entry;
+
+const INTERVAL: u64 = 250;
+
+public machine dispatch(
+    view: @mutable |model|::DebuggerTraceViewData,
+    scratch: @mutable |batch|::Batch,
+    engine: @mutable |engine|::SqualrEngine,
+    visible: bool8,
+    now: u64
+) -> bool8
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+{
+    let state: @mutable |session|::EngineUnprivilegedState = @mutable engine.engine_unprivileged_state;
+    let owner: @mutable |privileged|::EnginePrivilegedState = @mutable engine.engine_bindings.engine_privileged_state;
+    let active: bool8 = visible && view.initialized && view.count > 0;
+    let configured: bool8 = active && configure(@mutable view.values, state);
+    let ready: bool8 = active && owner.has_opened_process && view.values.selection.count > 0 && (owner.supplied_memory_source.region_count > 0
+        || |providers|::LiveMemory::available());
+    let changed: bool8 = match ready {
+        true -> {
+            let switched: bool8 = view.values.process_id != owner.opened_process.process_id || view.values.handle != owner.opened_process.handle;
+            let reset: bool8 = switched || view.values.restart;
+            match reset {
+                true -> {
+                    view.values.process_id = owner.opened_process.process_id;
+                    view.values.handle = owner.opened_process.handle;
+                    view.values.table.keys.count = 0;
+                },
+                false -> {}
+            };
+            let updated: bool8 = (reset || view.values.dirty) && collect(view);
+            view.values.dirty = false;
+            view.values.restart = false;
+            let read: bool8 = refresh(@mutable view.values, scratch, state, owner, reset || updated, now);
+            reset || updated || read
+        },
+        false -> {
+            let cleared: bool8 = view.values.table.keys.count > 0;
+            view.values.table.keys.count = 0;
+            view.values.pending = false;
+            view.values.watching = false;
+            view.values.dirty = true;
+            match !active {
+                true -> |cache|::dismiss(@mutable view.values),
+                false -> {}
+            };
+            cleared
+        }
+    };
+    changed || configured
+}
+
+machine configure(
+    values: @mutable |cache|::Values,
+    state: @|session|::EngineUnprivilegedState
+) -> bool8 {
+    let initial: bool8 = !values.configured;
+    match initial {
+        true -> {
+            values.selection = |selection|::initial();
+        },
+        false -> {}
+    };
+    let changed: bool8 = |selection|::refresh(@mutable values.selection, @state.privileged_registry_cache);
+    match initial || changed {
+        true -> {
+            let index: u64 = match values.selection.count > 0 {
+                true -> |selection|::visible_index(@values.selection),
+                false -> |selection|::index_of(@values.selection, "i32")
+            };
+            match initial && index < values.selection.available && index < 128 {
+                true -> {
+                    values.mode = |session|::engine_unprivileged_state_get_default_anonymous_value_string_format(
+                        state,
+                        @values.selection.items[index].reference
+                    );
+                },
+                false -> {}
+            };
+            |cache|::select_type(values, index);
+            values.configured = true;
+        },
+        false -> {}
+    };
+    initial || changed
+}
+
+machine collect(
+    view: @mutable |model|::DebuggerTraceViewData
+) -> bool8 {
+    mutable keys: |cache|::Keys;
+    groups(view, @mutable keys, 0);
+    |cache|::replace(@mutable view.values.table, @keys)
+
+    machine groups(
+        view: @|model|::DebuggerTraceViewData,
+        keys: @mutable |cache|::Keys,
+        index: u64
+    )
+        requires index <= 16
+        terminates by 16u64 - index
+    {
+        match index < view.count && index < 16 {
+            true -> {
+                let group: @|model|::Group = @view.groups[index];
+                match {
+                    group.count == 0 -> {},
+                    group.instruction -> rows(group, keys, 0),
+                    _ -> |cache|::insert(keys, group.address)
+                };
+            },
+            false -> {}
+        };
+        transition index < view.count && index < 16 {
+            true -> groups(view, keys, index + 1),
+            false -> {}
+        }
+    }
+
+    machine rows(
+        group: @|model|::Group,
+        keys: @mutable |cache|::Keys,
+        index: u64
+    )
+        requires index <= 16
+        terminates by 16u64 - index
+    {
+        match index < group.count && index < 16 && group.rows[index].accessed {
+            true -> |cache|::insert(keys, group.rows[index].accessed_address),
+            false -> {}
+        };
+        transition index < group.count && index < 16 {
+            true -> rows(group, keys, index + 1),
+            false -> {}
+        }
+    }
+}
+
+machine refresh(
+    values: @mutable |cache|::Values,
+    scratch: @mutable |batch|::Batch,
+    state: @mutable |session|::EngineUnprivilegedState,
+    owner: @mutable |privileged|::EnginePrivilegedState,
+    restart: bool8,
+    now: u64
+) -> bool8
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    terminates?
+    crashes? Abort
+{
+    let count: u64 = values.table.keys.count;
+    let due: bool8 = restart || !values.watching || (!values.pending && (now < values.last_read || now -| values.last_read >= INTERVAL));
+    values.watching = count > 0;
+    match due {
+        true -> {
+            values.cursor = 0;
+            values.last_read = now;
+            values.pending = count > 0;
+        },
+        false -> {}
+    };
+    let changed: bool8 = match values.pending && count > 0 {
+        true -> {
+            let start: u64 = values.cursor;
+            let choice: @|selection|::Choice = |selection|::visible(@values.selection);
+            let id: @[u8] = |types|::data_type_ref_get_data_type_id(@choice.reference);
+            let size: u64 = prepare(scratch, @values.table.keys, id, start, 0);
+            let ready: bool8 = size > 0 && |batch|::execute(scratch, "debugger_trace_preview", state, owner, size, INTERVAL, now);
+            let spelling: @[u8] = |format|::anonymous_value_string_format_spelling(@values.mode);
+            let applied: bool8 = apply(@mutable values.table, scratch, state, spelling, ready, start, size, 0, false);
+            values.cursor = start +| size;
+            values.pending = size > 0 && values.cursor < count;
+            applied
+        },
+        false -> false
+    };
+    changed
+}
+
+machine prepare(
+    scratch: @mutable |batch|::Batch,
+    keys: @|cache|::Keys,
+    id: @[u8],
+    start: u64,
+    index: u64
+) -> u64
+    requires index <= 16
+    terminates by 16u64 - index
+{
+    let slot: u64 = start +| index;
+    let accepted: bool8 = match index < 16 && slot < keys.count && slot < 256 {
+        true -> configure_query(@mutable scratch.queries[index], id, keys.addresses[slot]),
+        false -> false
+    };
+    transition accepted && index < 16 {
+        true -> prepare(scratch, keys, id, start, index + 1),
+        false -> index
+    }
+}
+
+machine configure_query(
+    output: @mutable |query|::VirtualSnapshotQuery,
+    id: @[u8],
+    address: u64
+) -> bool8 {
+    mutable key: [u8; 512];
+    mutable writer: |json|::JsonWriter = |json|::json_writer_new(false);
+    |entry|::hex(@mutable writer, @mutable key, address);
+    let length: u64 = writer.cursor;
+    let kind: |types|::DataTypeRef = |types|::data_type_ref_new(id);
+    let field: |definition|::SymbolicFieldDefinition = |definition|::symbolic_field_definition_new(kind, |containers|::ContainerType::None);
+    output.kind = |query|::VirtualSnapshotQueryKind::Address;
+    output.address = address;
+    output.symbolic_struct_definition = |layout|::symbolic_struct_definition_empty();
+    length <= 512 && |query|::virtual_snapshot_query_set_query_id(output, @key[0..length]) && |query|::virtual_snapshot_query_set_module_name(output, "")
+        && |layout|::symbolic_struct_definition_add_field(@mutable output.symbolic_struct_definition, @field)
+}
+
+machine apply(
+    table: @mutable |cache|::Table,
+    scratch: @|batch|::Batch,
+    state: @|session|::EngineUnprivilegedState,
+    spelling: @[u8],
+    ready: bool8,
+    start: u64,
+    size: u64,
+    index: u64,
+    changed: bool8
+) -> bool8
+    requires index <= 16
+    terminates by 16u64 - index
+{
+    let slot: u64 = start +| index;
+    let updated: bool8 = match index < size && index < 16 && slot < table.keys.count && slot < 256 {
+        true -> {
+            let shape: |preview|::Shape = |preview|::Shape { container: |containers|::ContainerType::None, .. };
+            let sample: |preview|::Preview = match ready && index < scratch.reader.result_count {
+                true -> |preview|::render(state, shape, @scratch.reader.results[index], spelling),
+                false -> |preview|::Preview { .. }
+            };
+            let previous: u64 = table.samples[slot].length;
+            let same: bool8 = previous <= 128 && previous == sample.length && |bytes|::arg_bytes_equal(
+                @table.samples[slot].text[0..previous],
+                |preview|::text(@sample)
+            );
+            match !same {
+                true -> {
+                    table.samples[slot].text = sample.text;
+                    table.samples[slot].length = sample.length;
+                },
+                false -> {}
+            };
+            !same
+        },
+        false -> false
+    };
+    let repaint: bool8 = changed || updated;
+    transition index < size && index < 16 {
+        true -> apply(table, scratch, state, spelling, ready, start, size, index + 1, repaint),
+        false -> repaint
+    }
+}
