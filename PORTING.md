@@ -3721,9 +3721,21 @@ The process reply includes the nested response record, the complete
 process or icon list and an explicit null registry catalog. Images use
 the pinned `bytes_rgba`, `width`, `height` field order. The writer reads
 each image from its own row in the engine response before the server
-releases that response. Open and Close share the opened-process writer
-with Plugins. The ordinary Open query disables icon fetching, as in
+releases that response. Open, Close, plugin replies and process change
+events share the same opened-process writer. The ordinary Open query
+leaves `icon` null because it disables icon fetching, as in
 the [pinned executor](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine/src/command_executors/process/open/process_open_request_executor.rs).
+
+A provider that supplies an icon uses `opened_process_info_set_icon` to
+append RGBA bytes to a buffer it owns for the session. Selections and
+queued events copy the dimensions and offset. Appending another image
+can move the buffer without invalidating earlier selections. Keep the
+bytes intact while any selection, reply or pending event refers to them.
+Pass the corresponding slice to `http_ipc_server_run` or directly to
+`render_with_icons` and `collect_with_icons`. The server borrows the
+slice for the run. A missing range fails encoding and leaves an event
+batch queued with its original IDs. Encoded replies and history own their
+bytes, so replay needs no access to the source pixels.
 
 For these commands the decoder checks each tag against the pinned enum
 before it looks for the colon. For example, `{"Results":{"Find" false}}`
@@ -4030,8 +4042,8 @@ Plugin and settings replies carry the pinned response tags, nested fields
 and an explicit null `privileged_registry_catalog`. Settings preserve
 the `Ok`, `Err` and `ReadFailure` variants. Plugin metadata uses the
 declared variant names in the sorted capability and permission sets.
-When a process is open, the port's `OpenedProcessInfo` lacks an embedded
-icon, so the reply contains a null `icon`.
+Each plugin reply includes the selected process and any icon supplied
+with it, or a null `opened_process_info` when the session has no selection.
 
 Send `{"TrackableTasks":{"List":{"trackable_tasks_list_request":{}}}}`
 or `{"TrackableTasks":{"Cancel":{"trackable_tasks_cancel_request":{"task_id":"job β"}}}}`
