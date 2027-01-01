@@ -18,7 +18,6 @@ and upstream.json.
   length limits.
   Lift the five-comparison limit on element scans and the four-type and
   32-byte type ID limits on scan requests and per-type execution plans.
-  Match nested comparison diagnostics for HTTP element scan requests.
   Verify command-specific request construction against the pinned definitions.
   Keep HTTP health checks and socket deadlines responsive during long
   engine commands.
