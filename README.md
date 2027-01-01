@@ -935,6 +935,15 @@ window could not open. To check the startup scale on X11, run the built
 program with `WINIT_X11_SCALE_FACTOR=1.25 SQUALR_TEST_X11_DPI=120`.
 Exit code 13 means the backend or DPI differed from the expectation.
 
+For a live scale change, use a private X11 display with an XSettings
+owner and leave `WINIT_X11_SCALE_FACTOR` unset. Start at 96 DPI and run
+the frame test with `SQUALR_TEST_X11_DPI=96 SQUALR_TEST_X11_NEXT_DPI=144`.
+Within 20 seconds change the owner's `Xft/DPI` value from 98304 to 147456.
+The test checks the requested minimum, the confirmed size and a subsequent
+frame. Exit codes 14 through 18 indicate an invalid expectation, premature
+resize, missing scale change, unexpected buffer change or missing resize
+confirmation.
+
 ```sh
 omega build --target linux_x86_64 --build-dir build/window-frame --build-input frame_tests.omg --build-input display_dependency.omg --build-input src/ui/keyboard.omg --build-input src/ui/viewport.omg --build-input src/ui/linux_display.omg --build-input src/ui/windows_display.omg --build-input src/ui/geometry.omg --build-input src/ui/dpi.omg --build-input window_dependency.omg --build-input src/ui/draw/frame_presentation.omg --build-input src/ui/window_startup.omg --build-input tests/window_frame.omg squalr/frame_tests.omg
 build/window-frame/squalr_window_frame

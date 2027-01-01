@@ -80,7 +80,6 @@ and upstream.json.
   Port the macOS process provider.
   Run the full desktop on native macOS. Verify project opening, item edits,
   settings and layout persistence, rendering and Unicode text measurement.
-  Update the X11 scale on XSettings changes and moves between monitors.
   Support scaling on macOS, fractional scaling on Wayland and moving
   between outputs on older Wayland compositors.
   Verify resizing down to the 512 × 256 minimum client size, drag
