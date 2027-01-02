@@ -99,11 +99,24 @@ every valid project, grows the rows if necessary and retries the read
 without repeating a create, rename or delete. The desktop and TUI share
 the growable path storage. Each path still has a 512-byte limit.
 
-The desktop runs one listing at a time. Requests during a read supersede
-that result and share one follow-up read. The pump joins before swapping
-row storage, reporting errors, selecting a saved directory or printing
-names for Output. It also joins on shutdown. Opening a project and editing
-its files can still block the desktop. The CLI and TUI read synchronously.
+The desktop serializes project list reads and opens on one native worker.
+Overlapping list requests share one follow-up read. The pump joins before
+swapping rows, selecting a saved directory, reporting an error or printing
+names for Output. It also joins on shutdown.
+
+List activation, folder selection and Output use the same
+[open request](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine/src/command_executors/project/open/project_open_request_executor.rs).
+The worker resolves the path and loads metadata and items into private
+pages. Only the event thread installs a complete tree, applies plugin
+settings, synchronizes the symbol catalog and updates the folder watcher.
+An unreadable project leaves the active one in place. A newer open
+supersedes a pending one. Closing revokes a pending open even if its read
+has already finished. The Rust executor holds the project write lock
+during loading. The Omega desktop keeps the previous tree visible and
+rejects conflicting Output commands until the new project is ready.
+
+The native folder dialog, writes, reloads during rename and preview
+reads can still block the desktop. CLI and TUI opens stay synchronous.
 
 The selector draws rows starting at the top of the viewport. It keeps
 the selected file path separately so a refresh can find it at a new
