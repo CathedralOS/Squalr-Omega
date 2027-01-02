@@ -115,8 +115,18 @@ has already finished. The Rust executor holds the project write lock
 during loading. The Omega desktop keeps the previous tree visible and
 rejects conflicting Output commands until the new project is ready.
 
-The native folder dialog, writes, reloads during rename and preview
-reads can still block the desktop. CLI and TUI opens stay synchronous.
+The [rename executor](https://github.com/Squalr/Squalr/blob/568aa7589b68b2fd4621cc66c6dde23fa14c7f50/squalr-engine/src/command_executors/project/rename/project_rename_request_executor.rs)
+reloads an open project after moving its folder. On the desktop, the
+move stops the old watcher and hides the old tree immediately. The
+project worker reads the renamed folder. Output waits for publication
+before reporting a successful reload. Closing or opening another project
+discards a pending reload. A failed reload leaves the folder at its new
+path and closes the project. Renaming a different folder leaves the
+open project alone.
+
+The native folder dialog, metadata reads during the move, writes and
+preview reads can still block the desktop. CLI and TUI opens and renames
+stay synchronous.
 
 The selector draws rows starting at the top of the viewport. It keeps
 the selected file path separately so a refresh can find it at a new
@@ -366,8 +376,8 @@ The engine builds the same manifest-ordered path graph for
 the desktop and terminal. Both views walk visible rows in preorder and
 retain the properties in the session. The desktop caches the item labels
 and hides the synthetic root even for an empty project, matching the
-pinned desktop tree. Opening and closing run synchronously in the message
-pump. The Add menu resolves the selected directory, the selected file's
+pinned desktop tree. The worker loads the tree. The message pump
+publishes it and handles Close. The Add menu resolves the selected directory, the selected file's
 parent or the hidden root. The empty-space menu always targets the root.
 Both offer New Address and New Folder. The former uses address zero and
 an empty module name, with the engine defaults for the other properties.
