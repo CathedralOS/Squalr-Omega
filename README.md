@@ -2265,9 +2265,10 @@ It replaces a failing request before the result is collected, checks
 that Output waits for the accepted list, then types a new name while
 the worker grows a one-row buffer. It opens Café Ω by name after a
 list refresh and checks the nested item and folder watcher. It also
-checks that a failed open preserves the current tree, closes during
-another open, replaces a folder selection with a row activation and
-exits during a read.
+checks that a failed open preserves the current tree and closes during
+another open. While a folder selection is loading, it navigates the rows
+with Home and the arrow keys, ignores a repeated Enter and verifies that
+a fresh Enter opens the selected project instead. It exits during a read.
 
 To check the Windows project reader, run
 `omega build --profile desktop_project_check --build-dir build/desktop-project squalr/build.omg` and then
