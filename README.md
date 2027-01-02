@@ -1882,8 +1882,10 @@ changes, including plugin settings changed with commands.
 
 Use `project rename -p 'Projects/Inbox Ω' -n 'Archive Ω'` with the
 current folder path and a new name. This moves the project within its
-parent directory. If the project was open, Explorer reloads its tree.
-If the reload fails, the folder keeps the new name and the project closes.
+parent directory. If the project was open, Explorer hides its old tree
+and loads the renamed folder in the background. Output reports when
+the project reopens. If the reload fails, the folder keeps the new name
+and the project closes.
 
 **Submitting `project delete` in Output immediately deletes the project
 folder and its contents without confirmation.** Supply the project name
@@ -2269,6 +2271,20 @@ checks that a failed open preserves the current tree and closes during
 another open. While a folder selection is loading, it navigates the rows
 with Home and the arrow keys, ignores a repeated Enter and verifies that
 a fresh Enter opens the selected project instead. It exits during a read.
+
+To check reloads after a rename, build with
+`omega build --profile desktop_project_reload_check --build-dir build/desktop-project-reload squalr/build.omg`.
+Run the executable in a fresh scratch directory. Copy
+`squalr/tests/fixtures/project_selector/Café Ω` to
+`project_reload_check/Source` under that directory and put
+`{"projects_root":"./project_reload_check","project_update_interval_ms":200}`
+in `project_settings.json` beside `project_reload_check`. The check moves
+the copy several times. It verifies that the worker reopens the nested
+tree under the new name, that Close cancels a pending reload and that
+moving the folder again before the read leaves the project closed.
+Exit codes 20–22 cover setup and reopening, 23 covers cancellation and
+24–25 cover the missing folder. A passing run leaves the copy in
+`project_reload_check/Elsewhere`.
 
 To check the Windows project reader, run
 `omega build --profile desktop_project_check --build-dir build/desktop-project squalr/build.omg` and then
