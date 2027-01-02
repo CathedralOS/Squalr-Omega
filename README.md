@@ -1197,7 +1197,12 @@ Double-click a project or select it and press Enter to open its item tree.
 **Browse** and `project open -b` use the same folder picker. Choose the folder
 containing `project.json`. You can open a project outside the saved list
 without changing the configured root. Cancel keeps the current selection.
-Close returns to the saved list.
+
+Project Explorer displays **Opening project…** while the desktop loads
+the folder and its items in the background. You can choose another
+project during the read. Only the latest choice opens. A failed read
+leaves the current project intact. Close cancels a pending open and
+returns to the saved list.
 
 Click the arrow beside a folder to expand or collapse it without
 selecting the folder. Clicking beside the arrow selects the folder.
@@ -1869,8 +1874,11 @@ For example, `project create -n 'Inbox Ω'` creates a project without
 opening it. Use `project open -n 'Inbox Ω'` to open it and `project close`
 to return to the list. Both create and open accept `-p` for a directory
 path. Use `project open -b` to choose a directory in the folder picker.
-Cancelling the dialog keeps the current project open. Use `project save`
-to write pending changes, including plugin settings changed with commands.
+Cancelling the dialog keeps the current project open. Wait for the
+`Opened project.` message in Output before making changes. While a
+project loads, Output accepts another open, a close or a project listing
+and rejects other project commands. Use `project save` to write pending
+changes, including plugin settings changed with commands.
 
 Use `project rename -p 'Projects/Inbox Ω' -n 'Archive Ω'` with the
 current folder path and a new name. This moves the project within its
@@ -2255,8 +2263,11 @@ On Windows run `build/desktop-project-list/squalr.exe`. The check uses
 the two valid projects in `squalr/tests/fixtures/project_selector`.
 It replaces a failing request before the result is collected, checks
 that Output waits for the accepted list, then types a new name while
-the worker grows a one-row buffer. It also checks an accepted failure
-and closes with a read outstanding.
+the worker grows a one-row buffer. It opens Café Ω by name after a
+list refresh and checks the nested item and folder watcher. It also
+checks that a failed open preserves the current tree, closes during
+another open, replaces a folder selection with a row activation and
+exits during a read.
 
 To check the Windows project reader, run
 `omega build --profile desktop_project_check --build-dir build/desktop-project squalr/build.omg` and then
