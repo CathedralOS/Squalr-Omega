@@ -52,10 +52,13 @@ work and acceptance contract.
 
 ## Build and test
 
-Use a matching Omega compiler and bundled library that include
-[typed page buffers](https://github.com/CathedralOS/Omega/pull/26004).
-The GUI, TUI and CLI share this storage API. Older libraries return an
-`extent` from the virtual memory host and cannot build these packages.
+Build the compiler and use its bundled library from the same Omega checkout.
+The [revision pinned for `strip_pool`](https://github.com/CathedralOS/Omega/commit/05a946eed1ebb663f5ce4e04b916ecdf224aefe8)
+includes [nested Git workspace selection](https://github.com/CathedralOS/Omega/pull/31140),
+the [system thread API](https://github.com/CathedralOS/Omega/pull/31068)
+and [typed page buffers](https://github.com/CathedralOS/Omega/pull/26004).
+Allow network access on the first build to fetch the pinned dependencies.
+Subsequent builds can use `--offline` with the same package cache.
 
 Use [Omega's named application builds](https://github.com/CathedralOS/Omega/pull/29550)
 for the commands below. A normal build produces `squalr`, `squalr_cli` or
