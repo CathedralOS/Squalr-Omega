@@ -1,0 +1,269 @@
+use src/ui/folder_picker.omg as picker;
+use src/views/output/output_command_state.omg as text;
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {omega}/language/core/concurrency/wait_wake.omg;
+use {omega}/language/core/collections/slice.omg;
+use {omega}/language/core/memory/unsafe.omg;
+use {omega}/language/core/process/process_exit.omg as process;
+use {system}/time/time_host.omg;
+use {system}/virtual_memory/pages.omg;
+use {system}/virtual_memory/virtual_memory.omg as vm;
+use {squalr_engine}/src/squalr_engine.omg as engine;
+use {squalr_engine_api}/src/commands/command_line/args_utils.omg as bytes;
+use {squalr_engine_api}/src/commands/project/list/project_list_response.omg as listing;
+use {squalr_engine_api}/src/commands/project/list/project_list_rows.omg as storage;
+use {squalr_engine_session}/src/projects/project_refresh/project_refresh_service.omg as service;
+use {squalr_engine_session}/src/settings/settings_files.omg;
+use src/views/output/output_project_commands.omg as commands;
+use src/views/project_explorer/project_explorer_view.omg as explorer;
+use src/views/project_explorer/project_selector/project_selector_view.omg as selector;
+use src/views/project_explorer/project_selector/project_list_loader.omg as loader;
+
+data Fixture {
+    engine: |engine|::SqualrEngine;
+    pane: |selector|::ProjectSelector;
+    response: |explorer|::ProjectList;
+}
+
+public machine main()
+    reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation + |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation
+    reaches |unsafe|::ForeignCodeExecution + |vm|::OsPageMemory + |process|::ProcessExit + |wait_wake|::WaitWake + |time_host|::TimeHost
+    blocks?
+    terminates?
+    crashes? Abort
+    crashes? Trap
+{
+    let allocated: |pages|::ZeroedAllocation<Fixture> = |pages|::allocate_zeroed::<Fixture>(1);
+    let status: i32 = match allocated {
+        |pages|::ZeroedAllocation::<Fixture>::Ready { storage } -> {
+            mutable memory: |pages|::PageBuffer<Fixture> = move storage;
+            let slots: @mutable [Fixture] = |pages|::as_mut_slice(@mutable memory);
+            let result: i32 = match slots.length == 1 {
+                true -> blocks? exercise(@mutable slots[0]),
+                false -> 1
+            };
+            |pages|::release_plain(move memory);
+            result
+        },
+        |pages|::ZeroedAllocation::<Fixture>::Failed -> 1
+    };
+    |process|::ProcessExit::exit_process(status)
+
+    machine exercise(
+        fixture: @mutable Fixture
+    ) -> i32
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        |engine|::squalr_engine_init_standalone(@mutable fixture.engine);
+        fixture.pane = |selector|::initial();
+        fixture.response.background = true;
+        configure(fixture, true);
+        // The first swap hands a single slot to the worker. Its next
+        // read must grow and retry to publish both valid projects.
+        let allocation: |pages|::ZeroedAllocation<|listing|::ProjectListEntry> = |pages|::allocate_zeroed::<|listing|::ProjectListEntry>(1);
+        let status: i32 = match allocation {
+            |pages|::ZeroedAllocation::<|listing|::ProjectListEntry>::Ready { storage } -> {
+                mutable rows: |storage|::ProjectRows = move storage;
+                mutable background: |loader|::Loader = |loader|::create();
+                let result: i32 = blocks? check(fixture, @mutable background, @mutable rows);
+                blocks? |loader|::stop(@mutable background, @mutable fixture.response);
+                |loader|::release(move background);
+                |storage|::release(move rows);
+                result
+            },
+            |pages|::ZeroedAllocation::<|listing|::ProjectListEntry>::Failed -> 1
+        };
+        status
+    }
+
+    machine configure(
+        fixture: @mutable Fixture,
+        file: bool8
+    ) {
+        let directory: @[u8] = match file {
+            true -> "squalr/tests/fixtures/project_root_file/",
+            false -> "squalr/tests/fixtures/project_selector/"
+        };
+        let root: @[u8] = match file {
+            true -> "README.md",
+            false -> "squalr/tests/fixtures/project_selector"
+        };
+        let files: @mutable |settings_files|::SettingsFiles = @mutable fixture.engine.engine_bindings.engine_privileged_state.settings_files;
+        _ = |slice|::copy_bytes_range(directory, @mutable files.directory[..], 0, 0, directory.length);
+        files.length = directory.length;
+        |service|::project_refresh_service_watch_projects_root(@mutable fixture.engine.engine_unprivileged_state.project_manager.project_refresh_service, root);
+    }
+
+    machine request(
+        fixture: @mutable Fixture,
+        rows: @mutable |storage|::ProjectRows
+    )
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        let entries: @mutable [|listing|::ProjectListEntry] = |pages|::as_mut_slice(rows);
+        blocks? |explorer|::refresh(@mutable fixture.engine, @mutable fixture.pane, @mutable fixture.response, entries);
+        |commands|::print_list(@mutable fixture.engine, @fixture.pane, @mutable fixture.response, entries);
+    }
+
+    machine submit_list(
+        fixture: @mutable Fixture,
+        rows: @mutable |storage|::ProjectRows
+    )
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        mutable command: |text|::OutputCommandState = |text|::OutputCommandState { pending: |text|::PendingCommand::List, .. };
+        let entries: @mutable [|listing|::ProjectListEntry] = |pages|::as_mut_slice(rows);
+        _ = blocks? |commands|::run_pending(
+            @mutable fixture.engine,
+            @mutable command,
+            "",
+            @mutable fixture.pane,
+            @mutable fixture.response,
+            entries,
+            |picker|::Selection::Cancelled,
+            ""
+        );
+    }
+
+    machine step(
+        fixture: @mutable Fixture,
+        background: @mutable |loader|::Loader,
+        rows: @mutable |storage|::ProjectRows
+    ) -> bool8
+        blocks?
+        crashes? Abort
+        crashes? Trap
+    {
+        blocks? |loader|::advance(background, @mutable fixture.engine, @mutable fixture.pane, @mutable fixture.response, rows)
+    }
+
+    machine wait_for_rows(
+        fixture: @mutable Fixture,
+        background: @mutable |loader|::Loader,
+        rows: @mutable |storage|::ProjectRows,
+        remaining: u64
+    ) -> bool8
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        let published: bool8 = blocks? step(fixture, background, rows);
+        match !published && remaining > 0 {
+            true -> blocks? |time_host|::TimeHost::sleep(1),
+            false -> {}
+        };
+        transition {
+            published -> !fixture.response.loading && !fixture.response.requested,
+            remaining > 0 -> blocks? wait_for_rows(fixture, background, rows, remaining - 1),
+            _ -> false
+        }
+    }
+
+    machine check(
+        fixture: @mutable Fixture,
+        background: @mutable |loader|::Loader,
+        rows: @mutable |storage|::ProjectRows
+    ) -> i32
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        let before: u64 = fixture.engine.engine_unprivileged_state.log_dispatcher.log_history.written;
+        let revision: u64 = fixture.pane.revision;
+        blocks? submit_list(fixture, rows);
+        let immediate: bool8 = blocks? step(fixture, background, rows);
+        let started: bool8 = !immediate && fixture.response.loading && fixture.response.pending_list_commands == 1 && fixture.pane.count == 0;
+        // The now-obsolete read targets a regular file. Its failure must
+        // not clear the list or consume the pending Output command.
+        configure(fixture, false);
+        blocks? submit_list(fixture, rows);
+        let queued: bool8 = fixture.response.requested && fixture.response.pending_list_commands == 2 && before == fixture.engine.engine_unprivileged_state.log_dispatcher.log_history.written;
+        let published: bool8 = blocks? wait_for_rows(fixture, background, rows, 5000);
+        let printed: bool8 = fixture.response.pending_list_commands == 0 && fixture.engine.engine_unprivileged_state.log_dispatcher.log_history.written == before +% 4;
+        transition {
+            !started || !queued -> 2,
+            !published || fixture.pane.failed || fixture.pane.count != 2 -> 3,
+            !printed || fixture.pane.revision != revision +% 1 || background.job.rows.count != 1 -> 4,
+            _ -> blocks? edit_during_refresh(fixture, background, rows)
+        }
+    }
+
+    machine edit_during_refresh(
+        fixture: @mutable Fixture,
+        background: @mutable |loader|::Loader,
+        rows: @mutable |storage|::ProjectRows
+    ) -> i32
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        blocks? request(fixture, rows);
+        let immediate: bool8 = blocks? step(fixture, background, rows);
+        let retained: bool8 = !immediate && fixture.response.loading && fixture.pane.count == 2;
+        let entries: @[|listing|::ProjectListEntry] = |pages|::as_slice(rows);
+        fixture.pane.selected = 1;
+        |selector|::capture(@mutable fixture.pane, entries);
+        let editing: bool8 = |selector|::begin_edit(@mutable fixture.pane);
+        let typed: bool8 = |text|::insert(@mutable fixture.pane.draft, @mutable fixture.pane.buffer[..], "Draft Ω");
+        let published: bool8 = blocks? wait_for_rows(fixture, background, rows, 5000);
+        let draft: @[u8] = |selector|::rename_text(@fixture.pane);
+        let preserved: bool8 = editing && typed && fixture.pane.edit_panel && |bytes|::arg_bytes_equal("Draft Ω", draft);
+        transition {
+            !retained || !published || fixture.pane.count != 2 || rows.count < 2 -> 5,
+            !preserved -> 6,
+            _ -> blocks? failed_read(fixture, background, rows)
+        }
+    }
+
+    machine failed_read(
+        fixture: @mutable Fixture,
+        background: @mutable |loader|::Loader,
+        rows: @mutable |storage|::ProjectRows
+    ) -> i32
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        configure(fixture, true);
+        blocks? request(fixture, rows);
+        let published: bool8 = blocks? wait_for_rows(fixture, background, rows, 5000);
+        let rejected: bool8 = fixture.pane.failed && fixture.response.reader.failure in |listing|::ProjectListFailure::NotDirectory;
+        let cleared: bool8 = fixture.pane.count == 0 && !fixture.pane.editing && fixture.pane.selected == |selector|::no_selection();
+        configure(fixture, false);
+        transition published && rejected && cleared {
+            true -> blocks? close_during_refresh(fixture, background, rows),
+            false -> 8
+        }
+    }
+
+    machine close_during_refresh(
+        fixture: @mutable Fixture,
+        background: @mutable |loader|::Loader,
+        rows: @mutable |storage|::ProjectRows
+    ) -> i32
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        blocks? request(fixture, rows);
+        let immediate: bool8 = blocks? step(fixture, background, rows);
+        transition !immediate && fixture.response.loading {
+            true -> 0,
+            false -> 7
+        }
+    }
+}

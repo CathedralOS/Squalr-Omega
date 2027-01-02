@@ -1150,7 +1150,9 @@ targets. Drag from one to the other and release to cancel the click.
 If a name is too long for its row, hover over it to see the full name
 and file path.
 
-**Refresh** or F5 rereads the list and keeps the selection by path.
+**Refresh** or F5 rereads the list in the background. You can keep
+using the current list while the new one loads. A selection or name
+edit you make during the read follows the project by path.
 **New** creates a folder and a `project.json`, then
 selects the suggested name for editing. If `New Project` exists, the
 desktop tries `New Project (1)`, then higher numbers.
@@ -2242,6 +2244,20 @@ drawing failure, 4 a failed filtered query, 5 an invalid windowed row,
 behavior in the pane, 15 incorrect loading behavior in the shortcut and
 16 incorrect hover or press feedback on Refresh or Windowed.
 
+Run the desktop project list check from the repository root.
+
+```sh
+omega build --profile desktop_project_list_check --build-dir build/desktop-project-list squalr/build.omg
+build/desktop-project-list/squalr
+```
+
+On Windows run `build/desktop-project-list/squalr.exe`. The check uses
+the two valid projects in `squalr/tests/fixtures/project_selector`.
+It replaces a failing request before the result is collected, checks
+that Output waits for the accepted list, then types a new name while
+the worker grows a one-row buffer. It also checks an accepted failure
+and closes with a read outstanding.
+
 To check the Windows project reader, run
 `omega build --profile desktop_project_check --build-dir build/desktop-project squalr/build.omg` and then
 `build/desktop-project/squalr.exe` from the repository root. The check reads
@@ -2255,7 +2271,9 @@ in position. Exit code 1 indicates a storage issue and 2–6 identify
 fixture loading or navigation failures. Code 7 means the reader failed
 to reject a regular file or clear the error on a subsequent missing folder.
 Codes 10–16 identify long-list failures and 20–24 identify rename
-validation failures.
+validation failures. Codes 30–34 cover opening, navigating and closing
+the tree. Codes 40–53 cover Details Viewer and 59–73 cover the tree
+renderer and its menus.
 The Inventory project in `squalr/tests/fixtures/project_previews` checks
 type icons, pointer paths, the path tooltip in a narrow pane, saved
 values and missing text. It double-clicks one pixel on either side of

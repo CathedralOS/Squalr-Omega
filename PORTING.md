@@ -91,15 +91,19 @@ to find Documents and appends `Squalr`, with `./Squalr` as the fallback.
 Listing does not create directories. The Windows document reader skips
 metadata files that are reparse points.
 
-The desktop refreshes synchronously on first display and on request.
-The desktop and TUI use the same growable storage for validated paths.
-On Windows and Linux the reader sizes temporary storage from each open
-metadata file and releases it after decoding. Both count every valid
-project, including those beyond the current allocation. When the rows
-need more space, the desktop message pump grows the allocation and
-rereads the directory before drawing or taking more input. It retains
-the result of a create or rename and any pending Output listing across
-that read. Each path still has a 512-byte limit.
+The desktop queues the first listing and subsequent refreshes. As in
+the pinned Rust selector, the current rows stay available until the
+replacement arrives. A worker owns a snapshot of the directory settings,
+its own ProjectInfo scratch space and a second set of rows. It counts
+every valid project, grows the rows if necessary and retries the read
+without repeating a create, rename or delete. The desktop and TUI share
+the growable path storage. Each path still has a 512-byte limit.
+
+The desktop runs one listing at a time. Requests during a read supersede
+that result and share one follow-up read. The pump joins before swapping
+row storage, reporting errors, selecting a saved directory or printing
+names for Output. It also joins on shutdown. Opening a project and editing
+its files can still block the desktop. The CLI and TUI read synchronously.
 
 The selector draws rows starting at the top of the viewport. It keeps
 the selected file path separately so a refresh can find it at a new
