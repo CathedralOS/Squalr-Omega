@@ -1,3 +1,5 @@
+use {squalr_engine}/src/command_executors/project/list/project_list_error.omg as list_error;
+use {squalr_engine_api}/src/structures/settings/project_settings.omg as settings;
 use src/views/project_explorer/project_store.omg;
 use src/views/project_explorer/item_store.omg;
 use {system}/virtual_memory/virtual_memory.omg as vm;
@@ -30,12 +32,15 @@ use {squalr_engine}/src/squalr_engine.omg as engine;
 use {squalr_engine_api}/src/commands/project/list/project_list_response.omg as listing;
 use src/views/project_explorer/project_selector/project_selector_view.omg as selector;
 
-// When the reader needs more space, keep the follow-up work here.
-// Only the directory read is repeated after the pump grows its run.
+// The desktop queues refreshes. Synchronous consumers can supply their
+// own rows and retry a short read without replaying a project command.
 public data ProjectList {
+    background: bool8;
+    requested: bool8;
+    loading: bool8;
     reader: |listing|::ProjectListReader;
     retry: bool8;
-    print_names: bool8;
+    pending_list_commands: u64;
     saved_directory: [u8; 512];
     saved_length: u64;
     edit_saved: bool8;
@@ -54,15 +59,66 @@ public machine refresh(
     crashes? Abort
     crashes? Trap
 {
-    let success: bool8 = blocks? |project_store|::ProjectStore::list(engine, @mutable response.reader, rows);
+    view.refresh = false;
+    response.requested = response.background;
+    transition response.background {
+        true -> {},
+        false -> blocks? read_now(engine, view, response, rows)
+    }
+
+    machine read_now(
+        engine: @mutable |engine|::SqualrEngine,
+        view: @mutable |selector|::ProjectSelector,
+        response: @mutable ProjectList,
+        rows: @mutable [|listing|::ProjectListEntry]
+    )
+        blocks?
+        terminates?
+        crashes? Abort
+        crashes? Trap
+    {
+        mutable source: |project_store|::DirectorySource = |project_store|::DirectorySource { .. };
+        |project_store|::capture(@mutable source, engine);
+        let success: bool8 = blocks? |project_store|::ProjectStore::list(
+            @mutable source,
+            @mutable engine.engine_unprivileged_state.project_load.project.project_info,
+            @mutable response.reader,
+            rows
+        );
+        blocks? publish(engine, view, response, @source, rows, success)
+    }
+}
+
+public machine publish(
+    engine: @mutable |engine|::SqualrEngine,
+    view: @mutable |selector|::ProjectSelector,
+    response: @mutable ProjectList,
+    source: @|project_store|::DirectorySource,
+    rows: @[|listing|::ProjectListEntry],
+    success: bool8
+)
+    reaches |fs|::FilesystemMetadataQuery
+    blocks?
+    crashes? Abort
+    crashes? Trap
+{
+    match !success {
+        true -> {
+            let root: @[u8] = |settings|::project_settings_get_projects_root(@source.options);
+            |list_error|::report(@mutable engine.engine_unprivileged_state, response.reader.failure, root);
+        },
+        false -> {}
+    };
     let count: u64 = response.reader.project_info_count;
     response.retry = count > rows.length;
-    view.refresh = false;
     match count <= rows.length {
         true -> {
-            |selector|::apply(view, @rows[0..count], success);
+            match response.background {
+                true -> |selector|::replace_rows(view, @rows[0..count], success),
+                false -> |selector|::apply(view, @rows[0..count], success)
+            };
             let length: u64 = response.saved_length;
-            match length > 0 && length <= 512 {
+            match !view.tree.active && !view.editing && !view.confirmation.active && length > 0 && length <= 512 {
                 true -> {
                     _ = blocks? select_saved(view, rows, @response.saved_directory[0..length], response.edit_saved);
                 },
@@ -522,7 +578,10 @@ machine delete_selected(
             mutable request: |delete_request|::ProjectDeleteRequest = |delete_request|::project_delete_request_new();
             |delete_request|::project_delete_request_set_project_directory_path(@mutable request, |listing|::directory(@rows[index]));
             match blocks? delete_project(engine, pane, response, rows, @request) {
-                true -> false,
+                true -> {
+                    |selector|::cancel(pane);
+                    false
+                },
                 false -> {
                     pane.confirmation.failed = true;
                     pane.confirmation.delete_focused = false;
@@ -568,7 +627,10 @@ machine submit(
                     |rename_request|::project_rename_request_set_project_directory_path(@mutable request, |listing|::directory(@rows[index]));
                     |rename_request|::project_rename_request_set_new_project_name(@mutable request, |selector|::rename_text(pane));
                     match blocks? rename_project(engine, pane, response, rows, @request) {
-                        Rename::Renamed { selected } -> selected,
+                        Rename::Renamed { selected } -> {
+                            |selector|::cancel(pane);
+                            selected
+                        },
                         Rename::Failed -> {
                             pane.feedback = |selector|::Feedback::RenameFailed;
                             true
@@ -596,7 +658,7 @@ machine select_after_save(
 {
     let selected: bool8 = match {
         length == 0 || length > 512 -> false,
-        response.retry -> {
+        response.retry || response.requested -> {
             response.saved_directory = directory;
             response.saved_length = length;
             response.edit_saved = editing;
